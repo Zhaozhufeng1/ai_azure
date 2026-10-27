@@ -1,0 +1,1 @@
+"""IGM MCP server package."""

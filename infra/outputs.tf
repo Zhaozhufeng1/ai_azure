@@ -1,0 +1,67 @@
+output "resource_group" {
+  value = data.azurerm_resource_group.rg.name
+}
+
+output "search_endpoint" {
+  value = module.search.search_endpoint
+}
+
+output "openai_endpoint" {
+  value = module.ai.openai_endpoint
+}
+
+output "apim_gateway_url" {
+  value = module.apim.gateway_url
+}
+
+output "agent_urls" {
+  value = module.container_apps.agent_fqdns
+}
+
+output "mcp_server_url" {
+  value = module.container_apps.mcp_fqdn
+}
+
+output "acr_login_server" {
+  value = module.core.acr_login_server
+}
+
+output "frontend_storage_primary_web_endpoint" {
+  value = module.core.frontend_storage_primary_web_endpoint
+}
+
+output "storage_docs_primary_blob_endpoint" {
+  value = module.core.storage_docs_primary_blob_endpoint
+}
+
+output "agent_identity_client_ids" {
+  value = module.container_apps.agent_identity_client_ids
+}
+
+output "mcp_identity_client_id" {
+  value = module.container_apps.mcp_identity_client_id
+}
+
+output "agents_app_id" {
+  value = module.identity.agents_app_id
+}
+
+output "agents_app_id_uri" {
+  value = module.identity.agents_app_id_uri
+}
+
+output "frontend_app_id" {
+  value = module.identity.frontend_app_id
+}
+
+output "agent_access_scope" {
+  value = module.identity.agent_access_scope
+}
+
+output "budget_id" {
+  value = module.cost.budget_id
+}
+
+output "frontdoor_url" {
+  value = module.waf.frontdoor_endpoint
+}

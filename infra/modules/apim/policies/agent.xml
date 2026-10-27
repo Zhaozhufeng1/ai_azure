@@ -1,0 +1,31 @@
+<!--
+  APIM inbound policy for agent endpoints.
+  - Validates the Entra ID access token (JWT).
+  - Extracts the user's Object ID (oid) from the validated JWT and
+    injects it as the X-User-Id header for downstream identity propagation.
+  - Forwards to the target agent container app.
+-->
+<policies>
+  <inbound>
+    <base />
+    <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer">
+      <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
+      <audiences>
+        <audience>api://igm-pilot-agents</audience>
+      </audiences>
+    </validate-jwt>
+    <!-- Rate limiting not available in Consumption SKU -->
+    <set-header name="X-User-Id" exists-action="override">
+      <value>@(context.Request.Headers.GetValueOrDefault("Authorization","").Length > 7 ? context.User.Id : "anonymous")</value>
+    </set-header>
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

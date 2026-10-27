@@ -1,0 +1,63 @@
+"""Thin MCP client used by specialist agents to call tools on the MCP server.
+
+Supports OBO token exchange for agent-to-MCP authentication.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+from .obo import exchange_token, get_obo_scope_for_agent
+
+
+class McpClient:
+    def __init__(
+        self,
+        base_url: str,
+        bearer_token: str | None = None,
+        target_agent: str | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._token = bearer_token
+        self._target_agent = target_agent
+
+    async def _get_token(self) -> str | None:
+        """Get the appropriate token, performing OBO exchange if needed."""
+        if not self._token or not self._target_agent:
+            return self._token
+
+        # Try OBO exchange
+        scope = get_obo_scope_for_agent(self._target_agent)
+        obo_token = await exchange_token(self._token, scope)
+        return obo_token or self._token
+
+    def _headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        return headers
+
+    async def list_tools(self) -> list[dict[str, Any]]:
+        token = await self._get_token()
+        headers = self._headers()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.get(f"{self._base_url}/tools", headers=headers)
+            resp.raise_for_status()
+            return resp.json()["tools"]
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], caller_groups: list[str] | None = None
+    ) -> dict[str, Any]:
+        token = await self._get_token()
+        headers = self._headers()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        payload = {"name": name, "arguments": arguments, "caller_groups": caller_groups or []}
+        async with httpx.AsyncClient(timeout=60) as client:
+            resp = await client.post(
+                f"{self._base_url}/tools/call", json=payload, headers=headers
+            )
+            resp.raise_for_status()
+            return resp.json()

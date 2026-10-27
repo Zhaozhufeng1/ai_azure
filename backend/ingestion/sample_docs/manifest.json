@@ -1,0 +1,26 @@
+[
+  {
+    "id": "hr-handbook-001",
+    "title": "Employee Handbook — Code of Conduct",
+    "path": "handbook/code-of-conduct.md",
+    "group_ids": ["public"]
+  },
+  {
+    "id": "hr-leave-policy-001",
+    "title": "Paid Time Off (PTO) Policy",
+    "path": "policies/pto-policy.md",
+    "group_ids": ["public"]
+  },
+  {
+    "id": "hr-comp-bands-001",
+    "title": "Compensation Bands (Confidential)",
+    "path": "confidential/compensation-bands.md",
+    "group_ids": ["hr-admins"]
+  },
+  {
+    "id": "hr-term-process-001",
+    "title": "Termination Process (Managers Only)",
+    "path": "confidential/termination-process.md",
+    "group_ids": ["people-managers", "hr-admins"]
+  }
+]

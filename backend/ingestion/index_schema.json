@@ -1,0 +1,36 @@
+{
+  "name": "hr-docs",
+  "fields": [
+    { "name": "id", "type": "Edm.String", "key": true, "filterable": true },
+    { "name": "title", "type": "Edm.String", "searchable": true },
+    { "name": "content", "type": "Edm.String", "searchable": true },
+    {
+      "name": "group_ids",
+      "type": "Collection(Edm.String)",
+      "filterable": true,
+      "retrievable": true
+    },
+    {
+      "name": "contentVector",
+      "type": "Collection(Edm.Single)",
+      "searchable": true,
+      "dimensions": 3072,
+      "vectorSearchProfile": "default-profile"
+    }
+  ],
+  "vectorSearch": {
+    "algorithms": [{ "name": "hnsw-algo", "kind": "hnsw" }],
+    "profiles": [{ "name": "default-profile", "algorithm": "hnsw-algo" }]
+  },
+  "semantic": {
+    "configurations": [
+      {
+        "name": "default-semantic",
+        "prioritizedFields": {
+          "titleField": { "fieldName": "title" },
+          "prioritizedContentFields": [{ "fieldName": "content" }]
+        }
+      }
+    ]
+  }
+}

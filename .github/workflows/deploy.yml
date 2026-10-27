@@ -1,0 +1,161 @@
+name: Deploy to ACA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'infra/**'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'pilot'
+        type: choice
+        options:
+          - pilot
+
+env:
+  AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  ACR_NAME: crigmpilot
+  RESOURCE_GROUP: rg-igm-architecture-design
+
+jobs:
+  terraform:
+    name: Terraform Apply
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'pilot' }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.0"
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+      - name: Terraform Apply
+        run: |
+          terraform -chdir=infra init
+          terraform -chdir=infra apply -auto-approve \
+            -var="subscription_id=${{ env.AZURE_SUBSCRIPTION_ID }}" \
+            -var="tenant_id=${{ env.AZURE_TENANT_ID }}" \
+            -var="github_organization=atos" \
+            -var="github_repository=igm-pilot1"
+
+  build-and-deploy:
+    needs: terraform
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'pilot' }}
+    permissions:
+      id-token: write
+      contents: read
+
+    strategy:
+      matrix:
+        service:
+          - name: supervisor
+            dockerfile: backend/agents/supervisor/Dockerfile
+            context: backend
+            aca_name: ca-igmpilot-supervisor
+          - name: research
+            dockerfile: backend/agents/specialist_research/Dockerfile
+            context: backend
+            aca_name: ca-igmpilot-research
+          - name: hr
+            dockerfile: backend/agents/specialist_hr/Dockerfile
+            context: backend
+            aca_name: ca-igmpilot-hr
+          - name: mcp
+            dockerfile: backend/mcp_server/Dockerfile
+            context: backend
+            aca_name: ca-igmpilot-mcp
+          - name: frontend
+            dockerfile: frontend/Dockerfile
+            context: frontend
+            aca_name: stigmpilotweb
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and Push to ACR
+        if: matrix.service.aca_name != 'stigmpilotweb'
+        run: |
+          az acr build \
+            --registry ${{ env.ACR_NAME }} \
+            --image ${{ matrix.service.name }}:${{ github.sha }} \
+            --file ${{ matrix.service.dockerfile }} \
+            ${{ matrix.service.context }}
+
+      - name: Deploy to ACA
+        if: matrix.service.aca_name != 'stigmpilotweb'
+        run: |
+          az containerapp update \
+            --name ${{ matrix.service.aca_name }} \
+            --resource-group ${{ env.RESOURCE_GROUP }} \
+            --image ${{ env.ACR_NAME }}.azurecr.io/${{ matrix.service.name }}:${{ github.sha }}
+
+      - name: Build Frontend
+        if: matrix.service.aca_name == 'stigmpilotweb'
+        run: |
+          cd frontend
+          npm install
+          npm run build
+
+      - name: Deploy Frontend to Static Website
+        if: matrix.service.aca_name == 'stigmpilotweb'
+        run: |
+          az storage blob upload-batch \
+            --account-name ${{ matrix.service.aca_name }} \
+            --auth-mode login \
+            --destination '$web' \
+            --source frontend/dist
+
+  ingest:
+    name: Run Ingestion Pipeline
+    needs: build-and-deploy
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'pilot' }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          pip install -e backend/shared
+          pip install -r backend/ingestion/requirements.txt
+      - name: Run ingestion
+        run: python backend/ingestion/ingest.py --all
+        env:
+          SEARCH_ENDPOINT: ${{ vars.SEARCH_ENDPOINT }}
+          SEARCH_INDEX_NAME: ${{ vars.SEARCH_INDEX_NAME || 'hr-docs' }}
+          SEARCH_API_KEY: ${{ secrets.SEARCH_API_KEY }}
+          APIM_BASE_URL: ${{ vars.APIM_BASE_URL }}
+          APIM_SUBSCRIPTION_KEY: ${{ secrets.APIM_SUBSCRIPTION_KEY }}

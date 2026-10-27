@@ -1,0 +1,28 @@
+# Repo-wide tooling configuration (Ruff lint + format).
+# Applies to all Python under backend/. Keeps CI linting deterministic.
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["**/__pycache__", "**/.venv"]
+
+[tool.ruff.lint]
+select = [
+  "E",   # pycodestyle errors
+  "F",   # pyflakes
+  "I",   # isort (import sorting)
+  "UP",  # pyupgrade
+  "B",   # flake8-bugbear
+  "W",   # pycodestyle warnings
+  "C4",  # flake8-comprehensions
+]
+ignore = [
+  "B008", # function calls in argument defaults (FastAPI Depends pattern)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/ingestion/ingest.py" = ["E402"] # imports after sys.path tweak
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

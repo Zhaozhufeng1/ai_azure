@@ -1,0 +1,102 @@
+"""Reusable FastAPI app factory for an A2A agent.
+
+Each agent (supervisor, research, hr) builds on this: it serves an Agent Card
+for discovery and an /a2a/tasks endpoint to receive delegated tasks.
+
+Includes OpenTelemetry instrumentation for tracing and monitoring,
+content safety moderation, and rate limiting.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Awaitable, Callable
+
+from fastapi import Depends, FastAPI, HTTPException
+
+from .a2a import A2ATaskRequest, A2ATaskResponse, AgentCard
+from .auth import CallerContext, validate_token
+from .config import get_settings
+from .content_safety import moderate_text
+from .rate_limiter import check_rate_limit
+from .telemetry import add_span_attributes, get_tracer, setup_telemetry
+
+# A handler takes the incoming task and returns response text.
+TaskHandler = Callable[[A2ATaskRequest, CallerContext], Awaitable[str]]
+
+
+def create_agent_app(card: AgentCard, handler: TaskHandler) -> FastAPI:
+    settings = get_settings()
+
+    # Initialize OpenTelemetry
+    setup_telemetry(
+        service_name=card.name,
+        app_insights_connection_string=os.environ.get("APP_INSIGHTS_CONNECTION_STRING"),
+        agent_type=card.name,
+    )
+
+    app = FastAPI(title=card.name, version=card.version)
+    tracer = get_tracer(card.name)
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok", "agent": card.name}
+
+    @app.get("/.well-known/agent-card.json")
+    async def agent_card() -> dict:
+        return card.model_dump()
+
+    @app.post("/a2a/tasks", response_model=A2ATaskResponse)
+    async def handle_task(
+        request: A2ATaskRequest,
+        caller: CallerContext = Depends(validate_token),
+        _: None = Depends(check_rate_limit),
+    ) -> A2ATaskResponse:
+        # Merge caller context propagated in the task with the validated token.
+        if not request.caller_oid:
+            request.caller_oid = caller.oid
+        if not request.caller_groups:
+            request.caller_groups = caller.groups
+
+        # Add trace attributes for monitoring
+        add_span_attributes({
+            "agent.type": card.name,
+            "task.id": request.task_id or "",
+            "caller.oid": caller.oid,
+            "caller.groups": ",".join(caller.groups),
+        })
+
+        # Content safety moderation on the user's message
+        moderation = await moderate_text(request.message.content, bearer_token=caller.raw_token)
+        if not moderation.approved:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "content_safety",
+                    "message": moderation.reason,
+                    "categories": moderation.categories,
+                },
+            )
+
+        with tracer.start_as_current_span("handle_task") as span:
+            span.set_attribute("task.id", request.task_id or "")
+            span.set_attribute("agent.type", card.name)
+            span.set_attribute("moderation.severity", moderation.severity.value)
+            content = await handler(request, caller)
+
+        # Content safety moderation on the agent's response
+        response_moderation = await moderate_text(content, bearer_token=caller.raw_token)
+        if not response_moderation.approved:
+            content = (
+                "I'm unable to provide a response to that query at this time. "
+                "Please rephrase your question or contact your administrator."
+            )
+
+        return A2ATaskResponse(
+            task_id=request.task_id or str(uuid.uuid4()),
+            status="completed",
+            content=content,
+        )
+
+    return app

@@ -1,0 +1,63 @@
+version: "3.9"
+
+# Local development orchestration for the IGM Pilot backend.
+# NOTE: for real LLM/tool calls, point APIM_BASE_URL at a running APIM or a mock.
+
+services:
+  mcp:
+    build:
+      context: ./backend
+      dockerfile: mcp_server/Dockerfile
+    env_file: .env
+    ports:
+      - "8200:8080"
+
+  specialist-hr:
+    build:
+      context: ./backend
+      dockerfile: agents/specialist_hr/Dockerfile
+    env_file: .env
+    environment:
+      - MCP_SERVER_URL=http://mcp:8080
+    ports:
+      - "8102:8080"
+    depends_on:
+      - mcp
+
+  specialist-research:
+    build:
+      context: ./backend
+      dockerfile: agents/specialist_research/Dockerfile
+    env_file: .env
+    environment:
+      - MCP_SERVER_URL=http://mcp:8080
+    ports:
+      - "8101:8080"
+    depends_on:
+      - mcp
+
+  supervisor:
+    build:
+      context: ./backend
+      dockerfile: agents/supervisor/Dockerfile
+    env_file: .env
+    environment:
+      - SPECIALIST_HR_URL=http://specialist-hr:8080
+      - SPECIALIST_RESEARCH_URL=http://specialist-research:8080
+    ports:
+      - "8100:8080"
+    depends_on:
+      - specialist-hr
+      - specialist-research
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "5173:80"
+    environment:
+      - VITE_AAD_TENANT_ID=${VITE_AAD_TENANT_ID:-}
+      - VITE_AAD_CLIENT_ID=${VITE_AAD_CLIENT_ID:-}
+      - VITE_API_SCOPE=${VITE_API_SCOPE:-api://igm-pilot-agents/.default}
+      - VITE_API_BASE_URL=${VITE_API_BASE_URL:-/api}
