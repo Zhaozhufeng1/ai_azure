@@ -9,6 +9,9 @@ services:
       context: ./backend
       dockerfile: mcp_server/Dockerfile
     env_file: .env
+    environment:
+      - SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE=${SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE:-}
+      - SERVICE_BUS_TOPIC_NAME=${SERVICE_BUS_TOPIC_NAME:-agent-tasks}
     ports:
       - "8200:8080"
 
@@ -19,6 +22,8 @@ services:
     env_file: .env
     environment:
       - MCP_SERVER_URL=http://mcp:8080
+      - SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE=${SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE:-}
+      - SERVICE_BUS_TOPIC_NAME=${SERVICE_BUS_TOPIC_NAME:-agent-tasks}
     ports:
       - "8102:8080"
     depends_on:
@@ -31,6 +36,8 @@ services:
     env_file: .env
     environment:
       - MCP_SERVER_URL=http://mcp:8080
+      - SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE=${SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE:-}
+      - SERVICE_BUS_TOPIC_NAME=${SERVICE_BUS_TOPIC_NAME:-agent-tasks}
     ports:
       - "8101:8080"
     depends_on:
@@ -44,6 +51,8 @@ services:
     environment:
       - SPECIALIST_HR_URL=http://specialist-hr:8080
       - SPECIALIST_RESEARCH_URL=http://specialist-research:8080
+      - SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE=${SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE:-}
+      - SERVICE_BUS_TOPIC_NAME=${SERVICE_BUS_TOPIC_NAME:-agent-tasks}
     ports:
       - "8100:8080"
     depends_on:

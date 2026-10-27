@@ -17,6 +17,8 @@ variable "key_vault_url" { type = string }
 variable "content_safety_endpoint" { type = string }
 variable "content_safety_key" { type = string }
 variable "storage_docs_endpoint" { type = string }
+variable "servicebus_fully_qualified_namespace" { type = string }
+variable "servicebus_topic_name" { type = string }
 variable "vnet_id" { type = string }
 variable "subnet_container_apps_id" { type = string }
 variable "tags" { type = map(string) }
@@ -151,6 +153,14 @@ resource "azurerm_container_app" "agent" {
         name  = "CONTENT_SAFETY_KEY"
         value = var.content_safety_key
       }
+      env {
+        name  = "SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"
+        value = var.servicebus_fully_qualified_namespace
+      }
+      env {
+        name  = "SERVICE_BUS_TOPIC_NAME"
+        value = var.servicebus_topic_name
+      }
     }
 
     http_scale_rule {
@@ -240,6 +250,14 @@ resource "azurerm_container_app" "mcp" {
       env {
         name  = "STORAGE_DOCS_ENDPOINT"
         value = var.storage_docs_endpoint
+      }
+      env {
+        name  = "SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"
+        value = var.servicebus_fully_qualified_namespace
+      }
+      env {
+        name  = "SERVICE_BUS_TOPIC_NAME"
+        value = var.servicebus_topic_name
       }
     }
   }

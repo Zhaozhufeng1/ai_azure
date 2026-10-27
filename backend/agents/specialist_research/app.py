@@ -1,18 +1,24 @@
 """Research specialist agent: answers using the MCP `web_search` tool.
 
+Processes tasks from the message bus (Service Bus subscription).
 Uses OBO token exchange to authenticate to the MCP server.
 """
 
 from __future__ import annotations
 
-from igm_shared.a2a import A2ATaskRequest, AgentCard, AgentSkill
+import asyncio
+
+from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
 from igm_shared.auth import CallerContext
 from igm_shared.config import get_settings
 from igm_shared.mcp_client import McpClient
+from igm_shared.message_bus import AgentWorker, TaskMessage
+from igm_shared.telemetry import add_span_attributes, get_tracer
 
 settings = get_settings()
+tracer = get_tracer("specialist-research")
 
 CARD = AgentCard(
     name="specialist-research",
@@ -24,15 +30,51 @@ CARD = AgentCard(
 SYSTEM = "You are a research assistant. Use the web results to answer, and cite source URLs."
 
 
-async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
+async def handle_message_bus_task(task: TaskMessage) -> dict:
+    """Process a task from the message bus."""
+    prompt = task.payload.get("prompt", "")
+    bearer_token = task.payload.get("bearer_token", "")
+
+    with tracer.start_as_current_span("specialist_research.process") as span:
+        span.set_attribute("task.id", task.task_id)
+        span.set_attribute("session.id", task.session_id)
+        span.set_attribute("prompt.length", len(prompt))
+
+        try:
+            mcp = McpClient(settings.mcp_server_url, bearer_token=bearer_token, target_agent="mcp")
+            result = await mcp.call_tool("web_search", {"query": prompt, "count": 5})
+            snippets = "\n".join(
+                f"- {r.get('name')}: {r.get('snippet')} ({r.get('url')})"
+                for r in result.get("results", [])
+            )
+
+            llm = AoaiClient(bearer_token=bearer_token)
+            content = await llm.chat(
+                [
+                    {"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": f"Web results:\n{snippets}\n\nQuestion: {prompt}"},
+                ]
+            )
+
+            span.set_attribute("processing.success", True)
+            return {"content": content}
+
+        except Exception as exc:
+            span.set_attribute("processing.error", str(exc))
+            return {"error": str(exc)}
+
+
+# Keep the A2A HTTP endpoint for backward compatibility
+async def handle(request, caller: CallerContext) -> str:
+    """A2A HTTP handler (legacy, for direct calls)."""
     prompt = request.message.content
     token = caller.raw_token
 
-    # Use OBO token exchange for MCP calls
     mcp = McpClient(settings.mcp_server_url, bearer_token=token, target_agent="mcp")
     result = await mcp.call_tool("web_search", {"query": prompt, "count": 5})
     snippets = "\n".join(
-        f"- {r.get('name')}: {r.get('snippet')} ({r.get('url')})" for r in result.get("results", [])
+        f"- {r.get('name')}: {r.get('snippet')} ({r.get('url')})"
+        for r in result.get("results", [])
     )
 
     llm = AoaiClient(bearer_token=token)
@@ -45,3 +87,11 @@ async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
 
 
 app = create_agent_app(CARD, handle)
+
+
+# Start the message bus worker as a background task
+@app.on_event("startup")
+async def start_message_bus_worker() -> None:
+    """Start the background worker that processes messages from the 'research' subscription."""
+    worker = AgentWorker("research", handle_message_bus_task)
+    asyncio.create_task(worker.start())

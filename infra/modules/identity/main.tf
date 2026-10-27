@@ -9,6 +9,7 @@ variable "search_service_id" { type = string }
 variable "key_vault_id" { type = string }
 variable "storage_docs_id" { type = string }
 variable "acr_id" { type = string }
+variable "servicebus_namespace_id" { type = string }
 variable "apim_gateway_url" { type = string }
 variable "frontend_redirect_uris" { type = list(string) }
 variable "github_organization" { type = string }
@@ -128,6 +129,21 @@ resource "azurerm_role_assignment" "ingestion_storage" {
   scope                = var.storage_docs_id
   role_definition_name = "Storage Blob Data Reader"
   principal_id         = data.azurerm_client_config.current.object_id
+}
+
+# Agent managed identities -> Service Bus (for publishing/consuming messages)
+resource "azurerm_role_assignment" "agent_servicebus" {
+  for_each             = var.agent_principal_ids
+  scope                = var.servicebus_namespace_id
+  role_definition_name = "Azure Service Bus Data Owner"
+  principal_id         = each.value
+}
+
+# MCP managed identity -> Service Bus
+resource "azurerm_role_assignment" "mcp_servicebus" {
+  scope                = var.servicebus_namespace_id
+  role_definition_name = "Azure Service Bus Data Owner"
+  principal_id         = var.mcp_principal_id
 }
 
 data "azurerm_client_config" "current" {}

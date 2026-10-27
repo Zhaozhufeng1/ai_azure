@@ -57,6 +57,13 @@ class Settings(BaseModel):
     # APIM subscription key management
     apim_instance_name: str = os.getenv("APIM_INSTANCE_NAME", "apim-igmpilot")
 
+    # Service Bus (async agent workflow orchestration)
+    servicebus_fully_qualified_namespace: str = os.getenv(
+        "SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE", ""
+    )
+    servicebus_connection_string: str = os.getenv("SERVICE_BUS_CONNECTION_STRING", "")
+    servicebus_topic_name: str = os.getenv("SERVICE_BUS_TOPIC_NAME", "agent-tasks")
+
     # Rate limiting (app-level, since APIM Consumption SKU doesn't support rate-limit-by-key)
     rate_limit_per_minute: int = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
     rate_limit_burst: int = int(os.getenv("RATE_LIMIT_BURST", "10"))

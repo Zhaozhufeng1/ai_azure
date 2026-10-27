@@ -14,6 +14,7 @@ dependencies = [
   "pydantic>=2.7",
   "python-jose[cryptography]>=3.3",
   "azure-identity>=1.17",
+  "azure-servicebus>=7.12",
   "opentelemetry-api>=1.28",
   "opentelemetry-sdk>=1.28",
   "opentelemetry-instrumentation-fastapi>=0.49b",

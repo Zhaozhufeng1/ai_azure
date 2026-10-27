@@ -65,3 +65,11 @@ output "budget_id" {
 output "frontdoor_url" {
   value = module.waf.frontdoor_endpoint
 }
+
+output "servicebus_namespace" {
+  value = module.messaging.servicebus_fully_qualified_namespace
+}
+
+output "servicebus_topic_name" {
+  value = module.messaging.servicebus_topic_name
+}

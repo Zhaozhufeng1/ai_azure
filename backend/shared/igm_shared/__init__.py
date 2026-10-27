@@ -8,6 +8,13 @@ from .config import Settings, get_settings
 from .content_safety import ModerationResult, ModerationSeverity, moderate_text
 from .key_vault import KeyVaultClient
 from .mcp_client import McpClient
+from .message_bus import (
+    AgentWorker,
+    MessageBusConsumer,
+    MessageBusPublisher,
+    TaskMessage,
+    WorkflowOrchestrator,
+)
 from .rate_limiter import check_rate_limit, get_rate_limiter
 from .telemetry import add_span_attributes, get_tracer, setup_telemetry
 
@@ -18,14 +25,19 @@ __all__ = [
     "A2ATaskResponse",
     "AgentCard",
     "AgentSkill",
+    "AgentWorker",
     "AoaiClient",
     "CallerContext",
     "CallerDep",
     "KeyVaultClient",
     "McpClient",
+    "MessageBusConsumer",
+    "MessageBusPublisher",
     "ModerationResult",
     "ModerationSeverity",
     "Settings",
+    "TaskMessage",
+    "WorkflowOrchestrator",
     "add_span_attributes",
     "check_rate_limit",
     "create_agent_app",

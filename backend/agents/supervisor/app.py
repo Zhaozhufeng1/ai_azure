@@ -1,20 +1,25 @@
-"""Supervisor agent: routes a user request to the right specialist(s) via A2A.
+"""Supervisor agent: routes a user request to the right specialist(s) via async message bus.
 
 - Receives the user prompt (from the chatbot, via APIM).
 - Uses the LLM to decide which specialist(s) to delegate to.
-- Calls specialists over A2A (with OBO token exchange), then aggregates a final answer.
+- Fans out tasks to specialists via Azure Service Bus (async, decoupled).
+- Collects replies asynchronously using session-based correlation.
+- Aggregates final answer with the LLM.
 - Includes content safety moderation, rate limiting, and telemetry.
+
+This async message bus pattern supports hundreds of concurrent users without
+blocking HTTP connections to specialists. Each user request gets a unique
+session ID for correlation.
 """
 
 from __future__ import annotations
 
-import uuid
-
-from igm_shared.a2a import A2AClient, A2AMessage, A2ATaskRequest, AgentCard, AgentSkill
+from igm_shared.a2a import A2ATaskRequest, AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
 from igm_shared.auth import CallerContext
 from igm_shared.config import get_settings
+from igm_shared.message_bus import WorkflowOrchestrator
 from igm_shared.telemetry import add_span_attributes, get_tracer
 
 settings = get_settings()
@@ -68,44 +73,32 @@ async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
         targets = await _route(prompt, token)
         span.set_attribute("targets", ",".join(targets))
 
-    peers = {
-        "research": (settings.specialist_research_url, "research"),
-        "hr": (settings.specialist_hr_url, "hr"),
-    }
+    # Fan out to specialists via the async message bus
+    orchestrator = WorkflowOrchestrator()
+    outcome = await orchestrator.fan_out(
+        prompt=prompt,
+        targets=targets,
+        caller_oid=caller.oid,
+        caller_groups=caller.groups,
+        bearer_token=token,
+    )
 
-    answers: list[str] = []
-    errors: list[str] = []
+    results = outcome["results"]
+    errors = outcome["errors"]
 
-    for name in targets:
-        url, target_agent = peers[name]
-        try:
-            # Use OBO token exchange: exchange the user's token for a token
-            # targeting the specialist agent's app role.
-            client = A2AClient(url, bearer_token=token, target_agent=target_agent)
-            resp = await client.send_task(
-                A2ATaskRequest(
-                    task_id=str(uuid.uuid4()),
-                    message=A2AMessage(content=prompt),
-                    caller_oid=caller.oid,
-                    caller_groups=caller.groups,
-                )
-            )
-            answers.append(f"[{name}] {resp.content}")
-        except Exception as exc:
-            error_msg = f"[{name}] Error: {exc!s}"
-            errors.append(error_msg)
-            add_span_attributes({f"error.{name}": str(exc)})
-
-    if not answers:
+    if not results:
         return (
             "I encountered an issue while processing your request. "
             "Please try again later."
         )
 
-    # If there were errors, include them in the context
+    # Format answers for aggregation
+    answers = [f"[{name}] {content}" for name, content in results.items()]
     error_context = ""
     if errors:
-        error_context = "\nErrors encountered:\n" + "\n".join(errors)
+        error_context = "\nErrors encountered:\n" + "\n".join(
+            f"[{name}] {err}" for name, err in errors.items()
+        )
 
     # Aggregate with the LLM for a single coherent answer.
     llm = AoaiClient(bearer_token=token)
