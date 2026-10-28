@@ -32,4 +32,9 @@ pip install -r requirements.txt
 # Requires SEARCH_ENDPOINT (+ key or MI) and APIM/embeddings reachable (see ../../.env.example)
 python ingest.py --create-index   # create/update index + upload
 python ingest.py                  # upload only
+python ingest.py --all            # create index + upload documents + blob storage
+python ingest.py --skip-blob      # skip blob storage upload
 ```
+
+The ingestion pipeline also uploads documents to **Azure Blob Storage** (container `hr-docs`)
+with `group_ids` stored as blob metadata for ACL enforcement by the MCP `storage_docs` tool.

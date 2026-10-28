@@ -30,17 +30,27 @@ chatbot, and **Terraform** infrastructure — deployed on **Azure Container Apps
         │     Agent       │◄─┤  Specialist     ├──►│   Specialist    │
         │   (ACA + MI)    │  │   (ACA + MI)    │   │   (ACA + MI)    │
         └───────┬─────────┘  └────────┬────────┘   └────────┬────────┘
+                │                     │                      │
+                │        Service Bus (async messaging)       │
+                │   Topic: agent-tasks · Subs: hr, research  │
                 └──────────────────────┬────────────────────┘
                                        ▼
-                      ┌─────────────────────────────┐
-                      │        MCP Server (ACA)      │
-                      │  tools: ai_search · web_search│
-                      └───────┬──────────────┬───────┘
-                              ▼              ▼
-                   ┌────────────────┐  ┌──────────────┐
-                   │  Azure AI      │  │  Web Search   │
-                   │  Search Index  │  │  Provider     │
-                   │ (doc-level ACL)│  └──────────────┘
+                      ┌──────────────────────────────────────────┐
+                      │           MCP Server (ACA)                │
+                      │  tools: ai_search · web_search            │
+                      │         key_vault · storage_docs          │
+                      └───────┬──────────────┬──────────┬────────┘
+                              ▼              ▼          ▼
+                   ┌────────────────┐  ┌──────────────┐  ┌──────────────┐
+                   │  Azure AI      │  │  Web Search   │  │  Key Vault   │
+                   │  Search Index  │  │  Provider     │  │  (secrets)   │
+                   │ (doc-level ACL)│  └──────────────┘  └──────────────┘
+                   └────────────────┘
+                              │
+                              ▼
+                   ┌────────────────┐
+                   │  Blob Storage  │
+                   │ (HR documents) │
                    └────────────────┘
 ```
 
@@ -52,14 +62,14 @@ chatbot, and **Terraform** infrastructure — deployed on **Azure Container Apps
 │   ├── shared/                 # igm_shared: config, auth (JWT), A2A, AOAI/MCP clients
 │   │   └── igm_shared/
 │   ├── agents/
-│   │   ├── supervisor/         # Routes + aggregates via A2A
+│   │   ├── supervisor/         # Routes + aggregates via async message bus (Service Bus)
 │   │   ├── specialist_hr/      # Answers from AI Search (ACL-trimmed)
 │   │   └── specialist_research/# Answers from web search
-│   ├── mcp_server/             # MCP server exposing ai_search + web_search
+│   ├── mcp_server/             # MCP server exposing ai_search, web_search, key_vault, storage_docs
 │   │   └── tools/
 │   └── ingestion/              # AI Search index + HR sample corpus + ingest.py
 ├── frontend/                   # React/TS chatbot (MSAL OIDC)
-├── infra/                      # Terraform (core, ai, apim, search, container_apps)
+├── infra/                      # Terraform (core, ai, apim, search, container_apps, messaging, identity, waf, monitoring, cost)
 ├── docker-compose.yml          # Local backend orchestration
 └── docs/build-scope.md         # Full scope
 ```
@@ -68,13 +78,13 @@ chatbot, and **Terraform** infrastructure — deployed on **Azure Container Apps
 
 | Component | Tech | Description |
 | --- | --- | --- |
-| **Supervisor agent** | FastAPI (Python) | Classifies the request and delegates to specialists over A2A, then aggregates. |
-| **HR specialist** | FastAPI | Calls MCP `ai_search`, propagating Entra group claims for ACL trimming. |
-| **Research specialist** | FastAPI | Calls MCP `web_search` for public info. |
-| **MCP server** | FastAPI | Exposes `ai_search` and `web_search` tools; enforces ACL filter. |
-| **Ingestion** | Python | Builds the AI Search index and uploads HR docs with `group_ids`. |
+| **Supervisor agent** | FastAPI (Python) | Classifies the request and delegates to specialists over async Service Bus, then aggregates. |
+| **HR specialist** | FastAPI | Consumes tasks from Service Bus; calls MCP `ai_search`, propagating Entra group claims for ACL trimming. |
+| **Research specialist** | FastAPI | Consumes tasks from Service Bus; calls MCP `web_search` for public info. |
+| **MCP server** | FastAPI | Exposes `ai_search`, `web_search`, `key_vault`, and `storage_docs` tools; enforces ACL filter. |
+| **Ingestion** | Python | Builds the AI Search index and uploads HR docs with `group_ids`; also uploads to Blob Storage. |
 | **Frontend** | React + TS + MSAL | OIDC chatbot calling the supervisor (via APIM). |
-| **Infra** | Terraform | ACA, APIM, AI Foundry (OpenAI), AI Search, Key Vault, Log Analytics. |
+| **Infra** | Terraform | ACA, APIM, AI Foundry (OpenAI), AI Search, Key Vault, Service Bus, Log Analytics, Front Door + WAF. |
 
 ## Prerequisites
 
@@ -146,6 +156,8 @@ See [`infra/README.md`](infra/README.md) for details.
 - **End-to-end identity** — the user's Entra **group claims** flow from the SPA → supervisor →
   specialist → MCP → AI Search, where they drive **document-level security trimming**
   (`group_ids` OData filter).
+- **Async messaging** — agents communicate via Azure Service Bus (Standard SKU) with session-based
+  correlation for request/reply matching.
 
 > See `docs/build-scope.md` for the full security & governance section and open questions.
 

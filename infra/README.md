@@ -568,6 +568,17 @@ Supervisor → APIM (/backends/*) → MCP Server → APIM (/backends/search/*) �
 
 | Resource | Purpose |
 |---|---|
+| **Budget** | Monthly cost budget (default $500 USD) with email alerts at 50%, 90%, and 100% thresholds. |
+| **Action Group** | Email notification group for budget alerts. |
+
+**How it works with other modules:**
+- `core` provides the resource group ID for scoping the budget.
+- Alerts are sent to the email addresses defined in `cost_alert_emails` variable.
+
+**Limitations:**
+- Budget is scoped to the resource group level, not per-resource.
+- Hardcoded `start_date` of `2026-11-01` — update to the current month before applying.
+
 ## Traffic Routing Summary
 
 ```
@@ -695,7 +706,7 @@ terraform apply
 | `github_organization` | `""` | GitHub org for workload identity federation |
 | `github_repository` | `""` | GitHub repo for workload identity federation |
 
-> **Note:** The `content_safety_endpoint` and `content_safety_key` variables are defined in `variables.tf` but are **not used** — the `core` module provisions Content Safety directly and passes its outputs to `apim`. These variables are kept for backward compatibility and can be removed in a future cleanup.
+> **Note:** The `content_safety_endpoint` and `content_safety_key` variables are defined in `variables.tf` and are passed to the `container_apps` module for agent environment configuration. The `core` module provisions Content Safety directly and passes its outputs to `apim` for policy use and to `container_apps` for agent-level moderation. These variables are kept for backward compatibility and can be removed in a future cleanup since `core` module already provides them.
 
 > **Note:** The `cost` module's budget has a hardcoded `start_date` of `2026-11-01`. Update this to the current month before applying.
 
@@ -703,30 +714,31 @@ terraform apply
 
 ## Object-Level Access Control in AI Search
 
-The infrastructure supports object-level security via **Entra ID identity propagation**, but the following must be implemented in **code** (not Terraform):
+The infrastructure supports object-level security via **Entra ID identity propagation**. The implementation uses **group-based ACL** via the `group_ids` field:
 
 ### 1. Search Index Schema
-Each document in the index must include a security field:
+Each document in the index includes a security field:
 ```json
 {
-  "name": "allowed_users",
+  "name": "group_ids",
   "type": "Collection(Edm.String)",
-  "filterable": true
+  "filterable": true,
+  "retrievable": true
 }
 ```
 
 ### 2. Ingestion Pipeline
-When indexing HR documents from Blob Storage, populate `allowed_users` with the list of user principal names (UPNs) or group object IDs authorized to view each document.
+When indexing HR documents, populate `group_ids` with Entra group object IDs (or placeholder names like `hr-admins`, `people-managers`, `public`). Documents marked `public` are accessible to everyone.
 
 ### 3. MCP Server Query Filtering
-The MCP server must extract the caller identity from the `X-User-Id` header (set by APIM policy) and apply a filter:
+The MCP server extracts the caller's group claims from the `X-User-Groups` header (set by APIM policy) and applies an OData filter:
 ```
-$filter=allowed_users/any(u: u eq '{userPrincipalName}')
+$filter=group_ids/any(g: search.in(g, '{group1},{group2},public'))
 ```
 
 ### 4. Identity Propagation Flow
 ```
-Frontend (user) → APIM (validates JWT, sets X-User-Id) → Supervisor Agent → MCP Server → AI Search (filtered)
+Frontend (user) → APIM (validates JWT, sets X-User-Id + X-User-Groups) → Supervisor Agent → Service Bus → Specialist → MCP Server → AI Search (filtered by group_ids)
 ```
 
 ---

@@ -21,8 +21,8 @@ class Settings(BaseModel):
     apim_subscription_key: str = os.getenv("APIM_SUBSCRIPTION_KEY", "")
 
     # Azure AI Foundry (behind APIM)
-    chat_deployment: str = os.getenv("AOAI_CHAT_DEPLOYMENT", "gpt-4o")
-    embedding_deployment: str = os.getenv("AOAI_EMBEDDING_DEPLOYMENT", "text-embedding-3-large")
+    chat_deployment: str = os.getenv("AOAI_CHAT_DEPLOYMENT", "gpt-5-mini")
+    embedding_deployment: str = os.getenv("AOAI_EMBEDDING_DEPLOYMENT", "text-embedding-3-small")
     aoai_api_version: str = os.getenv("AOAI_API_VERSION", "2024-06-01")
 
     # Azure AI Search

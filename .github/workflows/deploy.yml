@@ -14,8 +14,8 @@ on:
           - prod
 
 env:
-  AZURE_TENANT_ID: fedaeb04-6197-41d7-90fd-5a1d62382e51
-  AZURE_SUBSCRIPTION_ID: 1129899c-6b1d-4702-8e91-d5aa8b9b91bc
+  AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
   ACR_NAME: crigmpilot
   RESOURCE_GROUP: rg-igm-architecture-design
 
