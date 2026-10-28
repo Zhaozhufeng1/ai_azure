@@ -91,6 +91,39 @@ variable "github_repository" {
   default     = ""
 }
 
+variable "github_federated_identities" {
+  type = map(object({
+    repository  = string
+    environment = string
+    description = optional(string)
+  }))
+  description = "GitHub federated identity credentials for workload identity federation. Key is the credential name. Defaults are built dynamically from github_organization/github_repository."
+  default = {}
+}
+
+variable "azure_ad_groups" {
+  type = map(object({
+    display_name = string
+    description  = optional(string)
+    members      = optional(list(string))
+  }))
+  description = "Azure AD groups for RBAC-based access control. Add users to these groups to grant them Azure permissions."
+  default = {
+    developers = {
+      display_name = "igm-pilot-developers"
+      description  = "Developers with Contributor access to the resource group"
+    }
+    operators = {
+      display_name = "igm-pilot-operators"
+      description  = "Operators with Contributor access to the resource group"
+    }
+    admins = {
+      display_name = "igm-pilot-admins"
+      description  = "Admins with Contributor access to the resource group"
+    }
+  }
+}
+
 variable "search_index_name" {
   type        = string
   description = "Azure AI Search index name for HR documents."

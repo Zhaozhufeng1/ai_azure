@@ -13,8 +13,15 @@ variable "servicebus_namespace_id" { type = string }
 variable "apim_gateway_url" { type = string }
 variable "apim_principal_id" { type = string }
 variable "frontend_redirect_uris" { type = list(string) }
-variable "github_organization" { type = string }
-variable "github_repository" { type = string }
+
+variable "azure_ad_groups" {
+  type = map(object({
+    display_name = string
+    description  = optional(string)
+    members      = optional(list(string))
+  }))
+  default = {}
+}
 
 # --- Single App Registration for all agents (ABAC model) ---
 # All agents share one app registration. Access control is done via
@@ -66,16 +73,24 @@ resource "azuread_application_pre_authorized" "frontend_obo" {
   ]
 }
 
-# --- Workload Identity Federation for GitHub Actions ---
-
-resource "azuread_application_federated_identity_credential" "github_frontend" {
-  application_id = azuread_application_registration.frontend.id
-  display_name   = "github-actions-deploy"
-  description    = "GitHub Actions deployment from ${var.github_organization}/${var.github_repository}"
-  audiences      = ["api://AzureADTokenExchange"]
-  issuer         = "https://token.actions.githubusercontent.com"
-  subject        = "repo:${var.github_organization}/${var.github_repository}:environment:pilot"
-}
+# --- GitHub Actions Authentication ---
+# This project uses Azure CLI device code login in GitHub Actions.
+# Each team member authenticates with their own Azure AD user account,
+# so Azure RBAC is evaluated per-user.
+#
+# Workflow step:
+#   - uses: azure/login@v2
+#     with:
+#       auth-type: DEVICE_CODE
+#       tenant-id: <tenant-id>
+#
+# The workflow prints a device code. The user opens
+# https://microsoft.com/devicelogin, enters the code, and
+# authenticates with their own Azure identity.
+#
+# Azure AD groups (defined below) are used to assign RBAC roles
+# to users. Add users to the appropriate group to grant them
+# the permissions they need.
 
 # --- RBAC: Managed identities → Azure resources ---
 # All agents use the same managed identity for Azure resource access.
@@ -145,6 +160,35 @@ resource "azurerm_role_assignment" "apim_storage_docs" {
   scope                = var.storage_docs_id
   role_definition_name = "Storage Blob Data Reader"
   principal_id         = var.apim_principal_id
+}
+
+# --- Azure AD Groups for RBAC ---
+# Users added to these groups get Azure permissions assigned below.
+# When a team member runs the GitHub Actions workflow with device code login,
+# their Azure AD user identity is used, and Azure RBAC is evaluated against
+# their user account (or the groups they belong to).
+
+resource "azuread_group" "env" {
+  for_each     = var.azure_ad_groups
+  display_name = each.value.display_name
+  description  = each.value.description != null ? each.value.description : "Access control group for ${each.key}"
+  owners       = [data.azurerm_client_config.current.object_id]
+  members      = each.value.members != null ? each.value.members : []
+  security_enabled = true
+}
+
+# Assign Contributor on the resource group to each Azure AD group.
+# Members of these groups will have Contributor permissions when they
+# authenticate via device code login in GitHub Actions.
+resource "azurerm_role_assignment" "env_group" {
+  for_each = {
+    for key, group in azuread_group.env : key => group
+    if var.resource_group_name != ""
+  }
+
+  scope                = "/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${var.resource_group_name}"
+  role_definition_name = "Contributor"
+  principal_id         = each.value.id
 }
 
 data "azurerm_client_config" "current" {}

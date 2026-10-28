@@ -1,151 +1,164 @@
+[0m[1mmodule.identity.azuread_application_federated_identity_credential.github_frontend: Refreshing state... [id=075c3cb8-8c4d-46b5-a18a-18888a9a17d7/federatedIdentityCredential/0e5bc491-d439-4413-bd02-64462f9479b5][0m
 [0m[1mmodule.identity.azuread_application_registration.frontend: Refreshing state... [id=/applications/075c3cb8-8c4d-46b5-a18a-18888a9a17d7][0m
 [0m[1mmodule.identity.azuread_application_registration.agents: Refreshing state... [id=/applications/8d246ff8-3233-40b2-99e0-a6aadaf21e42][0m
-[0m[1mmodule.identity.azuread_application_identifier_uri.agents: Refreshing state... [id=/applications/8d246ff8-3233-40b2-99e0-a6aadaf21e42/identifierUris/YXBpOi8vZTU3MTk1MjAtY2YwYy00NGEwLTg0ZWQtNmJmMTIxMWU1MjBk][0m
 [0m[1mmodule.identity.azuread_application_permission_scope.agent_access: Refreshing state... [id=/applications/8d246ff8-3233-40b2-99e0-a6aadaf21e42/permissionScopes/b1e2d27d-159c-bac0-d5ab-2a879d0c9300][0m
-[0m[1mmodule.identity.azuread_application_federated_identity_credential.github_frontend: Refreshing state... [id=075c3cb8-8c4d-46b5-a18a-18888a9a17d7/federatedIdentityCredential/0e5bc491-d439-4413-bd02-64462f9479b5][0m
+[0m[1mmodule.identity.azuread_application_identifier_uri.agents: Refreshing state... [id=/applications/8d246ff8-3233-40b2-99e0-a6aadaf21e42/identifierUris/YXBpOi8vaWdtLXBpbG90LWFnZW50cw==][0m
 [0m[1mmodule.identity.azuread_application_pre_authorized.frontend_obo: Refreshing state... [id=8d246ff8-3233-40b2-99e0-a6aadaf21e42/preAuthorizedApplication/ada3df81-7c4b-4bc1-8bff-e6cd2e554a83][0m
-[0m[1mmodule.core.data.azurerm_client_config.current: Reading...[0m[0m
 [0m[1mmodule.identity.data.azurerm_client_config.current: Reading...[0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.mcp_search: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot/providers/Microsoft.Authorization/roleAssignments/6d3a9c7e-ebd6-91e0-a555-6f34a1e33e5a][0m
 [0m[1mmodule.container_apps.data.azurerm_client_config.current: Reading...[0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.mcp_storage_docs: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs/providers/Microsoft.Authorization/roleAssignments/e9f77b25-7f39-ea15-da45-04a73b2afcec][0m
+[0m[1mmodule.core.data.azurerm_client_config.current: Reading...[0m[0m
 [0m[1mdata.azurerm_resource_group.rg: Reading...[0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.mcp_kv: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/d1922180-d3fa-3cd0-c111-8b6751a4a8d1][0m
-[0m[1mmodule.core.data.azurerm_client_config.current: Read complete after 0s [id=Y2xpZW50Q29uZmlncy9jbGllbnRJZD0wNGIwNzc5NS04ZGRiLTQ2MWEtYmJlZS0wMmY5ZTFiZjdiNDY7b2JqZWN0SWQ9NjJmMzhkNDctODcxNS00N2ZhLTgxNzctZWNiZjkxOWQzMmIwO3N1YnNjcmlwdGlvbklkPTExMjk4OTljLTZiMWQtNDcwMi04ZTkxLWQ1YWE4YjliOTFiYzt0ZW5hbnRJZD1mZWRhZWIwNC02MTk3LTQxZDctOTBmZC01YTFkNjIzODJlNTE=][0m
-[0m[1mmodule.container_apps.data.azurerm_client_config.current: Read complete after 0s [id=Y2xpZW50Q29uZmlncy9jbGllbnRJZD0wNGIwNzc5NS04ZGRiLTQ2MWEtYmJlZS0wMmY5ZTFiZjdiNDY7b2JqZWN0SWQ9NjJmMzhkNDctODcxNS00N2ZhLTgxNzctZWNiZjkxOWQzMmIwO3N1YnNjcmlwdGlvbklkPTExMjk4OTljLTZiMWQtNDcwMi04ZTkxLWQ1YWE4YjliOTFiYzt0ZW5hbnRJZD1mZWRhZWIwNC02MTk3LTQxZDctOTBmZC01YTFkNjIzODJlNTE=][0m
 [0m[1mmodule.identity.data.azurerm_client_config.current: Read complete after 0s [id=Y2xpZW50Q29uZmlncy9jbGllbnRJZD0wNGIwNzc5NS04ZGRiLTQ2MWEtYmJlZS0wMmY5ZTFiZjdiNDY7b2JqZWN0SWQ9NjJmMzhkNDctODcxNS00N2ZhLTgxNzctZWNiZjkxOWQzMmIwO3N1YnNjcmlwdGlvbklkPTExMjk4OTljLTZiMWQtNDcwMi04ZTkxLWQ1YWE4YjliOTFiYzt0ZW5hbnRJZD1mZWRhZWIwNC02MTk3LTQxZDctOTBmZC01YTFkNjIzODJlNTE=][0m
+[0m[1mmodule.container_apps.data.azurerm_client_config.current: Read complete after 0s [id=Y2xpZW50Q29uZmlncy9jbGllbnRJZD0wNGIwNzc5NS04ZGRiLTQ2MWEtYmJlZS0wMmY5ZTFiZjdiNDY7b2JqZWN0SWQ9NjJmMzhkNDctODcxNS00N2ZhLTgxNzctZWNiZjkxOWQzMmIwO3N1YnNjcmlwdGlvbklkPTExMjk4OTljLTZiMWQtNDcwMi04ZTkxLWQ1YWE4YjliOTFiYzt0ZW5hbnRJZD1mZWRhZWIwNC02MTk3LTQxZDctOTBmZC01YTFkNjIzODJlNTE=][0m
+[0m[1mmodule.core.data.azurerm_client_config.current: Read complete after 0s [id=Y2xpZW50Q29uZmlncy9jbGllbnRJZD0wNGIwNzc5NS04ZGRiLTQ2MWEtYmJlZS0wMmY5ZTFiZjdiNDY7b2JqZWN0SWQ9NjJmMzhkNDctODcxNS00N2ZhLTgxNzctZWNiZjkxOWQzMmIwO3N1YnNjcmlwdGlvbklkPTExMjk4OTljLTZiMWQtNDcwMi04ZTkxLWQ1YWE4YjliOTFiYzt0ZW5hbnRJZD1mZWRhZWIwNC02MTk3LTQxZDctOTBmZC01YTFkNjIzODJlNTE=][0m
 [0m[1mdata.azurerm_resource_group.rg: Read complete after 0s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design][0m
-[0m[1mmodule.network.azurerm_network_security_group.container_apps: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/networkSecurityGroups/nsg-igmpilot-aca][0m
-[0m[1mmodule.waf.azurerm_cdn_frontdoor_profile.afd: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot][0m
-[0m[1mmodule.network.azurerm_virtual_network.main: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/virtualNetworks/vnet-igmpilot][0m
-[0m[1mmodule.network.azurerm_network_security_group.private_endpoints: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/networkSecurityGroups/nsg-igmpilot-pe][0m
-[0m[1mmodule.core.azurerm_key_vault.kv: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot][0m
-[0m[1mmodule.messaging.azurerm_servicebus_namespace.main: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot][0m
-[0m[1mmodule.core.azurerm_log_analytics_workspace.law: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot][0m
-[0m[1mmodule.core.azurerm_storage_account.docs: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs][0m
-[0m[1mmodule.ai.azurerm_cognitive_account.openai: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/aoai-igmpilot][0m
-[0m[1mmodule.monitoring.azurerm_portal_dashboard.igm_operations: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Portal/dashboards/igmpilot-operations-dashboard][0m
-[0m[1mmodule.monitoring.azurerm_monitor_action_group.main: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/actionGroups/igmpilot-monitoring-ag][0m
-[0m[1mmodule.network.azurerm_private_dns_zone.acr: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.azurecr.io][0m
-[0m[1mmodule.waf.azurerm_cdn_frontdoor_firewall_policy.waf: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/frontDoorWebApplicationFirewallPolicies/wafigmpilot][0m
 [0m[1mmodule.monitoring.azurerm_log_analytics_query_pack.igm: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack][0m
+[0m[1mmodule.ai.azurerm_cognitive_account.openai: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/aoai-igmpilot][0m
+[0m[1mmodule.network.azurerm_virtual_network.main: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/virtualNetworks/vnet-igmpilot][0m
+[0m[1mmodule.messaging.azurerm_servicebus_namespace.main: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot][0m
+[0m[1mmodule.monitoring.azurerm_monitor_action_group.main: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/actionGroups/igmpilot-monitoring-ag][0m
+[0m[1mmodule.search.azurerm_search_service.search: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot][0m
+[0m[1mmodule.network.azurerm_network_security_group.container_apps: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/networkSecurityGroups/nsg-igmpilot-aca][0m
 [0m[1mmodule.network.azurerm_private_dns_zone.search: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.search.windows.net][0m
-[0m[1mmodule.apim.azurerm_api_management.apim: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot][0m
-[0m[1mmodule.network.azurerm_private_dns_zone.cognitiveservices: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.cognitiveservices.azure.com][0m
-[0m[1mmodule.network.azurerm_private_dns_zone.blob: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net][0m
 [0m[1mmodule.network.azurerm_private_dns_zone.vault: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net][0m
 [0m[1mmodule.cost.azurerm_consumption_budget_resource_group.monthly: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Consumption/budgets/igmpilot-monthly-budget][0m
-[0m[1mmodule.container_apps.azurerm_user_assigned_identity.mcp: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-igmpilot-mcp][0m
-[0m[1mmodule.core.azurerm_cognitive_account.content_safety: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/cs-igmpilot][0m
-[0m[1mmodule.core.azurerm_storage_account.frontend: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotweb][0m
-[0m[1mmodule.search.azurerm_search_service.search: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot][0m
 [0m[1mmodule.core.azurerm_container_registry.acr: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ContainerRegistry/registries/crigmpilot][0m
-[0m[1mmodule.container_apps.azurerm_user_assigned_identity.agent["hr"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-igmpilot-hr][0m
-[0m[1mmodule.container_apps.azurerm_user_assigned_identity.agent["research"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-igmpilot-research][0m
+[0m[1mmodule.container_apps.azurerm_user_assigned_identity.mcp: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-igmpilot-mcp][0m
+[0m[1mmodule.network.azurerm_private_dns_zone.cognitiveservices: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.cognitiveservices.azure.com][0m
+[0m[1mmodule.core.azurerm_log_analytics_workspace.law: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot][0m
+[0m[1mmodule.network.azurerm_network_security_group.private_endpoints: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/networkSecurityGroups/nsg-igmpilot-pe][0m
+[0m[1mmodule.apim.azurerm_api_management.apim: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot][0m
+[0m[1mmodule.core.azurerm_storage_account.docs: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs][0m
+[0m[1mmodule.network.azurerm_private_dns_zone.blob: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net][0m
 [0m[1mmodule.container_apps.azurerm_user_assigned_identity.agent["supervisor"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-igmpilot-supervisor][0m
-[0m[1mmodule.network.azurerm_subnet.private_endpoints: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/virtualNetworks/vnet-igmpilot/subnets/snet-igmpilot-pe][0m
-[0m[1mmodule.network.azurerm_subnet.container_apps: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/virtualNetworks/vnet-igmpilot/subnets/snet-igmpilot-aca][0m
-[0m[1mmodule.waf.azurerm_cdn_frontdoor_origin_group.apim: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot/originGroups/afd-igmpilot-apim-origin][0m
-[0m[1mmodule.waf.azurerm_cdn_frontdoor_endpoint.afd: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot/afdEndpoints/afd-igmpilot][0m
-[0m[1mmodule.core.azurerm_application_insights.appi: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/components/appi-igmpilot][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.token_consumption: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/442f39b4-cf6b-3cf4-40a6-7049d2ac79b2][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/22c1bcaa-8157-bae9-fafd-5ea3db98bc78][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/c5efe558-884b-f497-cf7f-92c1a855b133][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.agent_performance: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/c35d00e4-4bd4-96bc-f11b-83a3f6219aaf][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.security_events: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/94dbc95a-5067-4b99-7653-64d3ecaa4ffa][0m
+[0m[1mmodule.core.azurerm_key_vault.kv: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot][0m
+[0m[1mmodule.container_apps.azurerm_user_assigned_identity.agent["research"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-igmpilot-research][0m
+[0m[1mmodule.container_apps.azurerm_user_assigned_identity.agent["hr"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-igmpilot-hr][0m
+[0m[1mmodule.waf.azurerm_cdn_frontdoor_firewall_policy.waf: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/frontDoorWebApplicationFirewallPolicies/wafigmpilot][0m
+[0m[1mmodule.core.azurerm_cognitive_account.content_safety: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/cs-igmpilot][0m
+[0m[1mmodule.network.azurerm_private_dns_zone.acr: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.azurecr.io][0m
+[0m[1mmodule.core.azurerm_storage_account.frontend: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotweb][0m
+[0m[1mmodule.monitoring.azurerm_portal_dashboard.igm_operations: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Portal/dashboards/igmpilot-operations-dashboard][0m
+[0m[1mmodule.waf.azurerm_cdn_frontdoor_profile.afd: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.agent_performance: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/23800c0a-280e-f1ca-a620-3dec4e7daa1f][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.token_consumption: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/18507634-7d9a-ecb0-71f4-fab20700b091][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/7788e1e2-9a40-6b6e-a20a-d7e229902871][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.security_events: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/9b197933-75c3-8399-47e6-9755e9824e11][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/c31643d6-e358-bf31-f35c-42cf4b6ec6ec][0m
 [0m[1mmodule.ai.azurerm_cognitive_deployment.chat: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/aoai-igmpilot/deployments/gpt-5-mini][0m
 [0m[1mmodule.ai.azurerm_cognitive_deployment.embedding: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/aoai-igmpilot/deployments/text-embedding-3-small][0m
-[0m[1mmodule.network.azurerm_private_dns_zone_virtual_network_link.acr: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.azurecr.io/virtualNetworkLinks/igmpilot-acr-dns-link][0m
+[0m[1mmodule.network.azurerm_subnet.container_apps: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/virtualNetworks/vnet-igmpilot/subnets/snet-igmpilot-aca][0m
 [0m[1mmodule.network.azurerm_private_dns_zone_virtual_network_link.search: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.search.windows.net/virtualNetworkLinks/igmpilot-search-dns-link][0m
+[0m[1mmodule.network.azurerm_private_dns_zone_virtual_network_link.vault: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net/virtualNetworkLinks/igmpilot-vault-dns-link][0m
+[0m[1mmodule.network.azurerm_subnet.private_endpoints: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/virtualNetworks/vnet-igmpilot/subnets/snet-igmpilot-pe][0m
+[0m[1mmodule.network.azurerm_private_dns_zone_virtual_network_link.cognitiveservices: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.cognitiveservices.azure.com/virtualNetworkLinks/igmpilot-cog-dns-link][0m
+[0m[1mmodule.core.azurerm_application_insights.appi: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/components/appi-igmpilot][0m
 [0m[1mmodule.messaging.azurerm_servicebus_namespace_authorization_rule.agents: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/authorizationRules/agents][0m
 [0m[1mmodule.messaging.azurerm_servicebus_topic.agent_tasks: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/topics/agent-tasks][0m
-[0m[1mmodule.network.azurerm_private_dns_zone_virtual_network_link.cognitiveservices: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.cognitiveservices.azure.com/virtualNetworkLinks/igmpilot-cog-dns-link][0m
-[0m[1mmodule.network.azurerm_private_dns_zone_virtual_network_link.blob: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net/virtualNetworkLinks/igmpilot-blob-dns-link][0m
-[0m[1mmodule.apim.azurerm_api_management_api.agents: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/agents;rev=1][0m
 [0m[1mmodule.apim.azurerm_api_management_named_value.tenant_id: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/tenant-id][0m
-[0m[1mmodule.network.azurerm_private_dns_zone_virtual_network_link.vault: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net/virtualNetworkLinks/igmpilot-vault-dns-link][0m
-[0m[1mmodule.waf.azurerm_cdn_frontdoor_security_policy.waf: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot/securityPolicies/waf-igmpilot-security-policy][0m
+[0m[1mmodule.apim.azurerm_api_management_api.agents: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/agents;rev=1][0m
+[0m[1mmodule.waf.azurerm_cdn_frontdoor_endpoint.afd: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot/afdEndpoints/afd-igmpilot][0m
+[0m[1mmodule.waf.azurerm_cdn_frontdoor_origin_group.apim: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot/originGroups/afd-igmpilot-apim-origin][0m
+[0m[1mmodule.network.azurerm_private_dns_zone_virtual_network_link.blob: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net/virtualNetworkLinks/igmpilot-blob-dns-link][0m
+[0m[1mmodule.network.azurerm_private_dns_zone_virtual_network_link.acr: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateDnsZones/privatelink.azurecr.io/virtualNetworkLinks/igmpilot-acr-dns-link][0m
 [0m[1mmodule.network.azurerm_subnet_network_security_group_association.container_apps: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/virtualNetworks/vnet-igmpilot/subnets/snet-igmpilot-aca][0m
 [0m[1mmodule.network.azurerm_subnet_network_security_group_association.private_endpoints: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/virtualNetworks/vnet-igmpilot/subnets/snet-igmpilot-pe][0m
-[0m[1mmodule.monitoring.azurerm_monitor_activity_log_alert.security_policy_change: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/activityLogAlerts/igmpilot-security-policy-alert][0m
-[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.waf_rate_limited: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-waf-rate-limited-alert][0m
-[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.waf_blocked: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-waf-blocked-alert][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.frontdoor_traffic: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-frontdoor-traffic][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.agent_traces: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-agent-traces][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.apim_auth_failures: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-apim-auth-failures][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.apim_errors: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-apim-errors][0m
-[0m[1mmodule.monitoring.azurerm_sentinel_log_analytics_workspace_onboarding.sentinel: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/providers/Microsoft.SecurityInsights/onboardingStates/default][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.apim_traffic: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-apim-traffic][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.token_usage: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-token-usage][0m
-[0m[1mmodule.monitoring.azurerm_application_insights_workbook.igm_operations: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/workbooks/4bea98fe-d191-84dc-b772-68f3f7c0e857][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.apim_latency: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-apim-latency][0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.waf_activity: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-waf-activity][0m
-[0m[1mmodule.waf.azurerm_monitor_diagnostic_setting.frontdoor: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot|ds-igmpilot-frontdoor][0m
 [0m[1mmodule.messaging.azurerm_servicebus_subscription.research: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/topics/agent-tasks/subscriptions/research][0m
 [0m[1mmodule.messaging.azurerm_servicebus_subscription.hr: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/topics/agent-tasks/subscriptions/hr][0m
 [0m[1mmodule.messaging.azurerm_servicebus_subscription.supervisor_replies: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/topics/agent-tasks/subscriptions/supervisor-replies][0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.openai: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/aoai-igmpilot|ds-igmpilot-openai][0m
-[0m[1mmodule.network.azurerm_private_endpoint.openai: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateEndpoints/pe-igmpilot-openai][0m
 [0m[1mmodule.apim.azurerm_api_management_api.aoai: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/aoai;rev=1][0m
 [0m[1mmodule.identity.azurerm_role_assignment.mcp_aoai: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/aoai-igmpilot/providers/Microsoft.Authorization/roleAssignments/db6f087c-53ad-6704-fb96-e821a946d8ad][0m
-[0m[1mmodule.identity.azurerm_role_assignment.mcp_servicebus: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/providers/Microsoft.Authorization/roleAssignments/0046c32f-3776-b795-d9db-3ff97f499b8d][0m
-[0m[1mmodule.waf.azurerm_cdn_frontdoor_origin.apim: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot/originGroups/afd-igmpilot-apim-origin/origins/afd-igmpilot-apim-origin][0m
-[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.apim_5xx: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-apim-5xx-alert][0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.apim: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot|ds-igmpilot-apim][0m
-[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.apim_4xx: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-apim-4xx-alert][0m
-[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.apim_latency: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-apim-latency-alert][0m
-[0m[1mmodule.monitoring.azurerm_monitor_activity_log_alert.resource_deletion: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/activityLogAlerts/igmpilot-resource-deletion-alert][0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.content_safety: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/cs-igmpilot|ds-igmpilot-content-safety][0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.content_safety_key: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/content-safety-key][0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.content_safety_endpoint: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/content-safety-endpoint][0m
-[0m[1mmodule.monitoring.azurerm_monitor_activity_log_alert.kv_access_change: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/activityLogAlerts/igmpilot-kv-access-change-alert][0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.key_vault: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot|ds-igmpilot-kv][0m
-[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.kv_throttling: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-kv-throttling-alert][0m
-[0m[1mmodule.network.azurerm_private_endpoint.kv: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateEndpoints/pe-igmpilot-kv][0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.acr: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ContainerRegistry/registries/crigmpilot|ds-igmpilot-acr][0m
+[0m[1mmodule.network.azurerm_private_endpoint.openai: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateEndpoints/pe-igmpilot-openai][0m
 [0m[1mmodule.network.azurerm_private_endpoint.acr: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateEndpoints/pe-igmpilot-acr][0m
-[0m[1mmodule.apim.azurerm_api_management_api_policy.agents: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/agents][0m
-[0m[1mmodule.monitoring.azurerm_sentinel_alert_rule_scheduled.apim_brute_force: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/providers/Microsoft.SecurityInsights/alertRules/igmpilot-apim-brute-force][0m
-[0m[1mmodule.monitoring.azurerm_sentinel_alert_rule_scheduled.waf_blocked_spike: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/providers/Microsoft.SecurityInsights/alertRules/igmpilot-waf-blocked-spike][0m
-[0m[1mmodule.identity.azurerm_role_assignment.agent_servicebus["research"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/providers/Microsoft.Authorization/roleAssignments/705d6ffe-0114-60f0-300d-2972ee155ad7][0m
+[0m[1mmodule.apim.azurerm_api_management_named_value.search_endpoint: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/search-endpoint][0m
+[0m[1mmodule.network.azurerm_private_endpoint.search: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateEndpoints/pe-igmpilot-search][0m
+[0m[1mmodule.waf.azurerm_monitor_diagnostic_setting.frontdoor: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot|ds-igmpilot-frontdoor][0m
+[0m[1mmodule.monitoring.azurerm_application_insights_workbook.igm_operations: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/workbooks/3d8b5828-cccc-adbd-5f1c-1889256d2dbe][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.apim_latency: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-apim-latency][0m
+[0m[1mmodule.monitoring.azurerm_sentinel_log_analytics_workspace_onboarding.sentinel: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/providers/Microsoft.SecurityInsights/onboardingStates/default][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.apim_auth_failures: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-apim-auth-failures][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.token_usage: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-token-usage][0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.openai: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/aoai-igmpilot|ds-igmpilot-openai][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.agent_traces: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-agent-traces][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.apim_errors: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-apim-errors][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.apim_traffic: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-apim-traffic][0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.acr: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ContainerRegistry/registries/crigmpilot|ds-igmpilot-acr][0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.search: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot|ds-igmpilot-search][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.waf_activity: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-waf-activity][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_saved_search.frontdoor_traffic: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/savedSearches/igmpilot-frontdoor-traffic][0m
+[0m[1mmodule.identity.azurerm_role_assignment.mcp_servicebus: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/providers/Microsoft.Authorization/roleAssignments/0046c32f-3776-b795-d9db-3ff97f499b8d][0m
+[0m[1mmodule.waf.azurerm_cdn_frontdoor_security_policy.waf: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot/securityPolicies/waf-igmpilot-security-policy][0m
+[0m[1mmodule.waf.azurerm_cdn_frontdoor_origin.apim: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot/originGroups/afd-igmpilot-apim-origin/origins/afd-igmpilot-apim-origin][0m
+[0m[1mmodule.monitoring.azurerm_monitor_activity_log_alert.resource_deletion: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/activityLogAlerts/igmpilot-resource-deletion-alert][0m
+[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.apim_4xx: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-apim-4xx-alert][0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.apim: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot|ds-igmpilot-apim][0m
+[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.apim_latency: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-apim-latency-alert][0m
+[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.apim_5xx: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-apim-5xx-alert][0m
+[0m[1mmodule.identity.azurerm_role_assignment.apim_search: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot/providers/Microsoft.Authorization/roleAssignments/5e5b0ca3-4955-9cc0-3124-52b0e6fd4131][0m
 [0m[1mmodule.identity.azurerm_role_assignment.agent_servicebus["supervisor"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/providers/Microsoft.Authorization/roleAssignments/546e1bbd-00f9-4738-30e2-3b67be367365][0m
 [0m[1mmodule.identity.azurerm_role_assignment.agent_servicebus["hr"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/providers/Microsoft.Authorization/roleAssignments/71ec3f9d-0bfb-5d69-1b5e-9ac419c3a8ad][0m
+[0m[1mmodule.identity.azurerm_role_assignment.agent_servicebus["research"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/providers/Microsoft.Authorization/roleAssignments/705d6ffe-0114-60f0-300d-2972ee155ad7][0m
+[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.waf_rate_limited: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-waf-rate-limited-alert][0m
+[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.waf_blocked: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-waf-blocked-alert][0m
+[0m[1mmodule.monitoring.azurerm_monitor_activity_log_alert.security_policy_change: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/activityLogAlerts/igmpilot-security-policy-alert][0m
 [0m[1mmodule.identity.azurerm_role_assignment.agent_aoai["supervisor"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/aoai-igmpilot/providers/Microsoft.Authorization/roleAssignments/d9a72956-4139-cf23-26f1-dfe7d7a25be5][0m
 [0m[1mmodule.identity.azurerm_role_assignment.agent_aoai["hr"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/aoai-igmpilot/providers/Microsoft.Authorization/roleAssignments/b45ae1da-1123-1f17-302d-73a6651bb63c][0m
 [0m[1mmodule.identity.azurerm_role_assignment.agent_aoai["research"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/aoai-igmpilot/providers/Microsoft.Authorization/roleAssignments/6d8103b3-1554-2602-c235-f90697ddbc23][0m
-[0m[1mmodule.identity.azurerm_role_assignment.agent_kv["supervisor"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/a7998924-4c25-3d80-0153-1688ae1cf7aa][0m
-[0m[1mmodule.identity.azurerm_role_assignment.agent_kv["hr"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/d6f08002-8481-57ae-5fcc-f90a9d572e2d][0m
-[0m[1mmodule.identity.azurerm_role_assignment.agent_kv["research"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/c7467da4-bcfe-86e3-d815-3f7750e556b7][0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.agents: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/4ccd6d94-68b0-4faf-bf79-a952c289aabe][0m
+[0m[1mmodule.apim.azurerm_api_management_api_policy.agents: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/agents][0m
+[0m[1mmodule.messaging.azurerm_servicebus_subscription_rule.research_filter: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/topics/agent-tasks/subscriptions/research/rules/research-filter][0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.content_safety: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.CognitiveServices/accounts/cs-igmpilot|ds-igmpilot-content-safety][0m
+[0m[1mmodule.apim.azurerm_api_management_named_value.content_safety_endpoint: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/content-safety-endpoint][0m
+[0m[1mmodule.apim.azurerm_api_management_named_value.content_safety_key: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/content-safety-key][0m
+[0m[1mmodule.messaging.azurerm_servicebus_subscription_rule.hr_filter: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/topics/agent-tasks/subscriptions/hr/rules/hr-filter][0m
+[0m[1mmodule.apim.azurerm_api_management_api_policy.aoai: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/aoai][0m
 [0m[1mmodule.container_apps.azurerm_container_app_environment.env: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/managedEnvironments/cae-igmpilot][0m
+[0m[1mmodule.messaging.azurerm_servicebus_subscription_rule.supervisor_replies_filter: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/topics/agent-tasks/subscriptions/supervisor-replies/rules/supervisor-replies-filter][0m
+[0m[1mmodule.monitoring.azurerm_sentinel_alert_rule_scheduled.apim_brute_force: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/providers/Microsoft.SecurityInsights/alertRules/igmpilot-apim-brute-force][0m
+[0m[1mmodule.monitoring.azurerm_sentinel_alert_rule_scheduled.waf_blocked_spike: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/workspaces/log-igmpilot/providers/Microsoft.SecurityInsights/alertRules/igmpilot-waf-blocked-spike][0m
 [0m[1mmodule.core.azurerm_storage_container.hrdocs: Refreshing state... [id=https://stigmpilotdocs.blob.core.windows.net/hr-docs][0m
-[0m[1mmodule.monitoring.azurerm_application_insights_smart_detection_rule.dependency_latency: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/components/appi-igmpilot/proactiveDetectionConfigs/degradationindependencyduration][0m
+[0m[1mmodule.waf.azurerm_cdn_frontdoor_route.default: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot/afdEndpoints/afd-igmpilot/routes/afd-igmpilot-default-route][0m
+[0m[1mmodule.apim.azurerm_api_management_named_value.key_vault_url: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/key-vault-url][0m
+[0m[1mmodule.identity.azurerm_role_assignment.apim_kv: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/c5ea648d-d1f4-fdcb-5d36-c8f70446dcba][0m
+[0m[1mmodule.identity.azurerm_role_assignment.agent_kv["supervisor"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/a7998924-4c25-3d80-0153-1688ae1cf7aa][0m
+[0m[1mmodule.identity.azurerm_role_assignment.agent_kv["research"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/c7467da4-bcfe-86e3-d815-3f7750e556b7][0m
+[0m[1mmodule.identity.azurerm_role_assignment.agent_kv["hr"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/d6f08002-8481-57ae-5fcc-f90a9d572e2d][0m
+[0m[1mmodule.network.azurerm_private_endpoint.kv: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateEndpoints/pe-igmpilot-kv][0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.key_vault: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot|ds-igmpilot-kv][0m
+[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.kv_throttling: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-kv-throttling-alert][0m
+[0m[1mmodule.monitoring.azurerm_monitor_activity_log_alert.kv_access_change: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/activityLogAlerts/igmpilot-kv-access-change-alert][0m
 [0m[1mmodule.apim.azurerm_api_management_logger.appi: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/loggers/appi-igmpilot][0m
-[0m[1mmodule.monitoring.azurerm_application_insights_smart_detection_rule.performance_degradation: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/components/appi-igmpilot/proactiveDetectionConfigs/degradationinserverresponsetime][0m
 [0m[1mmodule.monitoring.azurerm_application_insights_standard_web_test.apim_availability: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/webTests/igmpilot-apim-availability][0m
 [0m[1mmodule.monitoring.azurerm_application_insights_smart_detection_rule.trace_severity: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/components/appi-igmpilot/proactiveDetectionConfigs/extension_traceseveritydetector][0m
 [0m[1mmodule.monitoring.azurerm_application_insights_smart_detection_rule.failure_anomalies: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/components/appi-igmpilot/proactiveDetectionConfigs/extension_exceptionchangeextension][0m
 [0m[1mmodule.monitoring.azurerm_application_insights_smart_detection_rule.memory_leak: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/components/appi-igmpilot/proactiveDetectionConfigs/extension_memoryleakextension][0m
-[0m[1mmodule.messaging.azurerm_servicebus_subscription_rule.research_filter: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/topics/agent-tasks/subscriptions/research/rules/research-filter][0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.search: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot|ds-igmpilot-search][0m
-[0m[1mmodule.network.azurerm_private_endpoint.search: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateEndpoints/pe-igmpilot-search][0m
-[0m[1mmodule.messaging.azurerm_servicebus_subscription_rule.supervisor_replies_filter: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/topics/agent-tasks/subscriptions/supervisor-replies/rules/supervisor-replies-filter][0m
-[0m[1mmodule.messaging.azurerm_servicebus_subscription_rule.hr_filter: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ServiceBus/namespaces/sb-igmpilot/topics/agent-tasks/subscriptions/hr/rules/hr-filter][0m
-[0m[1mmodule.apim.azurerm_api_management_api_policy.aoai: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/aoai][0m
-[0m[1mmodule.waf.azurerm_cdn_frontdoor_route.default: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Cdn/profiles/afd-igmpilot/afdEndpoints/afd-igmpilot/routes/afd-igmpilot-default-route][0m
-[0m[1mmodule.apim.azurerm_api_management_diagnostic.appi: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/diagnostics/applicationinsights][0m
-[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.storage_docs_availability: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-storage-docs-availability-alert][0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_docs: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs|ds-igmpilot-storage-docs][0m
-[0m[1mmodule.identity.azurerm_role_assignment.ingestion_storage: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs/providers/Microsoft.Authorization/roleAssignments/2fe4f461-e44f-fc0f-a81b-e47c47f3505a][0m
+[0m[1mmodule.monitoring.azurerm_application_insights_smart_detection_rule.dependency_latency: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/components/appi-igmpilot/proactiveDetectionConfigs/degradationindependencyduration][0m
+[0m[1mmodule.monitoring.azurerm_application_insights_smart_detection_rule.performance_degradation: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/components/appi-igmpilot/proactiveDetectionConfigs/degradationinserverresponsetime][0m
+[0m[1mmodule.apim.azurerm_api_management_named_value.storage_docs_endpoint: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/storage-docs-endpoint][0m
 [0m[1mmodule.network.azurerm_private_endpoint.storage_docs: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Network/privateEndpoints/pe-igmpilot-stdocs][0m
+[0m[1mmodule.identity.azurerm_role_assignment.apim_storage_docs: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs/providers/Microsoft.Authorization/roleAssignments/18b1291b-4d95-83e3-2d46-f7daa561f0f4][0m
+[0m[1mmodule.identity.azurerm_role_assignment.ingestion_storage: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs/providers/Microsoft.Authorization/roleAssignments/2fe4f461-e44f-fc0f-a81b-e47c47f3505a][0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_docs: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs|ds-igmpilot-storage-docs][0m
+[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.storage_docs_availability: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-storage-docs-availability-alert][0m
 [0m[1mmodule.monitoring.azurerm_application_insights_standard_web_test.frontend_availability: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/webTests/igmpilot-frontend-availability][0m
 [0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_frontend: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotweb|ds-igmpilot-storage-frontend][0m
 [0m[1mmodule.monitoring.azurerm_monitor_metric_alert.storage_frontend_availability: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-storage-frontend-availability-alert][0m
+[0m[1mmodule.apim.azurerm_api_management_diagnostic.appi: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/diagnostics/applicationinsights][0m
+[0m[1mmodule.apim.azurerm_api_management_api.tool["search"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/search;rev=1][0m
+[0m[1mmodule.apim.azurerm_api_management_api.tool["storage"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/storage;rev=1][0m
+[0m[1mmodule.apim.azurerm_api_management_api.tool["key_vault"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/key_vault;rev=1][0m
+[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.aca_cpu: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-aca-cpu-alert][0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.aca: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/managedEnvironments/cae-igmpilot|ds-igmpilot-aca][0m
 [0m[1mmodule.container_apps.azurerm_container_app.mcp: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-mcp][0m
 [0m[1mmodule.container_apps.azurerm_container_app.agent["hr"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-hr][0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["research"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-research][0m
 [0m[1mmodule.container_apps.azurerm_container_app.agent["supervisor"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-supervisor][0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.aca: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/managedEnvironments/cae-igmpilot|ds-igmpilot-aca][0m
-[0m[1mmodule.monitoring.azurerm_monitor_metric_alert.aca_cpu: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/metricAlerts/igmpilot-aca-cpu-alert][0m
+[0m[1mmodule.container_apps.azurerm_container_app.agent["research"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-research][0m
+[0m[1mmodule.apim.azurerm_api_management_api_policy.tool["storage"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/storage][0m
+[0m[1mmodule.apim.azurerm_api_management_api_policy.tool["key_vault"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/key_vault][0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.tool["search"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/29d67abc-3710-4e6f-9422-4b0c82e17ecf][0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.tool["key_vault"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/36653928-db41-4614-9577-6a8a805a787a][0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.tool["storage"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/683b688f-6f4f-44c6-a039-9e9510414340][0m
+[0m[1mmodule.apim.azurerm_api_management_api_policy.tool["search"]: Refreshing state... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/search][0m
 
 Terraform used the selected providers to generate the following execution
 plan. Resource actions are indicated with the following symbols:
@@ -155,153 +168,6 @@ plan. Resource actions are indicated with the following symbols:
 [31m-[0m/[32m+[0m destroy and then create replacement[0m
 
 Terraform will perform the following actions:
-
-[1m  # module.apim.azurerm_api_management_api.tool["key_vault"][0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_api" "tool" {
-      [32m+[0m[0m api_management_name   = "apim-igmpilot"
-      [32m+[0m[0m api_type              = (known after apply)
-      [32m+[0m[0m display_name          = "Key Vault"
-      [32m+[0m[0m id                    = (known after apply)
-      [32m+[0m[0m is_current            = (known after apply)
-      [32m+[0m[0m is_online             = (known after apply)
-      [32m+[0m[0m name                  = "key_vault"
-      [32m+[0m[0m path                  = "secrets"
-      [32m+[0m[0m protocols             = [
-          [32m+[0m[0m "https",
-        ]
-      [32m+[0m[0m resource_group_name   = "rg-igm-architecture-design"
-      [32m+[0m[0m revision              = "1"
-      [32m+[0m[0m service_url           = "https://kv-igmpilot.vault.azure.net/"
-      [32m+[0m[0m soap_pass_through     = (known after apply)
-      [32m+[0m[0m subscription_required = true
-      [32m+[0m[0m version               = (known after apply)
-      [32m+[0m[0m version_set_id        = (known after apply)
-
-      [32m+[0m[0m subscription_key_parameter_names (known after apply)
-    }
-
-[1m  # module.apim.azurerm_api_management_api.tool["search"][0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_api" "tool" {
-      [32m+[0m[0m api_management_name   = "apim-igmpilot"
-      [32m+[0m[0m api_type              = (known after apply)
-      [32m+[0m[0m display_name          = "AI Search"
-      [32m+[0m[0m id                    = (known after apply)
-      [32m+[0m[0m is_current            = (known after apply)
-      [32m+[0m[0m is_online             = (known after apply)
-      [32m+[0m[0m name                  = "search"
-      [32m+[0m[0m path                  = "search"
-      [32m+[0m[0m protocols             = [
-          [32m+[0m[0m "https",
-        ]
-      [32m+[0m[0m resource_group_name   = "rg-igm-architecture-design"
-      [32m+[0m[0m revision              = "1"
-      [32m+[0m[0m service_url           = "https://srch-igmpilot.search.windows.net"
-      [32m+[0m[0m soap_pass_through     = (known after apply)
-      [32m+[0m[0m subscription_required = true
-      [32m+[0m[0m version               = (known after apply)
-      [32m+[0m[0m version_set_id        = (known after apply)
-
-      [32m+[0m[0m subscription_key_parameter_names (known after apply)
-    }
-
-[1m  # module.apim.azurerm_api_management_api.tool["storage"][0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_api" "tool" {
-      [32m+[0m[0m api_management_name   = "apim-igmpilot"
-      [32m+[0m[0m api_type              = (known after apply)
-      [32m+[0m[0m display_name          = "Storage"
-      [32m+[0m[0m id                    = (known after apply)
-      [32m+[0m[0m is_current            = (known after apply)
-      [32m+[0m[0m is_online             = (known after apply)
-      [32m+[0m[0m name                  = "storage"
-      [32m+[0m[0m path                  = "storage"
-      [32m+[0m[0m protocols             = [
-          [32m+[0m[0m "https",
-        ]
-      [32m+[0m[0m resource_group_name   = "rg-igm-architecture-design"
-      [32m+[0m[0m revision              = "1"
-      [32m+[0m[0m service_url           = "https://stigmpilotdocs.blob.core.windows.net/"
-      [32m+[0m[0m soap_pass_through     = (known after apply)
-      [32m+[0m[0m subscription_required = true
-      [32m+[0m[0m version               = (known after apply)
-      [32m+[0m[0m version_set_id        = (known after apply)
-
-      [32m+[0m[0m subscription_key_parameter_names (known after apply)
-    }
-
-[1m  # module.apim.azurerm_api_management_api_policy.tool["key_vault"][0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_api_policy" "tool" {
-      [32m+[0m[0m api_management_name = "apim-igmpilot"
-      [32m+[0m[0m api_name            = "key_vault"
-      [32m+[0m[0m id                  = (known after apply)
-      [32m+[0m[0m resource_group_name = "rg-igm-architecture-design"
-      [32m+[0m[0m xml_content         = <<-EOT
-            <policies>
-              <inbound>
-                <base />
-                <authentication-managed-identity resource="https://vault.azure.net" />
-              </inbound>
-              <backend>
-                <base />
-              </backend>
-              <outbound>
-                <base />
-              </outbound>
-              <on-error>
-                <base />
-              </on-error>
-            </policies>
-        EOT
-    }
-
-[1m  # module.apim.azurerm_api_management_api_policy.tool["search"][0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_api_policy" "tool" {
-      [32m+[0m[0m api_management_name = "apim-igmpilot"
-      [32m+[0m[0m api_name            = "search"
-      [32m+[0m[0m id                  = (known after apply)
-      [32m+[0m[0m resource_group_name = "rg-igm-architecture-design"
-      [32m+[0m[0m xml_content         = <<-EOT
-            <policies>
-              <inbound>
-                <base />
-                <authentication-managed-identity resource="https://search.azure.com" />
-              </inbound>
-              <backend>
-                <base />
-              </backend>
-              <outbound>
-                <base />
-              </outbound>
-              <on-error>
-                <base />
-              </on-error>
-            </policies>
-        EOT
-    }
-
-[1m  # module.apim.azurerm_api_management_api_policy.tool["storage"][0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_api_policy" "tool" {
-      [32m+[0m[0m api_management_name = "apim-igmpilot"
-      [32m+[0m[0m api_name            = "storage"
-      [32m+[0m[0m id                  = (known after apply)
-      [32m+[0m[0m resource_group_name = "rg-igm-architecture-design"
-      [32m+[0m[0m xml_content         = <<-EOT
-            <policies>
-              <inbound>
-                <base />
-                <authentication-managed-identity resource="https://storage.azure.com" />
-              </inbound>
-              <backend>
-                <base />
-              </backend>
-              <outbound>
-                <base />
-              </outbound>
-              <on-error>
-                <base />
-              </on-error>
-            </policies>
-        EOT
-    }
 
 [1m  # module.apim.azurerm_api_management_diagnostic.appi[0m will be updated in-place
 [0m  [33m~[0m[0m resource "azurerm_api_management_diagnostic" "appi" {
@@ -321,93 +187,32 @@ Terraform will perform the following actions:
         }
     }
 
-[1m  # module.apim.azurerm_api_management_named_value.key_vault_url[0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_named_value" "key_vault_url" {
-      [32m+[0m[0m api_management_name = "apim-igmpilot"
-      [32m+[0m[0m display_name        = "key-vault-url"
-      [32m+[0m[0m id                  = (known after apply)
-      [32m+[0m[0m name                = "key-vault-url"
-      [32m+[0m[0m resource_group_name = "rg-igm-architecture-design"
-      [32m+[0m[0m secret              = false
-      [32m+[0m[0m value               = (sensitive value)
+[1m  # module.apim.azurerm_api_management_subscription.agents[0m will be updated in-place
+[0m  [33m~[0m[0m resource "azurerm_api_management_subscription" "agents" {
+      [33m~[0m[0m allow_tracing       = false [33m->[0m[0m true
+        id                  = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/4ccd6d94-68b0-4faf-bf79-a952c289aabe"
+        [90m# (10 unchanged attributes hidden)[0m[0m
     }
 
-[1m  # module.apim.azurerm_api_management_named_value.search_endpoint[0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_named_value" "search_endpoint" {
-      [32m+[0m[0m api_management_name = "apim-igmpilot"
-      [32m+[0m[0m display_name        = "search-endpoint"
-      [32m+[0m[0m id                  = (known after apply)
-      [32m+[0m[0m name                = "search-endpoint"
-      [32m+[0m[0m resource_group_name = "rg-igm-architecture-design"
-      [32m+[0m[0m secret              = false
-      [32m+[0m[0m value               = (sensitive value)
+[1m  # module.apim.azurerm_api_management_subscription.tool["key_vault"][0m will be updated in-place
+[0m  [33m~[0m[0m resource "azurerm_api_management_subscription" "tool" {
+      [33m~[0m[0m allow_tracing       = false [33m->[0m[0m true
+        id                  = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/36653928-db41-4614-9577-6a8a805a787a"
+        [90m# (10 unchanged attributes hidden)[0m[0m
     }
 
-[1m  # module.apim.azurerm_api_management_named_value.storage_docs_endpoint[0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_named_value" "storage_docs_endpoint" {
-      [32m+[0m[0m api_management_name = "apim-igmpilot"
-      [32m+[0m[0m display_name        = "storage-docs-endpoint"
-      [32m+[0m[0m id                  = (known after apply)
-      [32m+[0m[0m name                = "storage-docs-endpoint"
-      [32m+[0m[0m resource_group_name = "rg-igm-architecture-design"
-      [32m+[0m[0m secret              = false
-      [32m+[0m[0m value               = (sensitive value)
+[1m  # module.apim.azurerm_api_management_subscription.tool["search"][0m will be updated in-place
+[0m  [33m~[0m[0m resource "azurerm_api_management_subscription" "tool" {
+      [33m~[0m[0m allow_tracing       = false [33m->[0m[0m true
+        id                  = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/29d67abc-3710-4e6f-9422-4b0c82e17ecf"
+        [90m# (10 unchanged attributes hidden)[0m[0m
     }
 
-[1m  # module.apim.azurerm_api_management_subscription.agents[0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_subscription" "agents" {
-      [32m+[0m[0m allow_tracing       = true
-      [32m+[0m[0m api_id              = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/agents;rev=1"
-      [32m+[0m[0m api_management_name = "apim-igmpilot"
-      [32m+[0m[0m display_name        = "Agents subscription"
-      [32m+[0m[0m id                  = (known after apply)
-      [32m+[0m[0m primary_key         = (sensitive value)
-      [32m+[0m[0m resource_group_name = "rg-igm-architecture-design"
-      [32m+[0m[0m secondary_key       = (sensitive value)
-      [32m+[0m[0m state               = "submitted"
-      [32m+[0m[0m subscription_id     = (known after apply)
-    }
-
-[1m  # module.apim.azurerm_api_management_subscription.tool["key_vault"][0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_subscription" "tool" {
-      [32m+[0m[0m allow_tracing       = true
-      [32m+[0m[0m api_id              = (known after apply)
-      [32m+[0m[0m api_management_name = "apim-igmpilot"
-      [32m+[0m[0m display_name        = "key_vault subscription"
-      [32m+[0m[0m id                  = (known after apply)
-      [32m+[0m[0m primary_key         = (sensitive value)
-      [32m+[0m[0m resource_group_name = "rg-igm-architecture-design"
-      [32m+[0m[0m secondary_key       = (sensitive value)
-      [32m+[0m[0m state               = "submitted"
-      [32m+[0m[0m subscription_id     = (known after apply)
-    }
-
-[1m  # module.apim.azurerm_api_management_subscription.tool["search"][0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_subscription" "tool" {
-      [32m+[0m[0m allow_tracing       = true
-      [32m+[0m[0m api_id              = (known after apply)
-      [32m+[0m[0m api_management_name = "apim-igmpilot"
-      [32m+[0m[0m display_name        = "search subscription"
-      [32m+[0m[0m id                  = (known after apply)
-      [32m+[0m[0m primary_key         = (sensitive value)
-      [32m+[0m[0m resource_group_name = "rg-igm-architecture-design"
-      [32m+[0m[0m secondary_key       = (sensitive value)
-      [32m+[0m[0m state               = "submitted"
-      [32m+[0m[0m subscription_id     = (known after apply)
-    }
-
-[1m  # module.apim.azurerm_api_management_subscription.tool["storage"][0m will be created
-[0m  [32m+[0m[0m resource "azurerm_api_management_subscription" "tool" {
-      [32m+[0m[0m allow_tracing       = true
-      [32m+[0m[0m api_id              = (known after apply)
-      [32m+[0m[0m api_management_name = "apim-igmpilot"
-      [32m+[0m[0m display_name        = "storage subscription"
-      [32m+[0m[0m id                  = (known after apply)
-      [32m+[0m[0m primary_key         = (sensitive value)
-      [32m+[0m[0m resource_group_name = "rg-igm-architecture-design"
-      [32m+[0m[0m secondary_key       = (sensitive value)
-      [32m+[0m[0m state               = "submitted"
-      [32m+[0m[0m subscription_id     = (known after apply)
+[1m  # module.apim.azurerm_api_management_subscription.tool["storage"][0m will be updated in-place
+[0m  [33m~[0m[0m resource "azurerm_api_management_subscription" "tool" {
+      [33m~[0m[0m allow_tracing       = false [33m->[0m[0m true
+        id                  = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/683b688f-6f4f-44c6-a039-9e9510414340"
+        [90m# (10 unchanged attributes hidden)[0m[0m
     }
 
 [1m  # module.container_apps.azurerm_container_app.agent["hr"][0m will be updated in-place
@@ -423,25 +228,7 @@ Terraform will perform the following actions:
       [31m-[0m[0m workload_profile_name         = "Consumption" [90m-> null[0m[0m
         [90m# (8 unchanged attributes hidden)[0m[0m
 
-      [33m~[0m[0m template {
-            [90m# (3 unchanged attributes hidden)[0m[0m
-
-          [33m~[0m[0m container {
-                name              = "hr"
-                [90m# (6 unchanged attributes hidden)[0m[0m
-
-              [32m+[0m[0m env {
-                  [32m+[0m[0m name  = "APIM_SUBSCRIPTION_KEY"
-                  [32m+[0m[0m value = (sensitive value)
-                }
-
-                [90m# (17 unchanged blocks hidden)[0m[0m
-            }
-
-            [90m# (1 unchanged block hidden)[0m[0m
-        }
-
-        [90m# (2 unchanged blocks hidden)[0m[0m
+        [90m# (3 unchanged blocks hidden)[0m[0m
     }
 
 [1m  # module.container_apps.azurerm_container_app.agent["research"][0m will be updated in-place
@@ -457,25 +244,7 @@ Terraform will perform the following actions:
       [31m-[0m[0m workload_profile_name         = "Consumption" [90m-> null[0m[0m
         [90m# (8 unchanged attributes hidden)[0m[0m
 
-      [33m~[0m[0m template {
-            [90m# (3 unchanged attributes hidden)[0m[0m
-
-          [33m~[0m[0m container {
-                name              = "research"
-                [90m# (6 unchanged attributes hidden)[0m[0m
-
-              [32m+[0m[0m env {
-                  [32m+[0m[0m name  = "APIM_SUBSCRIPTION_KEY"
-                  [32m+[0m[0m value = (sensitive value)
-                }
-
-                [90m# (17 unchanged blocks hidden)[0m[0m
-            }
-
-            [90m# (1 unchanged block hidden)[0m[0m
-        }
-
-        [90m# (2 unchanged blocks hidden)[0m[0m
+        [90m# (3 unchanged blocks hidden)[0m[0m
     }
 
 [1m  # module.container_apps.azurerm_container_app.agent["supervisor"][0m will be updated in-place
@@ -491,25 +260,7 @@ Terraform will perform the following actions:
       [31m-[0m[0m workload_profile_name         = "Consumption" [90m-> null[0m[0m
         [90m# (8 unchanged attributes hidden)[0m[0m
 
-      [33m~[0m[0m template {
-            [90m# (3 unchanged attributes hidden)[0m[0m
-
-          [33m~[0m[0m container {
-                name              = "supervisor"
-                [90m# (6 unchanged attributes hidden)[0m[0m
-
-              [32m+[0m[0m env {
-                  [32m+[0m[0m name  = "APIM_SUBSCRIPTION_KEY"
-                  [32m+[0m[0m value = (sensitive value)
-                }
-
-                [90m# (17 unchanged blocks hidden)[0m[0m
-            }
-
-            [90m# (1 unchanged block hidden)[0m[0m
-        }
-
-        [90m# (2 unchanged blocks hidden)[0m[0m
+        [90m# (3 unchanged blocks hidden)[0m[0m
     }
 
 [1m  # module.container_apps.azurerm_container_app.mcp[0m will be updated in-place
@@ -525,183 +276,149 @@ Terraform will perform the following actions:
       [31m-[0m[0m workload_profile_name         = "Consumption" [90m-> null[0m[0m
         [90m# (8 unchanged attributes hidden)[0m[0m
 
-      [33m~[0m[0m template {
-            [90m# (3 unchanged attributes hidden)[0m[0m
-
-          [33m~[0m[0m container {
-                name              = "mcp"
-                [90m# (6 unchanged attributes hidden)[0m[0m
-
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "SEARCH_ENDPOINT" [33m->[0m[0m "APIM_BASE_URL"
-                  [33m~[0m[0m value       = "https://srch-igmpilot.search.windows.net" [33m->[0m[0m "https://apim-igmpilot.azure-api.net"
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "SEARCH_INDEX_NAME" [33m->[0m[0m "SEARCH_ENDPOINT"
-                  [33m~[0m[0m value       = "hr-docs" [33m->[0m[0m "https://srch-igmpilot.search.windows.net"
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "AZURE_CLIENT_ID" [33m->[0m[0m "SEARCH_INDEX_NAME"
-                  [33m~[0m[0m value       = "bf8b0a43-8d33-47f1-8e3c-7fd7d055ce6a" [33m->[0m[0m "hr-docs"
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "AZURE_TENANT_ID" [33m->[0m[0m "AZURE_CLIENT_ID"
-                  [33m~[0m[0m value       = "fedaeb04-6197-41d7-90fd-5a1d62382e51" [33m->[0m[0m "bf8b0a43-8d33-47f1-8e3c-7fd7d055ce6a"
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "API_AUDIENCE" [33m->[0m[0m "AZURE_TENANT_ID"
-                  [33m~[0m[0m value       = "api://igm-pilot-agents" [33m->[0m[0m "fedaeb04-6197-41d7-90fd-5a1d62382e51"
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "WEB_SEARCH_ENDPOINT" [33m->[0m[0m "API_AUDIENCE"
-                  [33m~[0m[0m value       = "https://api.bing.microsoft.com/v7.0/search" [33m->[0m[0m "api://igm-pilot-agents"
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "WEB_SEARCH_API_KEY" [33m->[0m[0m "WEB_SEARCH_ENDPOINT"
-                  [32m+[0m[0m value       = (sensitive value)
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "APP_INSIGHTS_CONNECTION_STRING" [33m->[0m[0m "WEB_SEARCH_API_KEY"
-                  [31m-[0m[0m value       = (sensitive value) [90m-> null[0m[0m
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "KEY_VAULT_URL" [33m->[0m[0m "APP_INSIGHTS_CONNECTION_STRING"
-                  # [33mWarning[0m: this attribute value will be marked as sensitive and will not
-                  # display in UI output after applying this change.[0m
-                  [33m~[0m[0m value       = (sensitive value)
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "CONTENT_SAFETY_ENDPOINT" [33m->[0m[0m "KEY_VAULT_URL"
-                  [33m~[0m[0m value       = "https://cs-igmpilot.cognitiveservices.azure.com/" [33m->[0m[0m "https://kv-igmpilot.vault.azure.net/"
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "CONTENT_SAFETY_KEY" [33m->[0m[0m "CONTENT_SAFETY_ENDPOINT"
-                  # [33mWarning[0m: this attribute value will no longer be marked as sensitive
-                  # after applying this change.[0m
-                  [33m~[0m[0m value       = (sensitive value)
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "STORAGE_DOCS_ENDPOINT" [33m->[0m[0m "CONTENT_SAFETY_KEY"
-                  # [33mWarning[0m: this attribute value will be marked as sensitive and will not
-                  # display in UI output after applying this change.[0m
-                  [33m~[0m[0m value       = (sensitive value)
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE" [33m->[0m[0m "STORAGE_DOCS_ENDPOINT"
-                  [33m~[0m[0m value       = "https://sb-igmpilot.servicebus.windows.net:443/" [33m->[0m[0m "https://stigmpilotdocs.blob.core.windows.net/"
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [33m~[0m[0m env {
-                  [33m~[0m[0m name        = "SERVICE_BUS_TOPIC_NAME" [33m->[0m[0m "SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"
-                  [33m~[0m[0m value       = "agent-tasks" [33m->[0m[0m "https://sb-igmpilot.servicebus.windows.net:443/"
-                    [90m# (1 unchanged attribute hidden)[0m[0m
-                }
-              [32m+[0m[0m env {
-                  [32m+[0m[0m name  = "SERVICE_BUS_TOPIC_NAME"
-                  [32m+[0m[0m value = "agent-tasks"
-                }
-              [32m+[0m[0m env {
-                  [32m+[0m[0m name  = "APIM_SUBSCRIPTION_KEY"
-                  [32m+[0m[0m value = (sensitive value)
-                }
-            }
-        }
-
-        [90m# (2 unchanged blocks hidden)[0m[0m
+        [90m# (3 unchanged blocks hidden)[0m[0m
     }
 
-[1m  # module.identity.azuread_application_identifier_uri.agents[0m must be [1m[31mreplaced[0m
-[0m[31m-[0m/[32m+[0m[0m resource "azuread_application_identifier_uri" "agents" {
-      [33m~[0m[0m id             = "/applications/8d246ff8-3233-40b2-99e0-a6aadaf21e42/identifierUris/YXBpOi8vZTU3MTk1MjAtY2YwYy00NGEwLTg0ZWQtNmJmMTIxMWU1MjBk" -> (known after apply)
-      [33m~[0m[0m identifier_uri = "api://e5719520-cf0c-44a0-84ed-6bf1211e520d" [33m->[0m[0m "api://igm-pilot-agents" [31m# forces replacement[0m[0m
-        [90m# (1 unchanged attribute hidden)[0m[0m
+[1m  # module.identity.azuread_application_federated_identity_credential.github_frontend[0m will be [1m[31mdestroyed[0m
+  # (because azuread_application_federated_identity_credential.github_frontend is not in configuration)
+[0m  [31m-[0m[0m resource "azuread_application_federated_identity_credential" "github_frontend" {
+      [31m-[0m[0m application_id        = "/applications/075c3cb8-8c4d-46b5-a18a-18888a9a17d7" [90m-> null[0m[0m
+      [31m-[0m[0m application_object_id = "075c3cb8-8c4d-46b5-a18a-18888a9a17d7" [90m-> null[0m[0m
+      [31m-[0m[0m audiences             = [
+          [31m-[0m[0m "api://AzureADTokenExchange",
+        ] [90m-> null[0m[0m
+      [31m-[0m[0m credential_id         = "0e5bc491-d439-4413-bd02-64462f9479b5" [90m-> null[0m[0m
+      [31m-[0m[0m description           = "GitHub Actions deployment from atos/igm-pilot1" [90m-> null[0m[0m
+      [31m-[0m[0m display_name          = "github-actions-deploy" [90m-> null[0m[0m
+      [31m-[0m[0m id                    = "075c3cb8-8c4d-46b5-a18a-18888a9a17d7/federatedIdentityCredential/0e5bc491-d439-4413-bd02-64462f9479b5" [90m-> null[0m[0m
+      [31m-[0m[0m issuer                = "https://token.actions.githubusercontent.com" [90m-> null[0m[0m
+      [31m-[0m[0m subject               = "repo:atos/igm-pilot1:environment:pilot" [90m-> null[0m[0m
     }
 
-[1m  # module.identity.azurerm_role_assignment.apim_kv[0m will be created
-[0m  [32m+[0m[0m resource "azurerm_role_assignment" "apim_kv" {
+[1m  # module.identity.azuread_group.env["admins"][0m will be created
+[0m  [32m+[0m[0m resource "azuread_group" "env" {
+      [32m+[0m[0m auto_subscribe_new_members     = (known after apply)
+      [32m+[0m[0m description                    = "Admins with Contributor access to the resource group"
+      [32m+[0m[0m display_name                   = "igm-pilot-admins"
+      [32m+[0m[0m external_senders_allowed       = (known after apply)
+      [32m+[0m[0m hide_from_address_lists        = (known after apply)
+      [32m+[0m[0m hide_from_outlook_clients      = (known after apply)
+      [32m+[0m[0m id                             = (known after apply)
+      [32m+[0m[0m mail                           = (known after apply)
+      [32m+[0m[0m mail_nickname                  = (known after apply)
+      [32m+[0m[0m members                        = (known after apply)
+      [32m+[0m[0m object_id                      = (known after apply)
+      [32m+[0m[0m onpremises_domain_name         = (known after apply)
+      [32m+[0m[0m onpremises_group_type          = (known after apply)
+      [32m+[0m[0m onpremises_netbios_name        = (known after apply)
+      [32m+[0m[0m onpremises_sam_account_name    = (known after apply)
+      [32m+[0m[0m onpremises_security_identifier = (known after apply)
+      [32m+[0m[0m onpremises_sync_enabled        = (known after apply)
+      [32m+[0m[0m owners                         = [
+          [32m+[0m[0m "62f38d47-8715-47fa-8177-ecbf919d32b0",
+        ]
+      [32m+[0m[0m preferred_language             = (known after apply)
+      [32m+[0m[0m prevent_duplicate_names        = false
+      [32m+[0m[0m proxy_addresses                = (known after apply)
+      [32m+[0m[0m security_enabled               = true
+      [32m+[0m[0m visibility                     = (known after apply)
+      [32m+[0m[0m writeback_enabled              = false
+    }
+
+[1m  # module.identity.azuread_group.env["developers"][0m will be created
+[0m  [32m+[0m[0m resource "azuread_group" "env" {
+      [32m+[0m[0m auto_subscribe_new_members     = (known after apply)
+      [32m+[0m[0m description                    = "Developers with Contributor access to the resource group"
+      [32m+[0m[0m display_name                   = "igm-pilot-developers"
+      [32m+[0m[0m external_senders_allowed       = (known after apply)
+      [32m+[0m[0m hide_from_address_lists        = (known after apply)
+      [32m+[0m[0m hide_from_outlook_clients      = (known after apply)
+      [32m+[0m[0m id                             = (known after apply)
+      [32m+[0m[0m mail                           = (known after apply)
+      [32m+[0m[0m mail_nickname                  = (known after apply)
+      [32m+[0m[0m members                        = (known after apply)
+      [32m+[0m[0m object_id                      = (known after apply)
+      [32m+[0m[0m onpremises_domain_name         = (known after apply)
+      [32m+[0m[0m onpremises_group_type          = (known after apply)
+      [32m+[0m[0m onpremises_netbios_name        = (known after apply)
+      [32m+[0m[0m onpremises_sam_account_name    = (known after apply)
+      [32m+[0m[0m onpremises_security_identifier = (known after apply)
+      [32m+[0m[0m onpremises_sync_enabled        = (known after apply)
+      [32m+[0m[0m owners                         = [
+          [32m+[0m[0m "62f38d47-8715-47fa-8177-ecbf919d32b0",
+        ]
+      [32m+[0m[0m preferred_language             = (known after apply)
+      [32m+[0m[0m prevent_duplicate_names        = false
+      [32m+[0m[0m proxy_addresses                = (known after apply)
+      [32m+[0m[0m security_enabled               = true
+      [32m+[0m[0m visibility                     = (known after apply)
+      [32m+[0m[0m writeback_enabled              = false
+    }
+
+[1m  # module.identity.azuread_group.env["operators"][0m will be created
+[0m  [32m+[0m[0m resource "azuread_group" "env" {
+      [32m+[0m[0m auto_subscribe_new_members     = (known after apply)
+      [32m+[0m[0m description                    = "Operators with Contributor access to the resource group"
+      [32m+[0m[0m display_name                   = "igm-pilot-operators"
+      [32m+[0m[0m external_senders_allowed       = (known after apply)
+      [32m+[0m[0m hide_from_address_lists        = (known after apply)
+      [32m+[0m[0m hide_from_outlook_clients      = (known after apply)
+      [32m+[0m[0m id                             = (known after apply)
+      [32m+[0m[0m mail                           = (known after apply)
+      [32m+[0m[0m mail_nickname                  = (known after apply)
+      [32m+[0m[0m members                        = (known after apply)
+      [32m+[0m[0m object_id                      = (known after apply)
+      [32m+[0m[0m onpremises_domain_name         = (known after apply)
+      [32m+[0m[0m onpremises_group_type          = (known after apply)
+      [32m+[0m[0m onpremises_netbios_name        = (known after apply)
+      [32m+[0m[0m onpremises_sam_account_name    = (known after apply)
+      [32m+[0m[0m onpremises_security_identifier = (known after apply)
+      [32m+[0m[0m onpremises_sync_enabled        = (known after apply)
+      [32m+[0m[0m owners                         = [
+          [32m+[0m[0m "62f38d47-8715-47fa-8177-ecbf919d32b0",
+        ]
+      [32m+[0m[0m preferred_language             = (known after apply)
+      [32m+[0m[0m prevent_duplicate_names        = false
+      [32m+[0m[0m proxy_addresses                = (known after apply)
+      [32m+[0m[0m security_enabled               = true
+      [32m+[0m[0m visibility                     = (known after apply)
+      [32m+[0m[0m writeback_enabled              = false
+    }
+
+[1m  # module.identity.azurerm_role_assignment.env_group["admins"][0m will be created
+[0m  [32m+[0m[0m resource "azurerm_role_assignment" "env_group" {
       [32m+[0m[0m id                               = (known after apply)
       [32m+[0m[0m name                             = (known after apply)
-      [32m+[0m[0m principal_id                     = "2e4d069a-e444-46c7-9168-5cee7ed42ebb"
+      [32m+[0m[0m principal_id                     = (known after apply)
       [32m+[0m[0m principal_type                   = (known after apply)
       [32m+[0m[0m role_definition_id               = (known after apply)
-      [32m+[0m[0m role_definition_name             = "Key Vault Secrets User"
-      [32m+[0m[0m scope                            = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot"
+      [32m+[0m[0m role_definition_name             = "Contributor"
+      [32m+[0m[0m scope                            = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design"
       [32m+[0m[0m skip_service_principal_aad_check = (known after apply)
     }
 
-[1m  # module.identity.azurerm_role_assignment.apim_search[0m will be created
-[0m  [32m+[0m[0m resource "azurerm_role_assignment" "apim_search" {
+[1m  # module.identity.azurerm_role_assignment.env_group["developers"][0m will be created
+[0m  [32m+[0m[0m resource "azurerm_role_assignment" "env_group" {
       [32m+[0m[0m id                               = (known after apply)
       [32m+[0m[0m name                             = (known after apply)
-      [32m+[0m[0m principal_id                     = "2e4d069a-e444-46c7-9168-5cee7ed42ebb"
+      [32m+[0m[0m principal_id                     = (known after apply)
       [32m+[0m[0m principal_type                   = (known after apply)
       [32m+[0m[0m role_definition_id               = (known after apply)
-      [32m+[0m[0m role_definition_name             = "Search Index Data Reader"
-      [32m+[0m[0m scope                            = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot"
+      [32m+[0m[0m role_definition_name             = "Contributor"
+      [32m+[0m[0m scope                            = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design"
       [32m+[0m[0m skip_service_principal_aad_check = (known after apply)
     }
 
-[1m  # module.identity.azurerm_role_assignment.apim_storage_docs[0m will be created
-[0m  [32m+[0m[0m resource "azurerm_role_assignment" "apim_storage_docs" {
+[1m  # module.identity.azurerm_role_assignment.env_group["operators"][0m will be created
+[0m  [32m+[0m[0m resource "azurerm_role_assignment" "env_group" {
       [32m+[0m[0m id                               = (known after apply)
       [32m+[0m[0m name                             = (known after apply)
-      [32m+[0m[0m principal_id                     = "2e4d069a-e444-46c7-9168-5cee7ed42ebb"
+      [32m+[0m[0m principal_id                     = (known after apply)
       [32m+[0m[0m principal_type                   = (known after apply)
       [32m+[0m[0m role_definition_id               = (known after apply)
-      [32m+[0m[0m role_definition_name             = "Storage Blob Data Reader"
-      [32m+[0m[0m scope                            = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs"
+      [32m+[0m[0m role_definition_name             = "Contributor"
+      [32m+[0m[0m scope                            = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design"
       [32m+[0m[0m skip_service_principal_aad_check = (known after apply)
-    }
-
-[1m  # module.identity.azurerm_role_assignment.mcp_kv[0m will be [1m[31mdestroyed[0m
-  # (because azurerm_role_assignment.mcp_kv is not in configuration)
-[0m  [31m-[0m[0m resource "azurerm_role_assignment" "mcp_kv" {
-      [31m-[0m[0m id                                     = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/d1922180-d3fa-3cd0-c111-8b6751a4a8d1" [90m-> null[0m[0m
-      [31m-[0m[0m name                                   = "d1922180-d3fa-3cd0-c111-8b6751a4a8d1" [90m-> null[0m[0m
-      [31m-[0m[0m principal_id                           = "c6c1bffc-4b68-4015-a2bc-ba1724fa243a" [90m-> null[0m[0m
-      [31m-[0m[0m principal_type                         = "ServicePrincipal" [90m-> null[0m[0m
-      [31m-[0m[0m role_definition_id                     = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/providers/Microsoft.Authorization/roleDefinitions/4633458b-17de-408a-b874-0445c86b69e6" [90m-> null[0m[0m
-      [31m-[0m[0m role_definition_name                   = "Key Vault Secrets User" [90m-> null[0m[0m
-      [31m-[0m[0m scope                                  = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot" [90m-> null[0m[0m
-        [90m# (4 unchanged attributes hidden)[0m[0m
-    }
-
-[1m  # module.identity.azurerm_role_assignment.mcp_search[0m will be [1m[31mdestroyed[0m
-  # (because azurerm_role_assignment.mcp_search is not in configuration)
-[0m  [31m-[0m[0m resource "azurerm_role_assignment" "mcp_search" {
-      [31m-[0m[0m id                                     = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot/providers/Microsoft.Authorization/roleAssignments/6d3a9c7e-ebd6-91e0-a555-6f34a1e33e5a" [90m-> null[0m[0m
-      [31m-[0m[0m name                                   = "6d3a9c7e-ebd6-91e0-a555-6f34a1e33e5a" [90m-> null[0m[0m
-      [31m-[0m[0m principal_id                           = "c6c1bffc-4b68-4015-a2bc-ba1724fa243a" [90m-> null[0m[0m
-      [31m-[0m[0m principal_type                         = "ServicePrincipal" [90m-> null[0m[0m
-      [31m-[0m[0m role_definition_id                     = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/providers/Microsoft.Authorization/roleDefinitions/1407120a-92aa-4202-b7e9-c0e197c71c8f" [90m-> null[0m[0m
-      [31m-[0m[0m role_definition_name                   = "Search Index Data Reader" [90m-> null[0m[0m
-      [31m-[0m[0m scope                                  = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot" [90m-> null[0m[0m
-        [90m# (4 unchanged attributes hidden)[0m[0m
-    }
-
-[1m  # module.identity.azurerm_role_assignment.mcp_storage_docs[0m will be [1m[31mdestroyed[0m
-  # (because azurerm_role_assignment.mcp_storage_docs is not in configuration)
-[0m  [31m-[0m[0m resource "azurerm_role_assignment" "mcp_storage_docs" {
-      [31m-[0m[0m id                                     = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs/providers/Microsoft.Authorization/roleAssignments/e9f77b25-7f39-ea15-da45-04a73b2afcec" [90m-> null[0m[0m
-      [31m-[0m[0m name                                   = "e9f77b25-7f39-ea15-da45-04a73b2afcec" [90m-> null[0m[0m
-      [31m-[0m[0m principal_id                           = "c6c1bffc-4b68-4015-a2bc-ba1724fa243a" [90m-> null[0m[0m
-      [31m-[0m[0m principal_type                         = "ServicePrincipal" [90m-> null[0m[0m
-      [31m-[0m[0m role_definition_id                     = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/providers/Microsoft.Authorization/roleDefinitions/2a2b9908-6ea1-4ae2-8e65-a410df84e7d1" [90m-> null[0m[0m
-      [31m-[0m[0m role_definition_name                   = "Storage Blob Data Reader" [90m-> null[0m[0m
-      [31m-[0m[0m scope                                  = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs" [90m-> null[0m[0m
-        [90m# (4 unchanged attributes hidden)[0m[0m
     }
 
 [1m  # module.monitoring.azurerm_application_insights_standard_web_test.apim_availability[0m will be updated in-place
@@ -738,8 +455,8 @@ Terraform will perform the following actions:
 
 [1m  # module.monitoring.azurerm_application_insights_workbook.igm_operations[0m must be [1m[31mreplaced[0m
 [0m[31m-[0m/[32m+[0m[0m resource "azurerm_application_insights_workbook" "igm_operations" {
-      [33m~[0m[0m id                   = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/workbooks/4bea98fe-d191-84dc-b772-68f3f7c0e857" -> (known after apply)
-      [33m~[0m[0m name                 = "4bea98fe-d191-84dc-b772-68f3f7c0e857" -> (known after apply) [31m# forces replacement[0m[0m
+      [33m~[0m[0m id                   = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/workbooks/3d8b5828-cccc-adbd-5f1c-1889256d2dbe" -> (known after apply)
+      [33m~[0m[0m name                 = "3d8b5828-cccc-adbd-5f1c-1889256d2dbe" -> (known after apply) [31m# forces replacement[0m[0m
         tags                 = {
             "costCenter" = "igm-pilot1"
             "env"        = "pilot"
@@ -751,8 +468,8 @@ Terraform will perform the following actions:
 
 [1m  # module.monitoring.azurerm_log_analytics_query_pack_query.agent_performance[0m must be [1m[31mreplaced[0m
 [0m[31m-[0m/[32m+[0m[0m resource "azurerm_log_analytics_query_pack_query" "agent_performance" {
-      [33m~[0m[0m id                       = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/c35d00e4-4bd4-96bc-f11b-83a3f6219aaf" -> (known after apply)
-      [33m~[0m[0m name                     = "c35d00e4-4bd4-96bc-f11b-83a3f6219aaf" -> (known after apply) [31m# forces replacement[0m[0m
+      [33m~[0m[0m id                       = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/23800c0a-280e-f1ca-a620-3dec4e7daa1f" -> (known after apply)
+      [33m~[0m[0m name                     = "23800c0a-280e-f1ca-a620-3dec4e7daa1f" -> (known after apply) [31m# forces replacement[0m[0m
       [31m-[0m[0m resource_types           = [] [90m-> null[0m[0m
       [31m-[0m[0m solutions                = [] [90m-> null[0m[0m
       [31m-[0m[0m tags                     = {} [90m-> null[0m[0m
@@ -761,8 +478,8 @@ Terraform will perform the following actions:
 
 [1m  # module.monitoring.azurerm_log_analytics_query_pack_query.content_safety[0m must be [1m[31mreplaced[0m
 [0m[31m-[0m/[32m+[0m[0m resource "azurerm_log_analytics_query_pack_query" "content_safety" {
-      [33m~[0m[0m id                       = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/c5efe558-884b-f497-cf7f-92c1a855b133" -> (known after apply)
-      [33m~[0m[0m name                     = "c5efe558-884b-f497-cf7f-92c1a855b133" -> (known after apply) [31m# forces replacement[0m[0m
+      [33m~[0m[0m id                       = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/7788e1e2-9a40-6b6e-a20a-d7e229902871" -> (known after apply)
+      [33m~[0m[0m name                     = "7788e1e2-9a40-6b6e-a20a-d7e229902871" -> (known after apply) [31m# forces replacement[0m[0m
       [31m-[0m[0m resource_types           = [] [90m-> null[0m[0m
       [31m-[0m[0m solutions                = [] [90m-> null[0m[0m
       [31m-[0m[0m tags                     = {} [90m-> null[0m[0m
@@ -771,8 +488,8 @@ Terraform will perform the following actions:
 
 [1m  # module.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting[0m must be [1m[31mreplaced[0m
 [0m[31m-[0m/[32m+[0m[0m resource "azurerm_log_analytics_query_pack_query" "rate_limiting" {
-      [33m~[0m[0m id                       = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/22c1bcaa-8157-bae9-fafd-5ea3db98bc78" -> (known after apply)
-      [33m~[0m[0m name                     = "22c1bcaa-8157-bae9-fafd-5ea3db98bc78" -> (known after apply) [31m# forces replacement[0m[0m
+      [33m~[0m[0m id                       = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/c31643d6-e358-bf31-f35c-42cf4b6ec6ec" -> (known after apply)
+      [33m~[0m[0m name                     = "c31643d6-e358-bf31-f35c-42cf4b6ec6ec" -> (known after apply) [31m# forces replacement[0m[0m
       [31m-[0m[0m resource_types           = [] [90m-> null[0m[0m
       [31m-[0m[0m solutions                = [] [90m-> null[0m[0m
       [31m-[0m[0m tags                     = {} [90m-> null[0m[0m
@@ -781,8 +498,8 @@ Terraform will perform the following actions:
 
 [1m  # module.monitoring.azurerm_log_analytics_query_pack_query.security_events[0m must be [1m[31mreplaced[0m
 [0m[31m-[0m/[32m+[0m[0m resource "azurerm_log_analytics_query_pack_query" "security_events" {
-      [33m~[0m[0m id                       = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/94dbc95a-5067-4b99-7653-64d3ecaa4ffa" -> (known after apply)
-      [33m~[0m[0m name                     = "94dbc95a-5067-4b99-7653-64d3ecaa4ffa" -> (known after apply) [31m# forces replacement[0m[0m
+      [33m~[0m[0m id                       = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/9b197933-75c3-8399-47e6-9755e9824e11" -> (known after apply)
+      [33m~[0m[0m name                     = "9b197933-75c3-8399-47e6-9755e9824e11" -> (known after apply) [31m# forces replacement[0m[0m
       [31m-[0m[0m resource_types           = [] [90m-> null[0m[0m
       [31m-[0m[0m solutions                = [] [90m-> null[0m[0m
       [31m-[0m[0m tags                     = {} [90m-> null[0m[0m
@@ -791,8 +508,8 @@ Terraform will perform the following actions:
 
 [1m  # module.monitoring.azurerm_log_analytics_query_pack_query.token_consumption[0m must be [1m[31mreplaced[0m
 [0m[31m-[0m/[32m+[0m[0m resource "azurerm_log_analytics_query_pack_query" "token_consumption" {
-      [33m~[0m[0m id                       = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/442f39b4-cf6b-3cf4-40a6-7049d2ac79b2" -> (known after apply)
-      [33m~[0m[0m name                     = "442f39b4-cf6b-3cf4-40a6-7049d2ac79b2" -> (known after apply) [31m# forces replacement[0m[0m
+      [33m~[0m[0m id                       = "/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/18507634-7d9a-ecb0-71f4-fab20700b091" -> (known after apply)
+      [33m~[0m[0m name                     = "18507634-7d9a-ecb0-71f4-fab20700b091" -> (known after apply) [31m# forces replacement[0m[0m
       [31m-[0m[0m resource_types           = [] [90m-> null[0m[0m
       [31m-[0m[0m solutions                = [] [90m-> null[0m[0m
       [31m-[0m[0m tags                     = {} [90m-> null[0m[0m
@@ -859,119 +576,92 @@ Terraform will perform the following actions:
         }
     }
 
-[1mPlan:[0m [0m23 to add, 9 to change, 10 to destroy.
-
-Changes to Outputs:
-  [33m~[0m[0m agent_access_scope                    = "api://e5719520-cf0c-44a0-84ed-6bf1211e520d/agent_access" [33m->[0m[0m "api://igm-pilot-agents/agent_access"
-  [33m~[0m[0m agents_app_id_uri                     = "api://e5719520-cf0c-44a0-84ed-6bf1211e520d" [33m->[0m[0m "api://igm-pilot-agents"
-[0m[1mmodule.identity.azuread_application_identifier_uri.agents: Destroying... [id=/applications/8d246ff8-3233-40b2-99e0-a6aadaf21e42/identifierUris/YXBpOi8vZTU3MTk1MjAtY2YwYy00NGEwLTg0ZWQtNmJmMTIxMWU1MjBk][0m[0m
-[0m[1mmodule.identity.azuread_application_identifier_uri.agents: Destruction complete after 1s[0m
-[0m[1mmodule.identity.azuread_application_identifier_uri.agents: Creating...[0m[0m
-[0m[1mmodule.identity.azuread_application_identifier_uri.agents: Creation complete after 0s [id=/applications/8d246ff8-3233-40b2-99e0-a6aadaf21e42/identifierUris/YXBpOi8vaWdtLXBpbG90LWFnZW50cw==][0m
-[0m[1mmodule.identity.azurerm_role_assignment.mcp_search: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot/providers/Microsoft.Authorization/roleAssignments/6d3a9c7e-ebd6-91e0-a555-6f34a1e33e5a][0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.agent_performance: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/c35d00e4-4bd4-96bc-f11b-83a3f6219aaf][0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.security_events: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/94dbc95a-5067-4b99-7653-64d3ecaa4ffa][0m[0m
-[0m[1mmodule.monitoring.azurerm_application_insights_workbook.igm_operations: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/workbooks/4bea98fe-d191-84dc-b772-68f3f7c0e857][0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/22c1bcaa-8157-bae9-fafd-5ea3db98bc78][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.mcp_storage_docs: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs/providers/Microsoft.Authorization/roleAssignments/e9f77b25-7f39-ea15-da45-04a73b2afcec][0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.token_consumption: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/442f39b4-cf6b-3cf4-40a6-7049d2ac79b2][0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/c5efe558-884b-f497-cf7f-92c1a855b133][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.mcp_kv: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/d1922180-d3fa-3cd0-c111-8b6751a4a8d1][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_subscription.agents: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Destruction complete after 1s[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting: Destruction complete after 1s[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.security_events: Destruction complete after 1s[0m
+[1mPlan:[0m [0m12 to add, 13 to change, 7 to destroy.
+[0m[1mmodule.identity.azuread_application_federated_identity_credential.github_frontend: Destroying... [id=075c3cb8-8c4d-46b5-a18a-18888a9a17d7/federatedIdentityCredential/0e5bc491-d439-4413-bd02-64462f9479b5][0m[0m
+[0m[1mmodule.identity.azuread_application_federated_identity_credential.github_frontend: Still destroying... [id=075c3cb8-8c4d-46b5-a18a-18888a9a17d7/fe...l/0e5bc491-d439-4413-bd02-64462f9479b5, 00m10s elapsed][0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.agent_performance: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/23800c0a-280e-f1ca-a620-3dec4e7daa1f][0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.token_consumption: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/18507634-7d9a-ecb0-71f4-fab20700b091][0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/c31643d6-e358-bf31-f35c-42cf4b6ec6ec][0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.security_events: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/9b197933-75c3-8399-47e6-9755e9824e11][0m[0m
+[0m[1mmodule.monitoring.azurerm_application_insights_workbook.igm_operations: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/workbooks/3d8b5828-cccc-adbd-5f1c-1889256d2dbe][0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Destroying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/7788e1e2-9a40-6b6e-a20a-d7e229902871][0m[0m
+[0m[1mmodule.identity.azuread_group.env["admins"]: Creating...[0m[0m
+[0m[1mmodule.identity.azuread_group.env["operators"]: Creating...[0m[0m
+[0m[1mmodule.identity.azuread_group.env["developers"]: Creating...[0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting: Destruction complete after 0s[0m
 [0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.token_consumption: Destruction complete after 1s[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.security_events: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_frontend: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotweb|ds-igmpilot-storage-frontend][0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Destruction complete after 1s[0m
 [0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.agent_performance: Destruction complete after 1s[0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.storage_docs_endpoint: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_application_insights_workbook.igm_operations: Destruction complete after 1s[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting: Creating...[0m[0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.agents: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/4ccd6d94-68b0-4faf-bf79-a952c289aabe][0m[0m
 [0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.token_consumption: Creating...[0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.mcp_search: Destruction complete after 2s[0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_docs: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs|ds-igmpilot-storage-docs][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.mcp_kv: Destruction complete after 3s[0m
-[0m[1mmodule.apim.azurerm_api_management_subscription.agents: Creation complete after 3s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/4ccd6d94-68b0-4faf-bf79-a952c289aabe][0m
-[0m[1mmodule.apim.azurerm_api_management_diagnostic.appi: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/diagnostics/applicationinsights][0m[0m
-[0m[1mmodule.monitoring.azurerm_application_insights_standard_web_test.apim_availability: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/webTests/igmpilot-apim-availability][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.mcp_storage_docs: Destruction complete after 3s[0m
-[0m[1mmodule.monitoring.azurerm_application_insights_standard_web_test.frontend_availability: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/webTests/igmpilot-frontend-availability][0m[0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_frontend: Modifications complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotweb|ds-igmpilot-storage-frontend][0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_kv: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.security_events: Creation complete after 3s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/9b197933-75c3-8399-47e6-9755e9824e11][0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_storage_docs: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Creation complete after 3s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/7788e1e2-9a40-6b6e-a20a-d7e229902871][0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.key_vault_url: Creating...[0m[0m
-[0m[1mmodule.apim.azurerm_api_management_diagnostic.appi: Modifications complete after 1s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/diagnostics/applicationinsights][0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_search: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_application_insights_standard_web_test.apim_availability: Modifications complete after 1s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/webTests/igmpilot-apim-availability][0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.search_endpoint: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting: Creation complete after 3s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/c31643d6-e358-bf31-f35c-42cf4b6ec6ec][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Creating...[0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.security_events: Destruction complete after 1s[0m
 [0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.agent_performance: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.token_consumption: Creation complete after 3s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/18507634-7d9a-ecb0-71f4-fab20700b091][0m
-[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_docs: Modifications complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs|ds-igmpilot-storage-docs][0m
+[0m[1mmodule.monitoring.azurerm_application_insights_workbook.igm_operations: Destruction complete after 1s[0m
+[0m[1mmodule.apim.azurerm_api_management_diagnostic.appi: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/diagnostics/applicationinsights][0m[0m
+[0m[1mmodule.apim.azurerm_api_management_diagnostic.appi: Modifications complete after 1s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/diagnostics/applicationinsights][0m
+[0m[1mmodule.monitoring.azurerm_application_insights_standard_web_test.frontend_availability: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/webTests/igmpilot-frontend-availability][0m[0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.agents: Modifications complete after 1s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/4ccd6d94-68b0-4faf-bf79-a952c289aabe][0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_frontend: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotweb|ds-igmpilot-storage-frontend][0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.token_consumption: Creation complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/a2d1ef67-3ce3-68c0-be97-c0af23007cde][0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_docs: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs|ds-igmpilot-storage-docs][0m[0m
+[0m[1mmodule.monitoring.azurerm_application_insights_standard_web_test.frontend_availability: Modifications complete after 1s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/webTests/igmpilot-frontend-availability][0m
+[0m[1mmodule.monitoring.azurerm_application_insights_standard_web_test.apim_availability: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/webTests/igmpilot-apim-availability][0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.rate_limiting: Creation complete after 3s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/83ec9099-4e93-a888-70c1-db6a02ccba7a][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.security_events: Creating...[0m[0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_frontend: Modifications complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotweb|ds-igmpilot-storage-frontend][0m
 [0m[1mmodule.monitoring.azurerm_application_insights_workbook.igm_operations: Creating...[0m[0m
-[0m[1mmodule.apim.azurerm_api_management_api.tool["key_vault"]: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_application_insights_standard_web_test.frontend_availability: Modifications complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/webTests/igmpilot-frontend-availability][0m
-[0m[1mmodule.apim.azurerm_api_management_api.tool["storage"]: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_application_insights_workbook.igm_operations: Creation complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/workbooks/3d8b5828-cccc-adbd-5f1c-1889256d2dbe][0m
-[0m[1mmodule.apim.azurerm_api_management_api.tool["search"]: Creating...[0m[0m
-[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.agent_performance: Creation complete after 3s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/23800c0a-280e-f1ca-a620-3dec4e7daa1f][0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.agent_performance: Creation complete after 3s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/b97e526c-440d-7201-401a-9d96bf7b74c0][0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.tool["search"]: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/29d67abc-3710-4e6f-9422-4b0c82e17ecf][0m[0m
+[0m[1mmodule.monitoring.azurerm_application_insights_standard_web_test.apim_availability: Modifications complete after 1s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/webTests/igmpilot-apim-availability][0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.tool["key_vault"]: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/36653928-db41-4614-9577-6a8a805a787a][0m[0m
+[0m[1mmodule.monitoring.azurerm_application_insights_workbook.igm_operations: Creation complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Insights/workbooks/c374523d-714f-23d5-54f0-38c1d130c682][0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.tool["storage"]: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/683b688f-6f4f-44c6-a039-9e9510414340][0m[0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.tool["search"]: Modifications complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/29d67abc-3710-4e6f-9422-4b0c82e17ecf][0m
 [0m[1mmodule.container_apps.azurerm_container_app.mcp: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-mcp][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.storage_docs_endpoint: Still creating... [00m10s elapsed][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.storage_docs_endpoint: Creation complete after 12s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/storage-docs-endpoint][0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["supervisor"]: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-supervisor][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_kv: Still creating... [00m10s elapsed][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_storage_docs: Still creating... [00m10s elapsed][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.key_vault_url: Still creating... [00m10s elapsed][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_search: Still creating... [00m10s elapsed][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.search_endpoint: Still creating... [00m10s elapsed][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_api.tool["key_vault"]: Still creating... [00m10s elapsed][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_api.tool["storage"]: Still creating... [00m10s elapsed][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.key_vault_url: Creation complete after 12s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/key-vault-url][0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["research"]: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-research][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_api.tool["search"]: Still creating... [00m10s elapsed][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_api.tool["key_vault"]: Creation complete after 13s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/key_vault;rev=1][0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.tool["key_vault"]: Modifications complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/36653928-db41-4614-9577-6a8a805a787a][0m
 [0m[1mmodule.container_apps.azurerm_container_app.agent["hr"]: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-hr][0m[0m
+[0m[1mmodule.monitoring.azurerm_monitor_diagnostic_setting.storage_docs: Modifications complete after 4s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs|ds-igmpilot-storage-docs][0m
+[0m[1mmodule.container_apps.azurerm_container_app.agent["research"]: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-research][0m[0m
+[0m[1mmodule.apim.azurerm_api_management_subscription.tool["storage"]: Modifications complete after 1s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/683b688f-6f4f-44c6-a039-9e9510414340][0m
+[0m[1mmodule.container_apps.azurerm_container_app.agent["supervisor"]: Modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-supervisor][0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.security_events: Creation complete after 6s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/8abafe62-4a20-b71c-3718-b53e7951f607][0m
+[0m[1mmodule.identity.azuread_application_federated_identity_credential.github_frontend: Still destroying... [id=075c3cb8-8c4d-46b5-a18a-18888a9a17d7/fe...l/0e5bc491-d439-4413-bd02-64462f9479b5, 00m20s elapsed][0m[0m
+[0m[1mmodule.identity.azuread_group.env["admins"]: Still creating... [00m10s elapsed][0m[0m
+[0m[1mmodule.identity.azuread_group.env["operators"]: Still creating... [00m10s elapsed][0m[0m
+[0m[1mmodule.identity.azuread_group.env["developers"]: Still creating... [00m10s elapsed][0m[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Still creating... [00m10s elapsed][0m[0m
+[0m[1mmodule.identity.azuread_application_federated_identity_credential.github_frontend: Destruction complete after 21s[0m
+[0m[1mmodule.monitoring.azurerm_log_analytics_query_pack_query.content_safety: Creation complete after 13s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.OperationalInsights/queryPacks/igmpilot-query-pack/queries/f863a3fe-d5ca-6923-336e-7d6d57730d3f][0m
 [0m[1mmodule.container_apps.azurerm_container_app.mcp: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...soft.App/containerApps/ca-igmpilot-mcp, 00m10s elapsed][0m[0m
-[0m[1mmodule.apim.azurerm_api_management_api.tool["storage"]: Creation complete after 12s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/storage;rev=1][0m
-[0m[1mmodule.apim.azurerm_api_management_api.tool["search"]: Creation complete after 12s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/search;rev=1][0m
-[0m[1mmodule.apim.azurerm_api_management_subscription.tool["key_vault"]: Creating...[0m[0m
-[0m[1mmodule.apim.azurerm_api_management_api_policy.tool["search"]: Creating...[0m[0m
-[0m[1mmodule.apim.azurerm_api_management_named_value.search_endpoint: Creation complete after 15s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/namedValues/search-endpoint][0m
-[0m[1mmodule.apim.azurerm_api_management_api_policy.tool["storage"]: Creating...[0m[0m
-[0m[1mmodule.apim.azurerm_api_management_api_policy.tool["search"]: Creation complete after 1s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/search][0m
-[0m[1mmodule.apim.azurerm_api_management_subscription.tool["storage"]: Creating...[0m[0m
-[0m[1mmodule.apim.azurerm_api_management_api_policy.tool["storage"]: Creation complete after 1s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/storage][0m
-[0m[1mmodule.apim.azurerm_api_management_subscription.tool["search"]: Creating...[0m[0m
-[0m[1mmodule.apim.azurerm_api_management_subscription.tool["key_vault"]: Creation complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/36653928-db41-4614-9577-6a8a805a787a][0m
-[0m[1mmodule.apim.azurerm_api_management_api_policy.tool["key_vault"]: Creating...[0m[0m
-[0m[1mmodule.apim.azurerm_api_management_subscription.tool["storage"]: Creation complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/683b688f-6f4f-44c6-a039-9e9510414340][0m
-[0m[1mmodule.apim.azurerm_api_management_api_policy.tool["key_vault"]: Creation complete after 2s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/apis/key_vault][0m
-[0m[1mmodule.apim.azurerm_api_management_subscription.tool["search"]: Creation complete after 3s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.ApiManagement/service/apim-igmpilot/subscriptions/29d67abc-3710-4e6f-9422-4b0c82e17ecf][0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["supervisor"]: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...p/containerApps/ca-igmpilot-supervisor, 00m10s elapsed][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_kv: Still creating... [00m20s elapsed][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_storage_docs: Still creating... [00m20s elapsed][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_search: Still creating... [00m20s elapsed][0m[0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["research"]: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...App/containerApps/ca-igmpilot-research, 00m10s elapsed][0m[0m
 [0m[1mmodule.container_apps.azurerm_container_app.agent["hr"]: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...osoft.App/containerApps/ca-igmpilot-hr, 00m10s elapsed][0m[0m
-[0m[1mmodule.container_apps.azurerm_container_app.mcp: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...soft.App/containerApps/ca-igmpilot-mcp, 00m20s elapsed][0m[0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_storage_docs: Creation complete after 24s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Storage/storageAccounts/stigmpilotdocs/providers/Microsoft.Authorization/roleAssignments/18b1291b-4d95-83e3-2d46-f7daa561f0f4][0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_kv: Creation complete after 25s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.KeyVault/vaults/kv-igmpilot/providers/Microsoft.Authorization/roleAssignments/c5ea648d-d1f4-fdcb-5d36-c8f70446dcba][0m
-[0m[1mmodule.identity.azurerm_role_assignment.apim_search: Creation complete after 26s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Search/searchServices/srch-igmpilot/providers/Microsoft.Authorization/roleAssignments/5e5b0ca3-4955-9cc0-3124-52b0e6fd4131][0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["supervisor"]: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...p/containerApps/ca-igmpilot-supervisor, 00m20s elapsed][0m[0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["hr"]: Modifications complete after 17s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-hr][0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["research"]: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...App/containerApps/ca-igmpilot-research, 00m20s elapsed][0m[0m
-[0m[1mmodule.container_apps.azurerm_container_app.mcp: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...soft.App/containerApps/ca-igmpilot-mcp, 00m30s elapsed][0m[0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["supervisor"]: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...p/containerApps/ca-igmpilot-supervisor, 00m30s elapsed][0m[0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["research"]: Modifications complete after 30s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-research][0m
-[0m[1mmodule.container_apps.azurerm_container_app.mcp: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...soft.App/containerApps/ca-igmpilot-mcp, 00m40s elapsed][0m[0m
-[0m[1mmodule.container_apps.azurerm_container_app.agent["supervisor"]: Modifications complete after 34s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-supervisor][0m
-[0m[1mmodule.container_apps.azurerm_container_app.mcp: Modifications complete after 49s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-mcp][0m
+[0m[1mmodule.container_apps.azurerm_container_app.agent["research"]: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...App/containerApps/ca-igmpilot-research, 00m10s elapsed][0m[0m
+[0m[1mmodule.container_apps.azurerm_container_app.agent["supervisor"]: Still modifying... [id=/subscriptions/1129899c-6b1d-4702-8e91-...p/containerApps/ca-igmpilot-supervisor, 00m10s elapsed][0m[0m
+[0m[1mmodule.identity.azuread_group.env["developers"]: Still creating... [00m20s elapsed][0m[0m
+[0m[1mmodule.identity.azuread_group.env["operators"]: Still creating... [00m20s elapsed][0m[0m
+[0m[1mmodule.identity.azuread_group.env["admins"]: Still creating... [00m20s elapsed][0m[0m
+[0m[1mmodule.identity.azuread_group.env["developers"]: Creation complete after 23s [id=a0a3676f-f23a-4ae2-be78-6d02b307528b][0m
+[0m[1mmodule.identity.azuread_group.env["operators"]: Creation complete after 24s [id=53f23bdc-d84c-4ee7-b201-3d6e009ec474][0m
+[0m[1mmodule.identity.azuread_group.env["admins"]: Creation complete after 24s [id=b6a86d6d-2cc2-4c1e-be85-73f432bb8a43][0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["operators"]: Creating...[0m[0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["developers"]: Creating...[0m[0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["admins"]: Creating...[0m[0m
+[0m[1mmodule.container_apps.azurerm_container_app.mcp: Modifications complete after 18s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-mcp][0m
+[0m[1mmodule.container_apps.azurerm_container_app.agent["hr"]: Modifications complete after 18s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-hr][0m
+[0m[1mmodule.container_apps.azurerm_container_app.agent["supervisor"]: Modifications complete after 18s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-supervisor][0m
+[0m[1mmodule.container_apps.azurerm_container_app.agent["research"]: Modifications complete after 18s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.App/containerApps/ca-igmpilot-research][0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["admins"]: Still creating... [00m10s elapsed][0m[0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["developers"]: Still creating... [00m10s elapsed][0m[0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["operators"]: Still creating... [00m10s elapsed][0m[0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["operators"]: Still creating... [00m20s elapsed][0m[0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["admins"]: Still creating... [00m20s elapsed][0m[0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["developers"]: Still creating... [00m20s elapsed][0m[0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["developers"]: Creation complete after 25s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Authorization/roleAssignments/a693d4d7-4247-d574-6411-c4f5d67287cb][0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["admins"]: Creation complete after 25s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Authorization/roleAssignments/2713dd50-2aa0-68ed-9d4c-66333b682d97][0m
+[0m[1mmodule.identity.azurerm_role_assignment.env_group["operators"]: Creation complete after 26s [id=/subscriptions/1129899c-6b1d-4702-8e91-d5aa8b9b91bc/resourceGroups/rg-igm-architecture-design/providers/Microsoft.Authorization/roleAssignments/34047743-5765-433b-bcc9-3b2a4333369f][0m
 [0m[1m[32m
-Apply complete! Resources: 23 added, 9 changed, 10 destroyed.[0m
+Apply complete! Resources: 12 added, 13 changed, 7 destroyed.[0m
 [0m[1m[32m
 Outputs:
 

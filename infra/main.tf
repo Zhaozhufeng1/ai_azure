@@ -126,8 +126,7 @@ module "identity" {
   apim_gateway_url        = module.apim.gateway_url
   apim_principal_id       = module.apim.apim_principal_id
   frontend_redirect_uris  = var.frontend_redirect_uris
-  github_organization     = var.github_organization
-  github_repository       = var.github_repository
+  azure_ad_groups         = var.azure_ad_groups
 }
 
 module "cost" {
