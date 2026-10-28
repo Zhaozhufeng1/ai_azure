@@ -29,6 +29,15 @@ class TokenBucket:
 
     def consume(self, key: str, tokens: int = 1) -> bool:
         now = time.monotonic()
+        # Initialize if first time seeing this key
+        if key not in self._tokens:
+            self._tokens[key] = float(self._burst)
+            self._last_refill[key] = now
+            if self._tokens[key] >= tokens:
+                self._tokens[key] -= tokens
+                return True
+            return False
+
         # Refill tokens based on elapsed time
         elapsed = now - self._last_refill[key]
         self._tokens[key] = min(
@@ -62,7 +71,9 @@ async def check_rate_limit(request: Request) -> None:
     """
     limiter = get_rate_limiter()
     # Use X-User-Id if available (set by APIM), otherwise fall back to client IP
-    key = request.headers.get("X-User-Id", "") or request.client.host if request.client else "unknown"
+    user_id = request.headers.get("X-User-Id", "")
+    client_host = request.client.host if request.client else "unknown"
+    key = user_id or client_host
 
     if not limiter.consume(key):
         raise HTTPException(

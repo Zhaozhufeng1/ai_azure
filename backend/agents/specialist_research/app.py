@@ -15,7 +15,7 @@ from igm_shared.auth import CallerContext
 from igm_shared.config import get_settings
 from igm_shared.mcp_client import McpClient
 from igm_shared.message_bus import AgentWorker, TaskMessage
-from igm_shared.telemetry import add_span_attributes, get_tracer
+from igm_shared.telemetry import get_tracer
 
 settings = get_settings()
 tracer = get_tracer("specialist-research")
@@ -73,8 +73,7 @@ async def handle(request, caller: CallerContext) -> str:
     mcp = McpClient(settings.mcp_server_url, bearer_token=token, target_agent="mcp")
     result = await mcp.call_tool("web_search", {"query": prompt, "count": 5})
     snippets = "\n".join(
-        f"- {r.get('name')}: {r.get('snippet')} ({r.get('url')})"
-        for r in result.get("results", [])
+        f"- {r.get('name')}: {r.get('snippet')} ({r.get('url')})" for r in result.get("results", [])
     )
 
     llm = AoaiClient(bearer_token=token)

@@ -20,7 +20,9 @@ from igm_shared.config import get_settings
 
 SCHEMA: dict[str, Any] = {
     "name": "storage_docs",
-    "description": "Retrieve HR documents from blob storage (access-controlled by group_ids metadata).",
+    "description": (
+        "Retrieve HR documents from blob storage (access-controlled by group_ids metadata)."
+    ),
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -71,6 +73,7 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
             resp.raise_for_status()
             # Parse blob list XML response
             import xml.etree.ElementTree as ET
+
             root = ET.fromstring(resp.text)
             blobs = []
             for blob_elem in root.findall(".//Blob"):
@@ -81,12 +84,14 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
                     for prop in metadata_elem:
                         metadata[prop.tag] = prop.text or ""
                 if _is_authorized(metadata, caller_groups):
-                    blobs.append({
-                        "name": name.text if name is not None else "",
-                        "title": metadata.get("title", name.text if name is not None else ""),
-                        "document_id": metadata.get("document_id", ""),
-                        "group_ids": metadata.get("group_ids", ""),
-                    })
+                    blobs.append(
+                        {
+                            "name": name.text if name is not None else "",
+                            "title": metadata.get("title", name.text if name is not None else ""),
+                            "document_id": metadata.get("document_id", ""),
+                            "group_ids": metadata.get("group_ids", ""),
+                        }
+                    )
             return {"documents": blobs}
 
         if action == "get_document":

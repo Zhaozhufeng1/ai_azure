@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -83,7 +82,7 @@ async def upload_to_blob_storage() -> None:
         return
 
     manifest = json.loads(manifest_path.read_text())
-    container_url = f"{s.storage_docs_endpoint.rstrip('/')}/hr-docs"
+    f"{s.storage_docs_endpoint.rstrip('/')}/hr-docs"
 
     # Use managed identity via DefaultAzureCredential
     from azure.identity import DefaultAzureCredential
@@ -220,7 +219,11 @@ async def verify_index() -> None:
 async def main() -> None:
     parser = argparse.ArgumentParser(description="HR AI Search ingestion")
     parser.add_argument("--create-index", action="store_true", help="Create/update the index.")
-    parser.add_argument("--all", action="store_true", help="Create index + upload documents + blob storage.")
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Create index + upload documents + blob storage.",
+    )
     parser.add_argument("--verify", action="store_true", help="Verify index status.")
     parser.add_argument("--skip-blob", action="store_true", help="Skip blob storage upload.")
     args = parser.parse_args()

@@ -53,7 +53,10 @@ async def run(arguments: dict[str, Any], caller_oid: str = "") -> dict[str, Any]
             data = resp.json()
             return {
                 "secrets": [
-                    {"name": s["id"].split("/")[-1], "enabled": s.get("attributes", {}).get("enabled", False)}
+                    {
+                        "name": s["id"].split("/")[-1],
+                        "enabled": s.get("attributes", {}).get("enabled", False),
+                    }
                     for s in data.get("value", [])
                 ],
             }

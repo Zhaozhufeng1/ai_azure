@@ -87,10 +87,7 @@ async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
     errors = outcome["errors"]
 
     if not results:
-        return (
-            "I encountered an issue while processing your request. "
-            "Please try again later."
-        )
+        return "I encountered an issue while processing your request. Please try again later."
 
     # Format answers for aggregation
     answers = [f"[{name}] {content}" for name, content in results.items()]
@@ -113,8 +110,7 @@ async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
                 {
                     "role": "user",
                     "content": (
-                        f"Question: {prompt}\n\n"
-                        f"Answers:\n" + "\n".join(answers) + error_context
+                        f"Question: {prompt}\n\nAnswers:\n" + "\n".join(answers) + error_context
                     ),
                 },
             ]
@@ -123,9 +119,7 @@ async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
     except Exception as exc:
         # If aggregation fails, return the raw answers
         add_span_attributes({"aggregation.error": str(exc)})
-        return (
-            "Here are the results from the specialists:\n\n" + "\n".join(answers)
-        )
+        return "Here are the results from the specialists:\n\n" + "\n".join(answers)
 
 
 app = create_agent_app(CARD, handle)

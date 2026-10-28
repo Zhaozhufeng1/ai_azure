@@ -11,7 +11,6 @@ is done via custom claims (agent_type, roles) evaluated at the data layer.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
 
 import httpx
 from fastapi import Depends, HTTPException, Request
@@ -59,7 +58,10 @@ async def validate_token(request: Request) -> CallerContext:
     if not settings.tenant_id:
         claims = jwt.get_unverified_claims(token)
     else:
-        jwks = await _get_jwks(settings.tenant_id)
+        try:
+            jwks = await _get_jwks(settings.tenant_id)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=401, detail=f"Failed to fetch signing keys: {exc}") from exc
         header = jwt.get_unverified_header(token)
         key = next((k for k in jwks["keys"] if k["kid"] == header["kid"]), None)
         if key is None:

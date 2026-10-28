@@ -10,7 +10,6 @@ Uses OBO token exchange to authenticate to the MCP server.
 from __future__ import annotations
 
 import asyncio
-import os
 
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
@@ -19,7 +18,7 @@ from igm_shared.auth import CallerContext
 from igm_shared.config import get_settings
 from igm_shared.mcp_client import McpClient
 from igm_shared.message_bus import AgentWorker, TaskMessage
-from igm_shared.telemetry import add_span_attributes, get_tracer, setup_telemetry
+from igm_shared.telemetry import get_tracer
 
 settings = get_settings()
 tracer = get_tracer("specialist-hr")

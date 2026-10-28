@@ -27,7 +27,7 @@ TaskHandler = Callable[[A2ATaskRequest, CallerContext], Awaitable[str]]
 
 
 def create_agent_app(card: AgentCard, handler: TaskHandler) -> FastAPI:
-    settings = get_settings()
+    get_settings()
 
     # Initialize OpenTelemetry
     setup_telemetry(
@@ -60,12 +60,14 @@ def create_agent_app(card: AgentCard, handler: TaskHandler) -> FastAPI:
             request.caller_groups = caller.groups
 
         # Add trace attributes for monitoring
-        add_span_attributes({
-            "agent.type": card.name,
-            "task.id": request.task_id or "",
-            "caller.oid": caller.oid,
-            "caller.groups": ",".join(caller.groups),
-        })
+        add_span_attributes(
+            {
+                "agent.type": card.name,
+                "task.id": request.task_id or "",
+                "caller.oid": caller.oid,
+                "caller.groups": ",".join(caller.groups),
+            }
+        )
 
         # Content safety moderation on the user's message
         moderation = await moderate_text(request.message.content, bearer_token=caller.raw_token)

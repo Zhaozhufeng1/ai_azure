@@ -43,10 +43,7 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
     top = int(arguments.get("top", 5))
 
     # Route through APIM for centralized governance
-    url = (
-        f"{s.apim_base_url}/search/indexes/{s.search_index}/docs/search"
-        f"?api-version=2024-07-01"
-    )
+    url = f"{s.apim_base_url}/search/indexes/{s.search_index}/docs/search?api-version=2024-07-01"
     body: dict[str, Any] = {
         "search": query,
         "top": top,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import {
   AuthenticatedTemplate,
@@ -30,8 +30,6 @@ export function App() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
-
-  const activeConv = conversations.find((c) => c.id === activeConvId);
 
   async function onSend(e: React.FormEvent) {
     e.preventDefault();

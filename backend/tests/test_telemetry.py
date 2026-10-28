@@ -1,0 +1,107 @@
+"""Tests for OpenTelemetry setup (Phase 2.9).
+
+Tests setup_telemetry(), get_tracer(), and add_span_attributes().
+Uses mocked OTLP exporter to avoid actual network calls.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+import pytest
+from opentelemetry import trace
+
+from igm_shared.telemetry import add_span_attributes, get_tracer, setup_telemetry
+
+
+class TestSetupTelemetry:
+    """setup_telemetry() should configure OpenTelemetry correctly."""
+
+    def test_sets_tracer_provider(self) -> None:
+        """After setup, a tracer provider should be registered."""
+        with patch("igm_shared.telemetry.FastAPIInstrumentor") as mock_fastapi, \
+             patch("igm_shared.telemetry.HTTPXClientInstrumentor") as mock_httpx:
+            setup_telemetry(service_name="test-service")
+
+        provider = trace.get_tracer_provider()
+        assert provider is not None
+
+        # Verify instrumentors were called
+        mock_fastapi.return_value.instrument.assert_called_once()
+        mock_httpx.return_value.instrument.assert_called_once()
+
+    def test_sets_service_name_in_resource(self) -> None:
+        """Service name should be set in the resource attributes."""
+        # Reset tracer provider to avoid test order dependency
+        import opentelemetry.trace as ot
+        ot._TRACER_PROVIDER = None
+        ot._TRACER_PROVIDER_SET_ONCE._done = False
+
+        with patch("igm_shared.telemetry.FastAPIInstrumentor"), \
+             patch("igm_shared.telemetry.HTTPXClientInstrumentor"), \
+             patch("igm_shared.telemetry.OTLPSpanExporter"), \
+             patch("igm_shared.telemetry.BatchSpanProcessor"):
+            setup_telemetry(service_name="supervisor", agent_type="supervisor")
+
+        provider = trace.get_tracer_provider()
+        resource = provider.resource
+        assert resource.attributes["service.name"] == "supervisor"
+        assert resource.attributes["service.namespace"] == "igm-pilot"
+        assert resource.attributes["agent.type"] == "supervisor"
+
+    def test_with_connection_string(self) -> None:
+        """With a connection string, OTLP exporter should be configured."""
+        with patch("igm_shared.telemetry.FastAPIInstrumentor"), \
+             patch("igm_shared.telemetry.HTTPXClientInstrumentor"), \
+             patch("igm_shared.telemetry.OTLPSpanExporter") as mock_exporter, \
+             patch("igm_shared.telemetry.BatchSpanProcessor") as mock_processor:
+
+            setup_telemetry(
+                service_name="test",
+                app_insights_connection_string="InstrumentationKey=abc-123;IngestionEndpoint=https://example.com/",
+            )
+
+        mock_exporter.assert_called_once()
+        mock_processor.assert_called_once()
+
+
+class TestGetTracer:
+    """get_tracer() should return a tracer instance."""
+
+    def test_returns_tracer(self) -> None:
+        tracer = get_tracer("test-service")
+        assert tracer is not None
+        assert hasattr(tracer, "start_as_current_span")
+
+    def test_returns_same_tracer_after_setup(self) -> None:
+        with patch("igm_shared.telemetry.FastAPIInstrumentor"), \
+             patch("igm_shared.telemetry.HTTPXClientInstrumentor"):
+            setup_telemetry(service_name="my-service")
+
+        tracer = get_tracer()
+        assert tracer is not None
+
+
+class TestAddSpanAttributes:
+    """add_span_attributes() should add attributes to the current span."""
+
+    def test_adds_attributes_to_active_span(self) -> None:
+        # Reset tracer provider to avoid test order dependency
+        import opentelemetry.trace as ot
+        ot._TRACER_PROVIDER = None
+        ot._TRACER_PROVIDER_SET_ONCE._done = False
+
+        with patch("igm_shared.telemetry.FastAPIInstrumentor"), \
+             patch("igm_shared.telemetry.HTTPXClientInstrumentor"):
+            setup_telemetry(service_name="test")
+
+        tracer = get_tracer()
+        with tracer.start_as_current_span("test-span") as span:
+            add_span_attributes({"key1": "value1", "key2": 42})
+
+            assert span.attributes.get("key1") == "value1"
+            assert span.attributes.get("key2") == 42
+
+    def test_no_error_when_no_active_span(self) -> None:
+        """Calling add_span_attributes outside a span should not crash."""
+        add_span_attributes({"key": "value"})  # Should not raise

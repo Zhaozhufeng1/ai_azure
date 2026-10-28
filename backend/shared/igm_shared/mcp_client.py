@@ -56,8 +56,6 @@ class McpClient:
             headers["Authorization"] = f"Bearer {token}"
         payload = {"name": name, "arguments": arguments, "caller_groups": caller_groups or []}
         async with httpx.AsyncClient(timeout=60) as client:
-            resp = await client.post(
-                f"{self._base_url}/tools/call", json=payload, headers=headers
-            )
+            resp = await client.post(f"{self._base_url}/tools/call", json=payload, headers=headers)
             resp.raise_for_status()
             return resp.json()

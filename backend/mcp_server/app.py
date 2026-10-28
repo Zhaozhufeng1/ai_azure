@@ -68,12 +68,14 @@ async def call_tool(
         return {"error": moderation.reason}
 
     # Add trace attributes for monitoring
-    add_span_attributes({
-        "agent.type": "mcp",
-        "tool.name": call.name,
-        "caller.oid": caller.oid,
-        "caller.groups": ",".join(groups),
-    })
+    add_span_attributes(
+        {
+            "agent.type": "mcp",
+            "tool.name": call.name,
+            "caller.oid": caller.oid,
+            "caller.groups": ",".join(groups),
+        }
+    )
 
     with tracer.start_as_current_span(f"tool_{call.name}") as span:
         span.set_attribute("tool.name", call.name)

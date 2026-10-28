@@ -34,17 +34,25 @@ import json
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from azure.identity import DefaultAzureCredential
-from azure.servicebus import ServiceBusMessage, ServiceBusReceiveMode, ServiceBusSessionState
-from azure.servicebus.aio import (
-    ServiceBusClient,
-    ServiceBusReceiver,
-    ServiceBusSender,
-    ServiceBusSessionReceiver,
-)
+from azure.servicebus import ServiceBusMessage, ServiceBusReceiveMode
+
+# ServiceBusSessionState was removed in newer SDK versions.
+# We use a simple bytes wrapper instead.
+class ServiceBusSessionState:
+    """Simple wrapper for session state bytes (compat shim)."""
+
+    def __init__(self, state_bytes: bytes) -> None:
+        self.state_bytes = state_bytes
+from azure.servicebus.aio import ServiceBusClient, ServiceBusSender
+
+# In newer SDK versions (>=7.15), ServiceBusSessionReceiver was removed.
+# The unified ServiceBusReceiver is used for both session and non-session subscriptions.
+# We alias it here for backward compatibility.
+from azure.servicebus.aio._servicebus_receiver_async import ServiceBusReceiver as ServiceBusSessionReceiver  # noqa: E501
 
 from .config import get_settings
 from .telemetry import add_span_attributes, get_tracer
@@ -67,7 +75,7 @@ class TaskMessage:
     caller_oid: str = ""
     caller_groups: list[str] = field(default_factory=list)
     parent_task_id: str = ""  # For chaining/nesting workflows
-    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -85,7 +93,13 @@ class TaskMessage:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TaskMessage:
-        return cls(**data)
+        # Only pass fields that TaskMessage accepts
+        valid_fields = {
+            "task_id", "session_id", "source", "target", "message_type",
+            "payload", "caller_oid", "caller_groups", "parent_task_id", "timestamp",
+        }
+        filtered = {k: v for k, v in data.items() if k in valid_fields}
+        return cls(**filtered)
 
 
 # ---------------------------------------------------------------------------
@@ -113,9 +127,7 @@ def _get_servicebus_client() -> ServiceBusClient:
 
     # Fallback to connection string for local dev
     if settings.servicebus_connection_string:
-        return ServiceBusClient.from_connection_string(
-            settings.servicebus_connection_string
-        )
+        return ServiceBusClient.from_connection_string(settings.servicebus_connection_string)
 
     raise ValueError(
         "No Service Bus connection configured. "
@@ -241,7 +253,7 @@ class SessionConsumer:
             span.set_attribute("subscription", self._subscription_name)
 
             try:
-                receiver = await self._client.get_subscription_session_receiver(
+                receiver = await self._client.get_subscription_receiver(
                     topic_name=self._settings.servicebus_topic_name,
                     subscription_name=self._subscription_name,
                     session_id=session_id,
@@ -266,7 +278,7 @@ class SessionConsumer:
             span.set_attribute("subscription", self._subscription_name)
 
             try:
-                receiver = await self._client.get_subscription_session_receiver(
+                receiver = await self._client.get_subscription_receiver(
                     topic_name=self._settings.servicebus_topic_name,
                     subscription_name=self._subscription_name,
                     receive_mode=ServiceBusReceiveMode.PEEK_LOCK,
@@ -328,9 +340,7 @@ class SessionConsumer:
         self, sb_message: ServiceBusMessage, session: ServiceBusSessionReceiver, reason: str = ""
     ) -> None:
         """Move a message to the dead-letter queue."""
-        await session.dead_letter_message(
-            sb_message, reason=reason or "Processing failed"
-        )
+        await session.dead_letter_message(sb_message, reason=reason or "Processing failed")
 
     async def release_session(self, session: ServiceBusSessionReceiver) -> None:
         """Release a session so other consumers can process it.
@@ -348,9 +358,7 @@ class SessionConsumer:
         state_bytes = json.dumps(state).encode("utf-8")
         await session.set_session_state(ServiceBusSessionState(state_bytes))
 
-    async def get_session_state(
-        self, session: ServiceBusSessionReceiver
-    ) -> dict[str, Any] | None:
+    async def get_session_state(self, session: ServiceBusSessionReceiver) -> dict[str, Any] | None:
         """Get the session state."""
         state = await session.get_session_state()
         if state and state.state_bytes:
@@ -407,8 +415,10 @@ class WorkflowOrchestrator:
         Returns a dict with 'results' (name -> content) and 'errors' (name -> error).
         """
         # If Service Bus is not configured, return empty results
-        if not self._settings.servicebus_fully_qualified_namespace and not self._settings.servicebus_connection_string:
-            return {"results": {}, "errors": {t: "Service Bus not configured" for t in targets}}
+        has_fqns = self._settings.servicebus_fully_qualified_namespace
+        has_conn_str = self._settings.servicebus_connection_string
+        if not has_fqns and not has_conn_str:
+            return {"results": {}, "errors": dict.fromkeys(targets, "Service Bus not configured")}
 
         session_id = str(uuid.uuid4())
         parent_task_id = str(uuid.uuid4())
@@ -446,15 +456,13 @@ class WorkflowOrchestrator:
 
             async with SessionConsumer("supervisor-replies") as consumer:
                 # Accept the specific session for our request
-                session = await consumer.accept_session(
-                    session_id=session_id, max_wait_time=5.0
-                )
+                session = await consumer.accept_session(session_id=session_id, max_wait_time=5.0)
 
                 if session is None:
                     # Session not yet available — specialists may still be processing.
                     # Poll with short waits until the session appears or timeout.
-                    deadline = datetime.now(timezone.utc) + timedelta(seconds=120)
-                    while session is None and datetime.now(timezone.utc) < deadline:
+                    deadline = datetime.now(UTC) + timedelta(seconds=120)
+                    while session is None and datetime.now(UTC) < deadline:
                         await asyncio.sleep(2.0)
                         session = await consumer.accept_session(
                             session_id=session_id, max_wait_time=5.0
@@ -467,8 +475,8 @@ class WorkflowOrchestrator:
                     return {"results": results, "errors": errors, "session_id": session_id}
 
                 # Receive all messages in the session
-                deadline = datetime.now(timezone.utc) + timedelta(seconds=120)
-                while expected and datetime.now(timezone.utc) < deadline:
+                deadline = datetime.now(UTC) + timedelta(seconds=120)
+                while expected and datetime.now(UTC) < deadline:
                     messages = await consumer.receive_messages(
                         session, max_messages=len(expected), max_wait_time=10.0
                     )
@@ -568,9 +576,9 @@ class AgentWorker:
                             try:
                                 # Receive all messages in this session
                                 all_messages: list[tuple[ServiceBusMessage, TaskMessage]] = []
-                                deadline = datetime.now(timezone.utc) + timedelta(seconds=30)
+                                deadline = datetime.now(UTC) + timedelta(seconds=30)
 
-                                while datetime.now(timezone.utc) < deadline:
+                                while datetime.now(UTC) < deadline:
                                     messages = await consumer.receive_messages(
                                         session, max_messages=10, max_wait_time=2.0
                                     )
@@ -578,9 +586,7 @@ class AgentWorker:
                                         break
                                     all_messages.extend(messages)
 
-                                span.set_attribute(
-                                    "messages.received", len(all_messages)
-                                )
+                                span.set_attribute("messages.received", len(all_messages))
 
                                 # Process each message
                                 for sb_msg, task in all_messages:
@@ -611,14 +617,10 @@ class AgentWorker:
                                                 await publisher.publish(reply)
 
                                             await consumer.complete_message(sb_msg, session)
-                                            task_span.set_attribute(
-                                                "processing.success", True
-                                            )
+                                            task_span.set_attribute("processing.success", True)
 
                                         except Exception as exc:
-                                            task_span.set_attribute(
-                                                "processing.error", str(exc)
-                                            )
+                                            task_span.set_attribute("processing.error", str(exc))
                                             await consumer.dead_letter_message(
                                                 sb_msg, session, reason=str(exc)
                                             )
