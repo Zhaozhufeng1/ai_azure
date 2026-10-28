@@ -10,8 +10,9 @@ from .key_vault import KeyVaultClient
 from .mcp_client import McpClient
 from .message_bus import (
     AgentWorker,
-    MessageBusConsumer,
+    MessageBusConsumer,  # Legacy alias — use SessionConsumer for new code
     MessageBusPublisher,
+    SessionConsumer,
     TaskMessage,
     WorkflowOrchestrator,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "McpClient",
     "MessageBusConsumer",
     "MessageBusPublisher",
+    "SessionConsumer",
     "ModerationResult",
     "ModerationSeverity",
     "Settings",

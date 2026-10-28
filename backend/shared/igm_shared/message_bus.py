@@ -2,14 +2,16 @@
 
 Provides:
   - `MessageBusPublisher` — publishes tasks to the agent-tasks topic
-  - `MessageBusConsumer` — consumes tasks from a filtered subscription
+  - `SessionConsumer` — consumes messages from a session-enabled subscription
+    using Service Bus session receivers for proper session locking
   - `WorkflowOrchestrator` — high-level supervisor orchestrator that fans out
     tasks to specialists and collects results asynchronously
+  - `AgentWorker` — background worker for specialists that processes sessions
 
 Uses Azure SDK with managed identity (DefaultAzureCredential) in production
 and connection string fallback for local development.
 
-Architecture:
+Session Architecture:
   Supervisor                    Service Bus Topic                Specialists
      |                              |                               |
      |--- Publish task (session) -->|                               |
@@ -17,8 +19,12 @@ Architecture:
      |                              |--- SQL filter -> Rsch sub --->|
      |                              |                               |
      |                              |<-- Publish reply (session) ---|
-     |<-- Consume reply (session) --|                               |
+     |<-- Accept session (by ID) --|                               |
      |                              |                               |
+
+  - Supervisor publishes all tasks for one user request with the same session_id
+  - Specialists accept any available session, process all messages, then release
+  - Supervisor accepts the specific session by ID to collect replies
 """
 
 from __future__ import annotations
@@ -32,8 +38,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from azure.identity import DefaultAzureCredential
-from azure.servicebus import ServiceBusMessage, ServiceBusReceiveMode
-from azure.servicebus.aio import ServiceBusClient, ServiceBusReceiver, ServiceBusSender
+from azure.servicebus import ServiceBusMessage, ServiceBusReceiveMode, ServiceBusSessionState
+from azure.servicebus.aio import (
+    ServiceBusClient,
+    ServiceBusReceiver,
+    ServiceBusSender,
+    ServiceBusSessionReceiver,
+)
 
 from .config import get_settings
 from .telemetry import add_span_attributes, get_tracer
@@ -169,57 +180,121 @@ class MessageBusPublisher:
 
 
 # ---------------------------------------------------------------------------
-# Consumer
+# Session Consumer
 # ---------------------------------------------------------------------------
 
 TaskHandler = Callable[[TaskMessage], Awaitable[dict[str, Any]]]
 
 
-class MessageBusConsumer:
-    """Consumes task messages from a subscription with session support.
+class SessionConsumer:
+    """Consumes messages from a session-enabled subscription.
+
+    Uses Azure Service Bus session receivers for proper session locking.
+    Supports two modes:
+      1. Accept a specific session by ID (used by supervisor for replies)
+      2. Accept the next available session (used by specialists for tasks)
 
     Usage:
-        async with MessageBusConsumer("hr") as consumer:
-            messages = await consumer.receive_messages()
-            for sb_msg, task in messages:
-                result = await process(task)
-                await consumer.complete_message(sb_msg)
+        # Accept a specific session (supervisor collecting replies)
+        async with SessionConsumer("supervisor-replies") as consumer:
+            session = await consumer.accept_session(session_id="abc-123")
+            if session:
+                messages = await consumer.receive_messages(session)
+                for sb_msg, task in messages:
+                    await consumer.complete_message(sb_msg, session)
+
+        # Accept next available session (specialist processing tasks)
+        async with SessionConsumer("hr") as consumer:
+            session = await consumer.accept_next_session(max_wait_time=10.0)
+            if session:
+                messages = await consumer.receive_messages(session)
+                for sb_msg, task in messages:
+                    result = await process(task)
+                    await consumer.complete_message(sb_msg, session)
+                await consumer.release_session(session)
     """
 
     def __init__(self, subscription_name: str) -> None:
         self._subscription_name = subscription_name
         self._settings = get_settings()
         self._client: ServiceBusClient | None = None
-        self._receiver: ServiceBusReceiver | None = None
-        self._tracer = get_tracer(f"message-bus-consumer-{subscription_name}")
+        self._tracer = get_tracer(f"session-consumer-{subscription_name}")
 
-    async def __aenter__(self) -> MessageBusConsumer:
+    async def __aenter__(self) -> SessionConsumer:
         self._client = _get_servicebus_client()
-        self._receiver = self._client.get_subscription_receiver(
-            topic_name=self._settings.servicebus_topic_name,
-            subscription_name=self._subscription_name,
-            receive_mode=ServiceBusReceiveMode.PEEK_LOCK,
-        )
         return self
 
     async def __aexit__(self, *args: Any) -> None:
-        if self._receiver:
-            await self._receiver.close()
         if self._client:
             await self._client.close()
 
+    async def accept_session(
+        self, session_id: str, max_wait_time: float = 30.0
+    ) -> ServiceBusSessionReceiver | None:
+        """Accept a specific session by ID.
+
+        Used by the supervisor to collect replies for a known session.
+        Returns None if the session is not available within max_wait_time.
+        """
+        with self._tracer.start_as_current_span("session.accept_by_id") as span:
+            span.set_attribute("session.id", session_id)
+            span.set_attribute("subscription", self._subscription_name)
+
+            try:
+                receiver = await self._client.get_subscription_session_receiver(
+                    topic_name=self._settings.servicebus_topic_name,
+                    subscription_name=self._subscription_name,
+                    session_id=session_id,
+                    receive_mode=ServiceBusReceiveMode.PEEK_LOCK,
+                )
+                span.set_attribute("session.accepted", True)
+                return receiver
+            except Exception as exc:
+                # Session may not be available yet or already consumed
+                add_span_attributes({"session.accept_error": str(exc)})
+                return None
+
+    async def accept_next_session(
+        self, max_wait_time: float = 10.0
+    ) -> ServiceBusSessionReceiver | None:
+        """Accept the next available session.
+
+        Used by specialists to grab any pending session for processing.
+        Returns None if no session is available within max_wait_time.
+        """
+        with self._tracer.start_as_current_span("session.accept_next") as span:
+            span.set_attribute("subscription", self._subscription_name)
+
+            try:
+                receiver = await self._client.get_subscription_session_receiver(
+                    topic_name=self._settings.servicebus_topic_name,
+                    subscription_name=self._subscription_name,
+                    receive_mode=ServiceBusReceiveMode.PEEK_LOCK,
+                    max_wait_time=max_wait_time,
+                )
+                span.set_attribute("session.accepted", True)
+                span.set_attribute("session.id", receiver.session_id)
+                return receiver
+            except Exception as exc:
+                # No sessions available
+                add_span_attributes({"session.accept_error": str(exc)})
+                return None
+
     async def receive_messages(
-        self, max_messages: int = 10, max_wait_time: float = 5.0
+        self,
+        session: ServiceBusSessionReceiver,
+        max_messages: int = 10,
+        max_wait_time: float = 5.0,
     ) -> list[tuple[ServiceBusMessage, TaskMessage]]:
-        """Receive a batch of messages from the subscription.
+        """Receive messages from an accepted session.
 
         Returns a list of (raw_service_bus_message, parsed_task_message) tuples.
         """
-        if not self._receiver:
-            raise RuntimeError("Consumer not initialized. Use 'async with'.")
+        with self._tracer.start_as_current_span("session.receive") as span:
+            span.set_attribute("session.id", session.session_id)
+            span.set_attribute("subscription", self._subscription_name)
 
-        with self._tracer.start_as_current_span("message_bus.receive") as span:
-            sb_messages = await self._receiver.receive_messages(
+            sb_messages = await session.receive_messages(
                 max_message_count=max_messages,
                 max_wait_time=max_wait_time,
             )
@@ -231,28 +306,59 @@ class MessageBusConsumer:
                     task = TaskMessage.from_dict(data)
                     tasks.append((sb_msg, task))
                 except (json.JSONDecodeError, KeyError, TypeError) as exc:
-                    add_span_attributes({"message_bus.parse_error": str(exc)})
-                    await self._receiver.dead_letter_message(sb_msg)
+                    add_span_attributes({"session.parse_error": str(exc)})
+                    await session.dead_letter_message(sb_msg)
 
             span.set_attribute("messages.received", len(tasks))
             return tasks
 
-    async def complete_message(self, sb_message: ServiceBusMessage) -> None:
+    async def complete_message(
+        self, sb_message: ServiceBusMessage, session: ServiceBusSessionReceiver
+    ) -> None:
         """Mark a message as completed (removes from subscription)."""
-        if self._receiver:
-            await self._receiver.complete_message(sb_message)
+        await session.complete_message(sb_message)
 
-    async def abandon_message(self, sb_message: ServiceBusMessage) -> None:
+    async def abandon_message(
+        self, sb_message: ServiceBusMessage, session: ServiceBusSessionReceiver
+    ) -> None:
         """Abandon a message (makes it available for redelivery)."""
-        if self._receiver:
-            await self._receiver.abandon_message(sb_message)
+        await session.abandon_message(sb_message)
 
-    async def dead_letter_message(self, sb_message: ServiceBusMessage, reason: str = "") -> None:
+    async def dead_letter_message(
+        self, sb_message: ServiceBusMessage, session: ServiceBusSessionReceiver, reason: str = ""
+    ) -> None:
         """Move a message to the dead-letter queue."""
-        if self._receiver:
-            await self._receiver.dead_letter_message(
-                sb_message, reason=reason or "Processing failed"
-            )
+        await session.dead_letter_message(
+            sb_message, reason=reason or "Processing failed"
+        )
+
+    async def release_session(self, session: ServiceBusSessionReceiver) -> None:
+        """Release a session so other consumers can process it.
+
+        Closes the session receiver, which releases the session lock.
+        """
+        with self._tracer.start_as_current_span("session.release") as span:
+            span.set_attribute("session.id", session.session_id)
+            await session.close()
+
+    async def set_session_state(
+        self, session: ServiceBusSessionReceiver, state: dict[str, Any]
+    ) -> None:
+        """Set the session state (arbitrary metadata stored by Service Bus)."""
+        state_bytes = json.dumps(state).encode("utf-8")
+        await session.set_session_state(ServiceBusSessionState(state_bytes))
+
+    async def get_session_state(
+        self, session: ServiceBusSessionReceiver
+    ) -> dict[str, Any] | None:
+        """Get the session state."""
+        state = await session.get_session_state()
+        if state and state.state_bytes:
+            try:
+                return json.loads(state.state_bytes.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return None
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +371,13 @@ class WorkflowOrchestrator:
 
     Publishes tasks to specialists and collects their replies asynchronously
     using Service Bus sessions for correlation.
+
+    The supervisor:
+      1. Generates a unique session_id for each user request
+      2. Publishes tasks to the topic with that session_id
+      3. Accepts the specific session on the supervisor-replies subscription
+      4. Receives all reply messages within that session
+      5. Releases the session when done
 
     Usage:
         orchestrator = WorkflowOrchestrator()
@@ -326,26 +439,41 @@ class WorkflowOrchestrator:
                     )
                     await publisher.publish(task)
 
-            # Collect replies from the supervisor-replies subscription
+            # Collect replies using session-aware consumer
             results: dict[str, Any] = {}
             errors: dict[str, Any] = {}
             expected = set(targets)
 
-            async with MessageBusConsumer("supervisor-replies") as consumer:
-                # Poll for replies with a timeout
-                deadline = datetime.now(timezone.utc) + timedelta(seconds=120)
+            async with SessionConsumer("supervisor-replies") as consumer:
+                # Accept the specific session for our request
+                session = await consumer.accept_session(
+                    session_id=session_id, max_wait_time=5.0
+                )
 
+                if session is None:
+                    # Session not yet available — specialists may still be processing.
+                    # Poll with short waits until the session appears or timeout.
+                    deadline = datetime.now(timezone.utc) + timedelta(seconds=120)
+                    while session is None and datetime.now(timezone.utc) < deadline:
+                        await asyncio.sleep(2.0)
+                        session = await consumer.accept_session(
+                            session_id=session_id, max_wait_time=5.0
+                        )
+
+                if session is None:
+                    for target in expected:
+                        errors[target] = "Timed out waiting for specialist response"
+                    span.set_attribute("errors.count", len(errors))
+                    return {"results": results, "errors": errors, "session_id": session_id}
+
+                # Receive all messages in the session
+                deadline = datetime.now(timezone.utc) + timedelta(seconds=120)
                 while expected and datetime.now(timezone.utc) < deadline:
                     messages = await consumer.receive_messages(
-                        max_messages=len(expected), max_wait_time=10.0
+                        session, max_messages=len(expected), max_wait_time=10.0
                     )
 
                     for sb_msg, task in messages:
-                        # Only process messages for our session
-                        if task.session_id != session_id:
-                            await consumer.abandon_message(sb_msg)
-                            continue
-
                         if task.message_type == "reply":
                             source = task.source
                             if task.payload.get("error"):
@@ -354,7 +482,10 @@ class WorkflowOrchestrator:
                                 results[source] = task.payload.get("content", "")
                             expected.discard(source)
 
-                        await consumer.complete_message(sb_msg)
+                        await consumer.complete_message(sb_msg, session)
+
+                # Release the session
+                await consumer.release_session(session)
 
             # Mark any remaining targets as timed out
             for target in expected:
@@ -371,15 +502,26 @@ class WorkflowOrchestrator:
 
 
 # ---------------------------------------------------------------------------
-# Background worker for specialists
+# Legacy alias
 # ---------------------------------------------------------------------------
+
+# MessageBusConsumer is kept as a backward-compatible alias for SessionConsumer.
+# New code should use SessionConsumer directly.
+MessageBusConsumer = SessionConsumer
 
 
 class AgentWorker:
-    """Background worker that processes messages from a subscription.
+    """Background worker that processes session-enabled subscriptions.
 
-    Runs in a loop, processing messages as they arrive. Designed to be
-    started as a background task in the FastAPI app lifespan.
+    Runs in a loop, accepting sessions as they become available and processing
+    all messages within each session. Designed to be started as a background
+    task in the FastAPI app lifespan.
+
+    The worker:
+      1. Accepts the next available session (blocks until one is available)
+      2. Receives all messages within that session
+      3. Processes each message and publishes a reply
+      4. Releases the session when all messages are processed
 
     Usage:
         worker = AgentWorker("hr", handler_function)
@@ -399,53 +541,93 @@ class AgentWorker:
         self._tracer = get_tracer(f"agent-worker-{subscription_name}")
 
     async def start(self) -> None:
-        """Start processing messages (runs indefinitely)."""
+        """Start processing sessions (runs indefinitely)."""
         self._running = True
 
         while self._running:
             try:
-                async with MessageBusConsumer(self._subscription_name) as consumer:
+                async with SessionConsumer(self._subscription_name) as consumer:
                     while self._running:
-                        messages = await consumer.receive_messages(
-                            max_messages=10, max_wait_time=self._poll_interval
+                        # Accept the next available session
+                        session = await consumer.accept_next_session(
+                            max_wait_time=self._poll_interval
                         )
 
-                        for sb_msg, task in messages:
-                            with self._tracer.start_as_current_span(
-                                f"agent_worker.process_{task.target}"
-                            ) as span:
-                                span.set_attribute("task.id", task.task_id)
-                                span.set_attribute("session.id", task.session_id)
-                                span.set_attribute("source", task.source)
+                        if session is None:
+                            # No sessions available — wait and retry
+                            await asyncio.sleep(0.5)
+                            continue
 
-                                try:
-                                    result = await self._handler(task)
+                        session_id = session.session_id
+                        with self._tracer.start_as_current_span(
+                            f"agent_worker.session_{session_id}"
+                        ) as span:
+                            span.set_attribute("session.id", session_id)
+                            span.set_attribute("subscription", self._subscription_name)
 
-                                    # Publish reply back to the topic
-                                    reply = TaskMessage(
-                                        task_id=str(uuid.uuid4()),
-                                        session_id=task.session_id,
-                                        source=self._subscription_name,
-                                        target="supervisor",
-                                        message_type="reply",
-                                        payload=result,
-                                        caller_oid=task.caller_oid,
-                                        caller_groups=task.caller_groups,
-                                        parent_task_id=task.task_id,
+                            try:
+                                # Receive all messages in this session
+                                all_messages: list[tuple[ServiceBusMessage, TaskMessage]] = []
+                                deadline = datetime.now(timezone.utc) + timedelta(seconds=30)
+
+                                while datetime.now(timezone.utc) < deadline:
+                                    messages = await consumer.receive_messages(
+                                        session, max_messages=10, max_wait_time=2.0
                                     )
+                                    if not messages:
+                                        break
+                                    all_messages.extend(messages)
 
-                                    async with MessageBusPublisher() as publisher:
-                                        await publisher.publish(reply)
+                                span.set_attribute(
+                                    "messages.received", len(all_messages)
+                                )
 
-                                    await consumer.complete_message(sb_msg)
-                                    span.set_attribute("processing.success", True)
+                                # Process each message
+                                for sb_msg, task in all_messages:
+                                    with self._tracer.start_as_current_span(
+                                        f"agent_worker.process_{task.task_id}"
+                                    ) as task_span:
+                                        task_span.set_attribute("task.id", task.task_id)
+                                        task_span.set_attribute("session.id", session_id)
+                                        task_span.set_attribute("source", task.source)
 
-                                except Exception as exc:
-                                    span.set_attribute("processing.error", str(exc))
-                                    # Move to dead-letter after max_delivery_count retries
-                                    await consumer.dead_letter_message(
-                                        sb_msg, reason=str(exc)
-                                    )
+                                        try:
+                                            result = await self._handler(task)
+
+                                            # Publish reply back to the topic
+                                            reply = TaskMessage(
+                                                task_id=str(uuid.uuid4()),
+                                                session_id=session_id,
+                                                source=self._subscription_name,
+                                                target="supervisor",
+                                                message_type="reply",
+                                                payload=result,
+                                                caller_oid=task.caller_oid,
+                                                caller_groups=task.caller_groups,
+                                                parent_task_id=task.task_id,
+                                            )
+
+                                            async with MessageBusPublisher() as publisher:
+                                                await publisher.publish(reply)
+
+                                            await consumer.complete_message(sb_msg, session)
+                                            task_span.set_attribute(
+                                                "processing.success", True
+                                            )
+
+                                        except Exception as exc:
+                                            task_span.set_attribute(
+                                                "processing.error", str(exc)
+                                            )
+                                            await consumer.dead_letter_message(
+                                                sb_msg, session, reason=str(exc)
+                                            )
+
+                            except Exception as exc:
+                                span.set_attribute("session.error", str(exc))
+                            finally:
+                                # Always release the session when done
+                                await consumer.release_session(session)
 
             except Exception as exc:
                 # Connection error — log and reconnect

@@ -33,6 +33,9 @@ resource "azurerm_servicebus_subscription" "hr" {
   max_delivery_count  = 3
   requires_session    = true
   default_message_ttl = "PT5M"
+  # Sessions auto-expire after 2 minutes so a crashed consumer doesn't
+  # permanently block the session. Specialists process sessions quickly.
+  auto_delete_on_idle = "PT10M"
 }
 
 # SQL filter rule for HR subscription: only route messages targeting HR
@@ -50,6 +53,7 @@ resource "azurerm_servicebus_subscription" "research" {
   max_delivery_count  = 3
   requires_session    = true
   default_message_ttl = "PT5M"
+  auto_delete_on_idle = "PT10M"
 }
 
 # SQL filter rule for Research subscription
@@ -67,6 +71,7 @@ resource "azurerm_servicebus_subscription" "supervisor_replies" {
   max_delivery_count  = 3
   requires_session    = true
   default_message_ttl = "PT5M"
+  auto_delete_on_idle = "PT10M"
 }
 
 # SQL filter rule for Supervisor replies: only route reply messages

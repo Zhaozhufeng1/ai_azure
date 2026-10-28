@@ -27,61 +27,72 @@ chatbot, and **Terraform** infrastructure — deployed on **Azure Container Apps
                        ┌───────────────────────────────────┐
                        │   APIM (AI Foundry gateway)        │
                        │  authN/Z · rate limit · logs       │
-                       └───────┬───────┬───────────┬───────┘
-                               │       │           │
-                    ┌──────────┘       │           └──────────┐
-                    ▼                  ▼                      ▼
-           ┌────────────────┐  ┌──────────────┐   ┌──────────────────┐
-           │  Supervisor    │  │  /openai/*   │   │  /mcp/*          │
-           │  Agent (ACA)   │  │  → Azure     │   │  → MCP Server    │
-           │  /agents/*     │  │    OpenAI    │   │  (via APIM)      │
-           └───────┬────────┘  └──────────────┘   └──────────────────┘
-                   │
-                   │  ┌──────────────────────────────────────────┐
-                   │  │  Service Bus Topic: agent-tasks          │
-                   │  │  ┌──────────┐  ┌──────────┐  ┌────────┐ │
-                   │  │  │ Sub: hr  │  │Sub: rsch │  │Sub:    │ │
-                   │  │  │(→ HR Sp)│  │(→ RschSp)│  │replies │ │
-                   │  │  └────┬─────┘  └────┬─────┘  └───┬────┘ │
-                   │  └───────┼──────────────┼──────────────┼─────┘
-                   │          │              │              │
-                   │          ▼              ▼              │
-                   │  ┌──────────────┐ ┌──────────────┐    │
-                   │  │  HR          │ │  Research    │    │
-                   │  │  Specialist  │ │  Specialist  │    │
-                   │  │  (ACA)       │ │  (ACA)       │    │
-                   │  └──────┬───────┘ └──────┬───────┘    │
-                   │         │                │            │
-                   │         └────┬───────────┘            │
-                   │              │  (via APIM /mcp/*)     │
-                   │              ▼                        │
-                   │   ┌──────────────────────────┐        │
-                   │   │     MCP Server (ACA)      │        │
-                   │   │  tools: ai_search         │        │
-                   │   │         web_search        │        │
-                   │   │         key_vault         │        │
-                   │   │         storage_docs      │        │
-                   │   └────┬──────┬───────┬───────┘        │
-                   │         │      │       │                │
-                   │    ┌────┘   ┌──┘   ┌───┘               │
-                   │    ▼        ▼      ▼                    │
-                   │  ┌────┐ ┌──────┐ ┌────────┐            │
-                   │  │ AI │ │ Web  │ │ Key    │            │
-                   │  │Srch│ │Search│ │ Vault  │            │
-                   │  │(via│ │(ext) │ │(via    │            │
-                   │  │APIM│ │      │ │ APIM)  │            │
-                   │  └────┘ └──────┘ └────────┘            │
-                   │    │                                    │
-                   │    ▼                                    │
-                   │  ┌──────────┐                           │
-                   │  │  Blob    │                           │
-                   │  │  Storage │                           │
-                   │  │ (via     │                           │
-                   │  │  APIM)   │                           │
-                   │  └──────────┘                           │
-                   │                                         │
-                   └─────────────────────────────────────────┘
-                              (replies via Service Bus)
+                       │  Routes: /agents/* → Supervisor    │
+                       │          /openai/*  → Azure OpenAI │
+                       │          /search/*  → AI Search    │
+                       │          /secrets/* → Key Vault    │
+                       │          /storage/* → Blob Storage │
+                       └───────┬───────────────────────┬───┘
+                               │                       │
+                               ▼                       ▼
+              ┌────────────────────────┐    ┌─────────────────────┐
+              │  Supervisor Agent      │    │  Azure OpenAI       │
+              │  (ACA, /agents/*)      │    │  (chat + embeddings)│
+              │  Routes + aggregates   │    └─────────────────────┘
+              └───────────┬────────────┘
+                          │
+          ┌───────────────┼───────────────────┐
+          │  Publish      │  Consume replies   │
+          │  tasks        │  (sub: replies)    │
+          ▼               ▼                    │
+    ┌──────────────────────────────────────┐   │
+    │  Service Bus Topic: agent-tasks      │   │
+    │  ┌──────────┐  ┌──────────┐         │   │
+    │  │ Sub: hr  │  │Sub: rsch │         │   │
+    │  │(→ HR Sp)│  │(→ RschSp)│         │   │
+    │  └────┬─────┘  └────┬─────┘         │   │
+    └───────┼──────────────┼──────────────┘   │
+            │              │                  │
+            ▼              ▼                  │
+    ┌──────────────┐ ┌──────────────┐         │
+    │  HR          │ │  Research    │         │
+    │  Specialist  │ │  Specialist  │         │
+    │  (ACA)       │ │  (ACA)       │         │
+    │  Calls MCP   │ │  Calls MCP   │         │
+    │  directly    │ │  directly    │         │
+    └──────┬───────┘ └──────┬───────┘         │
+           │                │                 │
+           │    (direct)    │                 │
+           └────┬───────────┘                 │
+                ▼                             │
+    ┌──────────────────────────┐              │
+    │     MCP Server (ACA)      │             │
+    │  tools: ai_search         │             │
+    │         web_search        │             │
+    │         key_vault         │             │
+    │         storage_docs      │             │
+    └────┬──────┬───────┬───────┘             │
+         │      │       │                     │
+    ┌────┘   ┌──┘   ┌───┘                    │
+    ▼        ▼      ▼                         │
+  ┌──────┐ ┌──────┐ ┌────────┐               │
+  │ AI   │ │ Web  │ │ Key    │               │
+  │Search│ │Search│ │ Vault  │               │
+  │(via  │ │(ext) │ │(via    │               │
+  │APIM) │ │      │ │ APIM)  │               │
+  └──────┘ └──────┘ └────────┘               │
+    │                                         │
+    ▼                                         │
+  ┌──────────┐                                │
+  │  Blob    │                                │
+  │  Storage │                                │
+  │ (via     │                                │
+  │  APIM)   │                                │
+  └──────────┘                                │
+                                              │
+    ┌─────────────────────────────────────────┘
+    │  Specialists publish replies to topic
+    ▼  Supervisor consumes from sub: replies
 ```
 
 ## Repository layout
