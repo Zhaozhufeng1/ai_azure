@@ -3,6 +3,9 @@
 Deployed as its own ACA app. Authenticates callers via Entra and enforces
 document-level ACL on AI Search and blob storage using the caller's Entra group claims.
 
+Outbound tool calls (AI Search, Key Vault, Storage) route through APIM
+for centralized governance, logging, and managed identity authentication.
+
 Includes OpenTelemetry instrumentation for tracing and monitoring,
 content safety moderation, and rate limiting.
 """

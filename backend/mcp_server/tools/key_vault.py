@@ -3,15 +3,17 @@
 Access is controlled by Key Vault RBAC — the MCP server's managed identity
 must have the "Key Vault Secrets User" role on the target secrets.
 
-The caller's identity is logged for audit purposes, but access control
-is delegated to Azure RBAC (not application-level).
+All requests are routed through APIM for centralized governance, logging,
+and managed identity authentication. APIM proxies the request to the Key Vault
+private endpoint and injects the managed identity token.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from igm_shared.key_vault import KeyVaultClient
+import httpx
+from igm_shared.config import get_settings
 
 SCHEMA: dict[str, Any] = {
     "name": "key_vault",
@@ -35,31 +37,44 @@ SCHEMA: dict[str, Any] = {
 
 
 async def run(arguments: dict[str, Any], caller_oid: str = "") -> dict[str, Any]:
+    s = get_settings()
     action = arguments.get("action", "")
-    client = KeyVaultClient()
 
-    if action == "list_secrets":
-        secrets = await client.list_secrets()
-        return {
-            "secrets": [
-                {"name": s["name"], "enabled": s["enabled"]} for s in secrets
-            ],
-        }
+    headers = {
+        "Content-Type": "application/json",
+        "Ocp-Apim-Subscription-Key": s.apim_subscription_key,
+    }
 
-    if action == "get_secret":
-        secret_name = arguments.get("secret_name", "")
-        if not secret_name:
-            return {"error": "secret_name is required for get_secret action"}
-        value = await client.get_secret(secret_name)
-        if value is None:
+    async with httpx.AsyncClient(timeout=30) as client:
+        if action == "list_secrets":
+            url = f"{s.apim_base_url}/secrets?api-version=7.4"
+            resp = await client.get(url, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
             return {
-                "error": f"Secret '{secret_name}' not found or not accessible. "
-                "Ensure the MCP server's managed identity has 'Key Vault Secrets User' role."
+                "secrets": [
+                    {"name": s["id"].split("/")[-1], "enabled": s.get("attributes", {}).get("enabled", False)}
+                    for s in data.get("value", [])
+                ],
             }
-        return {
-            "secret_name": secret_name,
-            "value": value,
-            "note": "This secret is access-controlled by Azure RBAC.",
-        }
+
+        if action == "get_secret":
+            secret_name = arguments.get("secret_name", "")
+            if not secret_name:
+                return {"error": "secret_name is required for get_secret action"}
+            url = f"{s.apim_base_url}/secrets/{secret_name}?api-version=7.4"
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 404:
+                return {
+                    "error": f"Secret '{secret_name}' not found or not accessible. "
+                    "Ensure the MCP server's managed identity has 'Key Vault Secrets User' role."
+                }
+            resp.raise_for_status()
+            data = resp.json()
+            return {
+                "secret_name": secret_name,
+                "value": data.get("value", ""),
+                "note": "This secret is access-controlled by Azure RBAC.",
+            }
 
     return {"error": f"Unknown action: {action}"}

@@ -8,6 +8,9 @@ variable "tenant_id" { type = string }
 variable "tags" { type = map(string) }
 variable "content_safety_endpoint" { type = string }
 variable "content_safety_key" { type = string }
+variable "search_endpoint" { type = string }
+variable "key_vault_url" { type = string }
+variable "storage_docs_endpoint" { type = string }
 
 # APIM is the governance gateway: all LLM / tool / agent calls route through it.
 resource "azurerm_api_management" "apim" {
@@ -127,7 +130,117 @@ resource "azurerm_api_management_api_policy" "agents" {
   xml_content         = file("${path.module}/policies/agent.xml")
 }
 
+# Named values for MCP tool backend URLs (used by backend policies).
+resource "azurerm_api_management_named_value" "search_endpoint" {
+  name                = "search-endpoint"
+  resource_group_name = var.resource_group_name
+  api_management_name = azurerm_api_management.apim.name
+  display_name        = "search-endpoint"
+  value               = var.search_endpoint
+  secret              = false
+}
+
+resource "azurerm_api_management_named_value" "key_vault_url" {
+  name                = "key-vault-url"
+  resource_group_name = var.resource_group_name
+  api_management_name = azurerm_api_management.apim.name
+  display_name        = "key-vault-url"
+  value               = var.key_vault_url
+  secret              = false
+}
+
+resource "azurerm_api_management_named_value" "storage_docs_endpoint" {
+  name                = "storage-docs-endpoint"
+  resource_group_name = var.resource_group_name
+  api_management_name = azurerm_api_management.apim.name
+  display_name        = "storage-docs-endpoint"
+  value               = var.storage_docs_endpoint
+  secret              = false
+}
+
+# MCP tool backends — each gets its own API facade, policy, and subscription key.
+# To add a new tool, add an entry to this map.
+locals {
+  tool_backends = {
+    search = {
+      display_name    = "AI Search"
+      path            = "search"
+      service_url     = var.search_endpoint
+      policy_template = "mi_auth"
+      policy_vars = {
+        mi_resource = "https://search.azure.com"
+      }
+    }
+    key_vault = {
+      display_name    = "Key Vault"
+      path            = "secrets"
+      service_url     = var.key_vault_url
+      policy_template = "mi_auth"
+      policy_vars = {
+        mi_resource = "https://vault.azure.net"
+      }
+    }
+    storage = {
+      display_name    = "Storage"
+      path            = "storage"
+      service_url     = var.storage_docs_endpoint
+      policy_template = "mi_auth"
+      policy_vars = {
+        mi_resource = "https://storage.azure.com"
+      }
+    }
+  }
+}
+
+# Generate one API facade per tool backend.
+resource "azurerm_api_management_api" "tool" {
+  for_each = local.tool_backends
+
+  name                  = each.key
+  resource_group_name   = var.resource_group_name
+  api_management_name   = azurerm_api_management.apim.name
+  revision              = "1"
+  display_name          = each.value.display_name
+  path                  = each.value.path
+  protocols             = ["https"]
+  subscription_required = true
+
+  service_url = each.value.service_url
+}
+
+# Generate one policy per tool backend from the specified template.
+resource "azurerm_api_management_api_policy" "tool" {
+  for_each = local.tool_backends
+
+  api_name            = azurerm_api_management_api.tool[each.key].name
+  api_management_name = azurerm_api_management.apim.name
+  resource_group_name = var.resource_group_name
+  xml_content = templatefile(
+    "${path.module}/policies/${each.value.policy_template}.tpl",
+    each.value.policy_vars
+  )
+}
+
+# Generate one subscription key per tool backend.
+resource "azurerm_api_management_subscription" "tool" {
+  for_each = local.tool_backends
+
+  resource_group_name = var.resource_group_name
+  api_management_name = azurerm_api_management.apim.name
+  display_name        = "${each.key} subscription"
+  api_id              = azurerm_api_management_api.tool[each.key].id
+}
+
+# Agents subscription — used by agents and MCP server as the shared key for all APIM calls.
+resource "azurerm_api_management_subscription" "agents" {
+  resource_group_name = var.resource_group_name
+  api_management_name = azurerm_api_management.apim.name
+  display_name        = "Agents subscription"
+  api_id              = azurerm_api_management_api.agents.id
+}
+
 output "gateway_url" { value = azurerm_api_management.apim.gateway_url }
 output "apim_name" { value = azurerm_api_management.apim.name }
 output "apim_id" { value = azurerm_api_management.apim.id }
 output "apim_principal_id" { value = azurerm_api_management.apim.identity[0].principal_id }
+output "subscription_key" { value = azurerm_api_management_subscription.agents.primary_key }

@@ -11,6 +11,7 @@ variable "storage_docs_id" { type = string }
 variable "acr_id" { type = string }
 variable "servicebus_namespace_id" { type = string }
 variable "apim_gateway_url" { type = string }
+variable "apim_principal_id" { type = string }
 variable "frontend_redirect_uris" { type = list(string) }
 variable "github_organization" { type = string }
 variable "github_repository" { type = string }
@@ -27,7 +28,7 @@ resource "azuread_application_registration" "agents" {
 
 resource "azuread_application_identifier_uri" "agents" {
   application_id = azuread_application_registration.agents.id
-  identifier_uri = "api://${azuread_application_registration.agents.client_id}"
+  identifier_uri = "api://igm-pilot-agents"
 }
 
 # Frontend app registration (for user auth).
@@ -95,10 +96,10 @@ resource "azurerm_role_assignment" "mcp_aoai" {
   principal_id         = var.mcp_principal_id
 }
 
-# MCP managed identity -> AI Search (Search Index Data Reader)
-resource "azurerm_role_assignment" "mcp_search" {
-  scope                = var.search_service_id
-  role_definition_name = "Search Index Data Reader"
+# MCP managed identity -> Service Bus
+resource "azurerm_role_assignment" "mcp_servicebus" {
+  scope                = var.servicebus_namespace_id
+  role_definition_name = "Azure Service Bus Data Owner"
   principal_id         = var.mcp_principal_id
 }
 
@@ -108,20 +109,6 @@ resource "azurerm_role_assignment" "agent_kv" {
   scope                = var.key_vault_id
   role_definition_name = "Key Vault Secrets User"
   principal_id         = each.value
-}
-
-# MCP managed identity -> Key Vault
-resource "azurerm_role_assignment" "mcp_kv" {
-  scope                = var.key_vault_id
-  role_definition_name = "Key Vault Secrets User"
-  principal_id         = var.mcp_principal_id
-}
-
-# MCP managed identity -> Storage Blob Data Reader (for document retrieval)
-resource "azurerm_role_assignment" "mcp_storage_docs" {
-  scope                = var.storage_docs_id
-  role_definition_name = "Storage Blob Data Reader"
-  principal_id         = var.mcp_principal_id
 }
 
 # Ingestion identity (uses current user) -> Storage Blob Data Reader
@@ -139,16 +126,30 @@ resource "azurerm_role_assignment" "agent_servicebus" {
   principal_id         = each.value
 }
 
-# MCP managed identity -> Service Bus
-resource "azurerm_role_assignment" "mcp_servicebus" {
-  scope                = var.servicebus_namespace_id
-  role_definition_name = "Azure Service Bus Data Owner"
-  principal_id         = var.mcp_principal_id
+# APIM system managed identity -> AI Search (Search Index Data Reader)
+resource "azurerm_role_assignment" "apim_search" {
+  scope                = var.search_service_id
+  role_definition_name = "Search Index Data Reader"
+  principal_id         = var.apim_principal_id
+}
+
+# APIM system managed identity -> Key Vault (Key Vault Secrets User)
+resource "azurerm_role_assignment" "apim_kv" {
+  scope                = var.key_vault_id
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = var.apim_principal_id
+}
+
+# APIM system managed identity -> Storage Blob Data Reader
+resource "azurerm_role_assignment" "apim_storage_docs" {
+  scope                = var.storage_docs_id
+  role_definition_name = "Storage Blob Data Reader"
+  principal_id         = var.apim_principal_id
 }
 
 data "azurerm_client_config" "current" {}
 
 output "agents_app_id" { value = azuread_application_registration.agents.client_id }
-output "agents_app_id_uri" { value = "api://${azuread_application_registration.agents.client_id}" }
+output "agents_app_id_uri" { value = "api://igm-pilot-agents" }
 output "frontend_app_id" { value = azuread_application_registration.frontend.client_id }
-output "agent_access_scope" { value = "api://${azuread_application_registration.agents.client_id}/agent_access" }
+output "agent_access_scope" { value = "api://igm-pilot-agents/agent_access" }

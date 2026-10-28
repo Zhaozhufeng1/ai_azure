@@ -27,25 +27,58 @@ Internet
 │  ┌───────────────────────────────────────────────┐   │
 │  │  /openai/*  → Azure OpenAI (JWT + MI auth)    │   │
 │  │  /agents/*  → ACA Agents (JWT + X-User-Id)   │   │
+│  │  /search/*  → AI Search (MI auth)             │   │
+│  │  /secrets/* → Key Vault (MI auth)             │   │
+│  │  /storage/* → Blob Storage (MI auth)          │   │
 │  │  Logger: App Insights + Log Analytics         │   │
 │  └───────────────────────────────────────────────┘   │
 └──────────┬──────────────────────────┬────────────────┘
            │                          │
            ▼                          ▼
-┌──────────────────┐    ┌──────────────────────────────────┐
-│  Azure OpenAI    │    │  Container Apps Environment      │
-│  (S0, GlobalStd) │    │  (VNet-injected, internal-only)  │
-│  ┌────────────┐  │    │  ┌────────────┐ ┌─────────────┐  │
-│  │ Chat (GPT) │  │    │  │ Supervisor │ │ MCP Server  │  │
-│  │ Embedding  │  │    │  │ Agent      │ │ (tool exec) │  │
-│  └────────────┘  │    │  ├────────────┤ ├─────────────┤  │
-└──────────────────┘    │  │ Research   │ │ → AI Search │  │
-                        │  │ Specialist │ │ → Key Vault │  │
-                        │  ├────────────┤ │ → Web Search│  │
-                        │  │ HR         │ │ → AOAI      │  │
-                        │  │ Specialist │ └─────────────┘  │
-                        │  └────────────┘                  │
-                        └──────────────────────────────────┘
+┌──────────────────┐    ┌──────────────────────────────────────────┐
+│  Azure OpenAI    │    │  Container Apps Environment              │
+│  (S0, GlobalStd) │    │  (VNet-injected, internal-only)          │
+│  ┌────────────┐  │    │                                          │
+│  │ Chat (GPT) │  │    │  ┌──────────────────────────────────┐    │
+│  │ Embedding  │  │    │  │  Supervisor Agent                │    │
+│  └────────────┘  │    │  │  ┌──────────┐  ┌──────────────┐ │    │
+└──────────────────┘    │  │  │ Publish  │  │ Listen for   │ │    │
+                        │  │  │ tasks ───┼──┼──► SB Topic  │ │    │
+                        │  │  │          │  │ ◄── replies  │ │    │
+                        │  │  └──────────┘  └──────────────┘ │    │
+                        │  └──────────┬───────────────────────┘    │
+                        │             │                            │
+                        │    ┌────────┴────────┐                   │
+                        │    ▼                 ▼                   │
+                        │  ┌──────────┐ ┌──────────────┐          │
+                        │  │ Research │ │  HR          │          │
+                        │  │ Spec.    │ │  Specialist  │          │
+                        │  │ (sub:    │ │  (sub: hr)   │          │
+                        │  │ research)│ │              │          │
+                        │  └────┬─────┘ └──────┬───────┘          │
+                        │       │              │                   │
+                        │       └──────┬───────┘                   │
+                        │              ▼                           │
+                        │  ┌──────────────────────┐                │
+                        │  │  MCP Server          │                │
+                        │  │  (tool execution)    │                │
+                        │  └──────┬───────┬───────┘                │
+                        │         │       │                        │
+                        │  ┌──────▼┐ ┌────▼──────────┐            │
+                        │  │ AI    │ │  Key Vault    │            │
+                        │  │Search │ │  (secrets)    │            │
+                        │  │(filter│ │               │            │
+                        │  │by user)│ │               │            │
+                        │  └───────┘ └───────────────┘            │
+                        └──────────────────────────────────────────┘
+
+┌──────────────────────────────────────────────────────────────────┐
+│  Service Bus (Standard SKU, public endpoint, managed identity)   │
+│  Topic: agent-tasks                                              │
+│  ├── Sub: research    (SQL filter: target = 'research')          │
+│  ├── Sub: hr          (SQL filter: target = 'hr')                │
+│  └── Sub: supervisor-replies  (SQL filter: message_type='reply') │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ### Module Dependency Graph
@@ -81,73 +114,124 @@ APIM Gateway (JWT validation, governance, routing)
   ├── /openai/* ──► validate-jwt ──► managed identity auth ──► Azure OpenAI
   │                    (Entra ID token)   (APIM's system MI)
   │
-  └── /agents/* ──► validate-jwt ──► inject X-User-Id header ──► ACA Supervisor
-                       (Entra ID token)   (user identity)           │
-                                                                     │
-                          ┌──────────────────────────────────────────┘
-                          ▼
-              ┌───────────────────────┐
-              │  Supervisor Agent     │
-              │  (orchestrator)       │
-              └───────┬───────┬───────┘
-                      │       │
-              ┌───────▼┐ ┌───▼────────┐
-              │Research │ │  HR        │
-              │Specialst│ │  Specialist│
-              └────┬────┘ └─────┬──────┘
-                   │            │
-                   └─────┬──────┘
-                         ▼
-              ┌───────────────────────┐
-              │  MCP Server           │
-              │  (tool execution)     │
-              └───────┬───────┬───────┘
-                      │       │
-              ┌───────▼┐ ┌───▼────────┐
-              │AI      │ │  Key       │
-              │Search  │ │  Vault     │
-              │(filter │ │  (secrets) │
-              │ by user)│ │            │
-              └────────┘ └────────────┘
+  ├── /agents/* ──► validate-jwt ──► inject X-User-Id ──► ACA Supervisor
+  │                    (Entra ID token)   (user identity)      │
+  │                                                            │
+  │                    ┌───────────────────────────────────────┘
+  │                    ▼
+  │        ┌──────────────────────────────────────────┐
+  │        │  Supervisor Agent (orchestrator)         │
+  │        │  ┌──────────────────────────────────┐    │
+  │        │  │ 1. Publishes task to SB Topic    │    │
+  │        │  │ 2. Listens on supervisor-replies │    │
+  │        │  │    subscription for results       │    │
+  │        │  └──────────────────────────────────┘    │
+  │        └──────────────────┬───────────────────────┘
+  │                           │
+  │              ┌────────────┴────────────┐
+  │              ▼                         ▼
+  │    ┌──────────────────┐     ┌──────────────────────┐
+  │    │  Service Bus     │     │  Service Bus         │
+  │    │  Topic:          │     │  Subscription:       │
+  │    │  agent-tasks     │     │  supervisor-replies  │
+  │    │  (SQL filter     │     │  (SQL filter:        │
+  │    │   routes to sub) │     │   message_type=reply)│
+  │    └────────┬─────────┘     └──────────────────────┘
+  │             │
+  │    ┌────────┴────────┐
+  │    ▼                 ▼
+  │  ┌──────────────┐ ┌────────────────┐
+  │  │ Research     │ │  HR            │
+  │  │ Specialist   │ │  Specialist    │
+  │  │ (sub:        │ │  (sub: hr)     │
+  │  │  research)   │ │                │
+  │  │ Consumes     │ │  Consumes      │
+  │  │ tasks,       │ │  tasks,        │
+  │  │ publishes    │ │  publishes     │
+  │  │ replies      │ │  replies       │
+  │  └──────┬───────┘ └───────┬────────┘
+  │         │                 │
+  │         └────────┬────────┘
+  │                  │
+  │                  ▼
+  │        ┌───────────────────────┐
+  │        │  APIM (/mcp/*)        │
+  │        │  validate-jwt         │
+  │        │  inject X-User-Id     │
+  │        │  inject X-User-Groups │
+  │        └──────────┬────────────┘
+  │                   │
+  │                   ▼
+  │        ┌───────────────────────┐
+  │        │  MCP Server           │
+  │        │  (tool execution)     │
+  │        └───────┬───────┬───────┘
+  │                │       │
+  │        ┌───────▼┐ ┌───▼──────────┐
+  │        │ APIM   │ │  APIM        │
+  │        │(/backends│ │  (/backends/│
+  │        │ /search/*│ │  secrets/*)│
+  │        │   )      │ │  (/backends/│
+  │        │   ▼      │ │  storage/*)│
+  │        │ AI       │ │    ▼       │
+  │        │ AI     │ │  Key Vault / │
+  │        │ Search │ │  Storage     │
+  │        │(filter │ │  (Private    │
+  │        │by user)│ │  Endpoints)  │
+  │        └────────┘ └──────────────┘
+  │
+  └── /backends/* ──► dynamic routing (by path prefix) ──► AI Search / Key Vault / Storage (Private Endpoints, MI auth)
+  └── /mcp/* ──► validate-jwt ──► inject X-User-Id + X-User-Groups ──► ACA MCP Server
 ```
 
 ### Identity Propagation Flow
 
 ```
-┌──────────┐     ┌──────────┐     ┌──────────┐     ┌──────────┐
-│ Frontend │     │   APIM   │     │  Agent   │     │ MCP/Tool │
-│   SPA    │     │ Gateway  │     │(Superv.) │     │  Server  │
-└────┬─────┘     └────┬─────┘     └────┬─────┘     └────┬─────┘
-     │                │                │                │
-     │ 1. MSAL auth   │                │                │
-     │────► Entra ID  │                │                │
-     │    token       │                │                │
-     │                │                │                │
-     │ 2. Request +   │                │                │
-     │────► Bearer    │                │                │
-     │     token      │                │                │
-     │                │                │                │
-     │          3. validate-jwt        │                │
-     │          (checks audience,      │                │
-     │           issuer, expiry)       │                │
-     │                │                │                │
-     │          4. Extract user OID    │                │
-     │          Set X-User-Id header   │                │
-     │                │                │                │
-     │                │ 5. Forward ────►                │
-     │                │    + X-User-Id │                │
-     │                │                │                │
-     │                │          6. Use managed         │
-     │                │          identity for Azure     │
-     │                │          resource access        │
-     │                │                │                │
-     │                │                │ 7. Request ────►
-     │                │                │    + X-User-Id │
-     │                │                │                │
-     │                │                │          8. Filter AI Search
-     │                │                │          by user identity
-     │                │                │          $filter=allowed_users
-     │                │                │          /any(u: u eq '{oid}')
+┌──────────┐     ┌──────────┐     ┌──────────┐     ┌──────────┐     ┌──────────┐
+│ Frontend │     │   APIM   │     │  Agent   │     │   APIM   │     │ MCP/Tool │
+│   SPA    │     │ Gateway  │     │(Superv.) │     │ (/mcp/*) │     │  Server  │
+└────┬─────┘     └────┬─────┘     └────┬─────┘     └────┬─────┘     └────┬─────┘
+     │                │                │                │                │
+     │ 1. MSAL auth   │                │                │                │
+     │────► Entra ID  │                │                │                │
+     │    token       │                │                │                │
+     │                │                │                │                │
+     │ 2. Request +   │                │                │                │
+     │────► Bearer    │                │                │                │
+     │     token      │                │                │                │
+     │                │                │                │                │
+     │          3. validate-jwt        │                │                │
+     │          (checks audience,      │                │                │
+     │           issuer, expiry)       │                │                │
+     │                │                │                │                │
+     │          4. Extract user OID    │                │                │
+     │          Set X-User-Id header   │                │                │
+     │                │                │                │                │
+     │                │ 5. Forward ────►                │                │
+     │                │    + X-User-Id │                │                │
+     │                │                │                │                │
+     │                │          6. Use managed         │                │
+     │                │          identity for Azure     │                │
+     │                │          resource access        │                │
+     │                │                │                │                │
+     │                │                │ 7. MCP call ───►                │
+     │                │                │    via APIM    │                │
+     │                │                │    /mcp/*      │                │
+     │                │                │                │                │
+     │                │                │          8. validate-jwt       │
+     │                │                │          (APIM validates       │
+     │                │                │           again for MCP)       │
+     │                │                │                │                │
+     │                │                │          9. Inject X-User-Id   │
+     │                │                │          + X-User-Groups       │
+     │                │                │                │                │
+     │                │                │                │ 10. Forward ──►
+     │                │                │                │   + headers   │
+     │                │                │                │                │
+     │                │                │                │          11. Filter AI Search
+     │                │                │                │          by user identity
+     │                │                │                │          $filter=allowed_users
+     │                │                │                │          /any(u: u eq '{oid}')
 ```
 
 ---
@@ -219,7 +303,10 @@ APIM Gateway (JWT validation, governance, routing)
 |---|---|---|
 | **APIM Instance** | Consumption SKU (serverless, pay-per-call). System-assigned managed identity. | `waf` (origin), `monitoring` |
 | **AOAI API** | Facade at `/openai/*` proxying to Azure OpenAI. | Agents (via gateway URL) |
-| **Agents API** | Facade at `/agents/*` proxying to ACA agents. | Frontend (via gateway URL) |
+| **Agents API** | Facade at `/agents/*` proxying to ACA supervisor agent. | Frontend (via gateway URL) |
+| **Search API** | Facade at `/search/*` proxying to AI Search. | MCP server (via gateway URL) |
+| **Key Vault API** | Facade at `/secrets/*` proxying to Key Vault. | MCP server (via gateway URL) |
+| **Storage API** | Facade at `/storage/*` proxying to Blob Storage. | MCP server (via gateway URL) |
 | **Named Values** | `tenant-id`, `content-safety-endpoint`, `content-safety-key` for policy use. | APIM policies |
 | **Logger + Diagnostic** | Sends APIM gateway logs to Application Insights. | `monitoring` |
 
@@ -227,22 +314,45 @@ APIM Gateway (JWT validation, governance, routing)
 
 - **`aoai.xml`:** Validates Entra ID JWT (audience: `api://igm-pilot-agents`), authenticates to AOAI via APIM's system-assigned managed identity.
 - **`agent.xml`:** Validates Entra ID JWT, extracts the user's Object ID (`oid`) from the validated JWT claims and injects it as the `X-User-Id` header for downstream identity propagation.
+- **`mi_auth.tpl`:** Template for MCP tool backends. Authenticates to the backend service via APIM's system-assigned managed identity. Used by search, key_vault, and storage.
+- **`rate_limited.tpl`:** Template for MCP tool backends with rate limiting. Includes MI auth plus configurable rate limit. Available for future use.
 
-> **Note:** Both APIs have `subscription_required = true`, meaning callers must include a valid subscription key (`Ocp-Apim-Subscription-Key` header) in addition to the Bearer JWT token. This provides a secondary authentication layer.
+> **Note:** All APIs have `subscription_required = true`, meaning callers must include a valid subscription key (`Ocp-Apim-Subscription-Key` header) in addition to the Bearer JWT token. This provides a secondary authentication layer.
 
 **How it works with other modules:**
 - `waf` uses the APIM gateway URL as its origin. All external traffic flows Front Door → APIM.
-- `container_apps` receives the APIM gateway URL as `APIM_BASE_URL` env var so agents can route AOAI calls through APIM.
+- `container_apps` receives the APIM gateway URL as `APIM_BASE_URL` env var so agents can route AOAI calls through APIM, and `MCP_SERVER_URL` is set to the internal ACA DNS name so agents call MCP directly (not through APIM).
 - `identity` creates the app registration and API scope that APIM validates in its JWT policy.
 - `monitoring` monitors APIM metrics (5xx, 4xx, latency) and sends gateway logs to Log Analytics.
 
-**Data flow:** Front Door → APIM → JWT validation → route to AOAI or ACA agents. APIM is the only entry point — no backend is directly exposed.
+**Data flow:** Front Door → APIM → JWT validation → route to AOAI, ACA agents, or MCP server. APIM is the only entry point — no backend is directly exposed. MCP tool backends (AI Search, Key Vault, Storage) are also routed through APIM for centralized governance.
 
 **Limitations:**
 - Consumption SKU: no zone redundancy, no VNet integration, no custom domains, 60s timeout.
 - `rate-limit-by-key` policy not supported in Consumption SKU.
 
 ---
+
+### `messaging` — Service Bus (Async Agent Communication)
+
+**Purpose:** Provide asynchronous message brokering for agent task orchestration using topics and subscriptions with SQL filters.
+
+| Resource | Purpose | Consumed By |
+|---|---|---|
+| **Service Bus Namespace** | Standard SKU. Hosts topic for agent task messages. | `identity` (RBAC), `container_apps` (env vars) |
+| **Topic (agent-tasks)** | Central message bus for all agent communication. Supports sessions for request/reply correlation. | Agents (publish/consume) |
+| **Subscription (hr)** | Receives messages with `target = 'hr'`. Session-enabled. | HR Specialist agent |
+| **Subscription (research)** | Receives messages with `target = 'research'`. Session-enabled. | Research Specialist agent |
+| **Subscription (supervisor-replies)** | Receives messages with `message_type = 'reply'`. Session-enabled. | Supervisor agent |
+| **Authorization Rule (agents)** | Listen + Send permissions for managed identity auth. | Agents (via connection string) |
+
+**How it works with other modules:**
+- `container_apps` receives the fully qualified namespace and topic name as environment variables (`SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`, `SERVICE_BUS_TOPIC_NAME`).
+- `identity` assigns the `Azure Service Bus Data Owner` role to each agent's managed identity and the MCP server's managed identity.
+
+**Data flow:** Supervisor publishes tasks → Service Bus topic → SQL filter routes to correct subscription → Specialist agent consumes → Specialist publishes reply → Supervisor subscription receives result.
+
+> **Note:** Service Bus uses **Standard SKU**, which does not support private endpoints (Premium SKU required). Agents connect over the public endpoint using managed identity (RBAC) authentication. This is acceptable for the pilot — upgrade to Premium SKU if private connectivity is required.
 
 ### `network` — Virtual Network & Private Connectivity
 
@@ -254,7 +364,7 @@ APIM Gateway (JWT validation, governance, routing)
 | **Subnet (Private Endpoints)** | `/24` subnet (`10.0.1.0/24`) hosting all private endpoints. | All PE resources |
 | **Subnet (ACA)** | `/23` subnet (`10.0.2.0/23`) delegated to `Microsoft.App/environments`. | `container_apps` |
 | **NSGs** | One per subnet with flow logs (VNet flow logs pending provider upgrade). | Security boundary |
-| **Private DNS Zones** | 5 zones: `blob.core.windows.net`, `cognitiveservices.azure.com`, `search.windows.net`, `vaultcore.azure.net`, `azurecr.io`. | DNS resolution within VNet |
+| **Private DNS Zones** | 4 zones: `blob.core.windows.net`, `cognitiveservices.azure.com`, `search.windows.net`, `vaultcore.azure.net`, `azurecr.io`. | DNS resolution within VNet |
 | **Private Endpoints** | 5 endpoints: AOAI, Search, Key Vault, Storage (docs), ACR. | Resource-specific private access |
 
 **How it works with other modules:**
@@ -263,6 +373,8 @@ APIM Gateway (JWT validation, governance, routing)
 - `monitoring` receives the VNet ID (not currently used but available for future NSG diagnostics).
 
 **Data flow:** All PaaS resources are accessed via private endpoints over the Microsoft backbone. No traffic traverses the public internet. DNS resolution within the VNet uses the private DNS zones linked to the VNet.
+
+> **Note:** Service Bus (`sb-igmpilot`) uses **Standard SKU**, which does not support private endpoints (Premium SKU required). Agents connect to Service Bus over the public endpoint using managed identity (RBAC) authentication via the `Azure Service Bus Data Owner` role. This is acceptable for the pilot — upgrade to Premium SKU if private connectivity is required.
 
 **Limitation:** ACA subnet delegation means NSG rules are partially managed by the ACA platform. VNet flow logs are pending provider upgrade to azurerm >= 4.0.
 
@@ -276,9 +388,9 @@ APIM Gateway (JWT validation, governance, routing)
 |---|---|---|
 | **ACA Environment** | Serverless container runtime with VNet injection. Internal-only ingress. | `monitoring` |
 | **Supervisor Agent** | Orchestrator agent. Routes requests to specialists. Internal-only (`external_enabled = false`). | Agents API (via APIM) |
-| **Research Specialist** | Domain agent for research tasks. Internal-only. | Supervisor (internal HTTP) |
-| **HR Specialist** | Domain agent for HR tasks. Internal-only. | Supervisor (internal HTTP) |
-| **MCP Server** | Tool execution server. Internal-only. | All agents (internal HTTP) |
+| **Research Specialist** | Domain agent for research tasks. Internal-only. | Supervisor (via Service Bus) |
+| **HR Specialist** | Domain agent for HR tasks. Internal-only. | Supervisor (via Service Bus) |
+| **MCP Server** | Tool execution server. Internal-only. | All agents (via APIM `/mcp/*`) |
 | **User-Assigned Identities** | One per agent (supervisor, research, hr) + one for MCP = 4 total. | `identity` (RBAC assignments) |
 
 **Environment Variables per Agent:**
@@ -287,7 +399,7 @@ APIM Gateway (JWT validation, governance, routing)
 |---|---|---|
 | `AGENT_ROLE` | Hardcoded per agent | Identifies agent type (supervisor, research, hr) |
 | `APIM_BASE_URL` | `module.apim.gateway_url` | Base URL for AOAI calls through APIM |
-| `MCP_SERVER_URL` | Computed from ACA domain | Internal URL for MCP tool server |
+| `MCP_SERVER_URL` | Internal ACA DNS (e.g. `https://ca-{name_prefix}-mcp.{domain}`) | Internal URL for MCP tool server (direct, not via APIM) |
 | `AZURE_CLIENT_ID` | Per-agent managed identity | Used by Azure SDK for managed identity auth |
 | `AZURE_TENANT_ID` | `data.azurerm_client_config.current.tenant_id` | Tenant for managed identity auth |
 | `API_AUDIENCE` | Hardcoded (`api://igm-pilot-agents`) | Expected audience for JWT validation |
@@ -296,6 +408,8 @@ APIM Gateway (JWT validation, governance, routing)
 | `AOAI_API_VERSION` | `var.aoai_api_version` | API version for AOAI calls |
 | `SPECIALIST_RESEARCH_URL` | Computed from ACA domain | Internal URL for research specialist |
 | `SPECIALIST_HR_URL` | Computed from ACA domain | Internal URL for HR specialist |
+| `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE` | `module.messaging.servicebus_fully_qualified_namespace` | Service Bus endpoint for async messaging |
+| `SERVICE_BUS_TOPIC_NAME` | `module.messaging.servicebus_topic_name` | Topic name for agent task messages |
 | `APP_INSIGHTS_CONNECTION_STRING` | `module.core.app_insights_connection_string` | Telemetry export |
 
 **How it works with other modules:**
@@ -308,10 +422,15 @@ APIM Gateway (JWT validation, governance, routing)
 
 **Data flow:**
 ```
-APIM → Supervisor → Research Specialist → MCP → AI Search
-                 → HR Specialist       → MCP → Key Vault
-                 → MCP Server          → MCP → Web Search
-                                         → MCP → AOAI (via APIM)
+APIM → Supervisor ──► Service Bus (topic: agent-tasks)
+                        ├──► Research Specialist (sub: research) → APIM (/mcp/*) → MCP
+                        ├──► HR Specialist (sub: hr) → APIM (/mcp/*) → MCP
+                        └──► Supervisor (sub: supervisor-replies) ◄── replies
+
+Supervisor → APIM (/backends/*) → MCP Server → APIM (/backends/search/*) → AI Search
+                                              → APIM (/backends/secrets/*) → Key Vault
+                                              → APIM (/backends/storage/*) → Blob Storage
+                                              → Web Search API (external)
 ```
 
 **Limitations:**
@@ -343,6 +462,8 @@ APIM → Supervisor → Research Specialist → MCP → AI Search
 | MCP MI | Cognitive Services OpenAI User | AOAI account |
 | MCP MI | Search Index Data Reader | Search service |
 | MCP MI | Key Vault Secrets User | Key Vault |
+| Agent MIs (×3) | Azure Service Bus Data Owner | Service Bus namespace |
+| MCP MI | Azure Service Bus Data Owner | Service Bus namespace |
 | Current user (ingestion) | Storage Blob Data Reader | Storage (docs) |
 
 **Identity Model:** All agents share one app registration. Fine-grained access control is delegated to the data layer (AI Search filtering by user identity). This is an **ABAC (Attribute-Based Access Control)** approach rather than creating separate app registrations per agent.
@@ -447,12 +568,6 @@ APIM → Supervisor → Research Specialist → MCP → AI Search
 
 | Resource | Purpose |
 |---|---|
-| **Monthly Budget** | Monthly spending limit with 80% and 100% threshold email alerts. |
-
-**How it works with other modules:** Standalone module. Consumes only the resource group ID and subscription ID. Sends alerts to the configured contact emails.
-
----
-
 ## Traffic Routing Summary
 
 ```
@@ -468,19 +583,29 @@ APIM Gateway (JWT validation, governance, routing)
    │                   │
    │                   └── Private Endpoint (Microsoft backbone)
    │
-   └── /agents/* ──► ACA Supervisor Agent
-                       │
-                       ├──► Research Specialist (internal HTTP, ACA DNS)
-                       ├──► HR Specialist (internal HTTP, ACA DNS)
-                       └──► MCP Server (internal HTTP, ACA DNS)
-                              │
-                              ├──► AI Search ── Private Endpoint
-                              ├──► Key Vault ── Private Endpoint
-                              ├──► Azure OpenAI ── via APIM (/openai/*)
-                              └──► Web Search API ── external (internet)
+   ├── /agents/* ──► ACA Supervisor Agent
+   │                   │
+   │                   ├──► Service Bus (public endpoint, MI auth)
+   │                   │      Topic: agent-tasks
+   │                   │      ├── Sub: hr ──► HR Specialist
+   │                   │      ├── Sub: research ──► Research Specialist
+   │                   │      └── Sub: supervisor-replies ──► Supervisor
+   │                   │
+   │                   └──► APIM (/mcp/*) ──► MCP Server
+   │
+   ├── /mcp/* ──► ACA MCP Server
+   │               │
+   │               ├──► APIM (/search/*) ──► AI Search (Private Endpoint)
+   │               ├──► APIM (/secrets/*) ──► Key Vault (Private Endpoint)
+   │               ├──► APIM (/storage/*) ──► Blob Storage (Private Endpoint)
+   │               └──► Web Search API ── external (internet)
+   │
+   ├── /search/* ──► AI Search (Private Endpoint, MI auth)
+   ├── /secrets/* ──► Key Vault (Private Endpoint, MI auth)
+   └── /storage/* ──► Blob Storage (Private Endpoint, MI auth)
 ```
 
-All inter-service traffic within the VNet uses private endpoints over the Microsoft backbone network. External traffic is HTTPS-only through Front Door.
+All traffic flows through APIM — both inbound (agent/MCP calls) and outbound (tool backends). APIM provides centralized JWT validation, logging, rate limiting, and managed identity authentication for all downstream services. Service Bus (Standard SKU) is the only exception — agents connect to it over the public endpoint using managed identity (RBAC) authentication. External traffic is HTTPS-only through Front Door.
 
 ---
 
@@ -508,6 +633,9 @@ apim ────┬──► waf (gateway URL as origin)                     �
          └──► container_apps (gateway URL for agent env)      │
                                                               │
 network ───► container_apps (subnet ID, VNet ID)              │
+                                                              │
+messaging ─┬──► container_apps (topic name, FQDN)             │
+           └──► identity (namespace ID for RBAC)              │
                                                               │
 container_apps ───► identity (MI principal IDs for RBAC)      │
                                                               │
@@ -616,4 +744,5 @@ Frontend (user) → APIM (validates JWT, sets X-User-Id) → Supervisor Agent �
 | **Sentinel** | Pay-per-GB | Cost scales with log volume; at pilot scale ~$0.50/month |
 | **No Availability Tests** | Web tests skipped | No synthetic transaction monitoring from external locations |
 | **No AOAI Token Alert** | Metric unavailable in S0 SKU | Cannot alert on token consumption thresholds |
+| **Service Bus SKU** | Standard | No private endpoint support — agents connect over public endpoint with MI auth |
 | **Storage** | LRS only | No geo-redundancy for disaster recovery |

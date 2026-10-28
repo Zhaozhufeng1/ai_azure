@@ -5,14 +5,17 @@ group_ids stored as blob metadata for ACL enforcement.
 
 The caller's Entra group claims are used to filter documents — only
 documents whose group_ids overlap with the caller's groups are returned.
+
+All requests are routed through APIM for centralized governance, logging,
+and managed identity authentication. APIM proxies the request to the Storage
+private endpoint and injects the managed identity token.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from azure.identity import DefaultAzureCredential
-from azure.storage.blob import BlobServiceClient
+import httpx
 from igm_shared.config import get_settings
 
 SCHEMA: dict[str, Any] = {
@@ -36,9 +39,9 @@ SCHEMA: dict[str, Any] = {
 }
 
 
-def _is_authorized(blob_metadata: dict[str, str], caller_groups: list[str]) -> bool:
+def _is_authorized(metadata: dict[str, str], caller_groups: list[str]) -> bool:
     """Check if the caller is authorized to access a document based on group_ids metadata."""
-    group_ids_str = blob_metadata.get("group_ids", "")
+    group_ids_str = metadata.get("group_ids", "")
     if not group_ids_str:
         return False
     doc_groups = [g.strip() for g in group_ids_str.split(",")]
@@ -56,39 +59,52 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
 
     action = arguments.get("action", "")
 
-    try:
-        credential = DefaultAzureCredential()
-        service = BlobServiceClient(account_url=s.storage_docs_endpoint, credential=credential)
-        container = service.get_container_client("hr-docs")
-    except Exception as exc:
-        return {"error": f"Failed to connect to blob storage: {exc!s}"}
+    headers = {
+        "Content-Type": "application/json",
+        "Ocp-Apim-Subscription-Key": s.apim_subscription_key,
+    }
 
-    if action == "list_documents":
-        try:
-            blobs = container.list_blobs(include=["metadata"])
-            authorized_docs = []
-            for blob in blobs:
-                metadata = blob.metadata or {}
+    async with httpx.AsyncClient(timeout=30) as client:
+        if action == "list_documents":
+            url = f"{s.apim_base_url}/storage/hr-docs?comp=list&restype=container"
+            resp = await client.get(url, headers=headers)
+            resp.raise_for_status()
+            # Parse blob list XML response
+            import xml.etree.ElementTree as ET
+            root = ET.fromstring(resp.text)
+            blobs = []
+            for blob_elem in root.findall(".//Blob"):
+                name = blob_elem.find("Name")
+                metadata_elem = blob_elem.find("Metadata")
+                metadata = {}
+                if metadata_elem is not None:
+                    for prop in metadata_elem:
+                        metadata[prop.tag] = prop.text or ""
                 if _is_authorized(metadata, caller_groups):
-                    authorized_docs.append({
-                        "name": blob.name,
-                        "title": metadata.get("title", blob.name),
+                    blobs.append({
+                        "name": name.text if name is not None else "",
+                        "title": metadata.get("title", name.text if name is not None else ""),
                         "document_id": metadata.get("document_id", ""),
                         "group_ids": metadata.get("group_ids", ""),
                     })
-            return {"documents": authorized_docs}
-        except Exception as exc:
-            return {"error": f"Failed to list documents: {exc!s}"}
+            return {"documents": blobs}
 
-    if action == "get_document":
-        document_path = arguments.get("document_path", "")
-        if not document_path:
-            return {"error": "document_path is required for get_document action"}
+        if action == "get_document":
+            document_path = arguments.get("document_path", "")
+            if not document_path:
+                return {"error": "document_path is required for get_document action"}
 
-        try:
-            blob = container.get_blob_client(document_path)
-            properties = blob.get_blob_properties()
-            metadata = properties.metadata or {}
+            # Get blob properties (metadata) via HEAD
+            head_url = f"{s.apim_base_url}/storage/hr-docs/{document_path}"
+            head_resp = await client.head(head_url, headers=headers)
+            if head_resp.status_code == 404:
+                return {"error": f"Document '{document_path}' not found."}
+
+            # Parse metadata from response headers
+            metadata = {}
+            for key, value in head_resp.headers.items():
+                if key.startswith("x-ms-meta-"):
+                    metadata[key[10:]] = value
 
             # ACL check
             if not _is_authorized(metadata, caller_groups):
@@ -97,9 +113,10 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
                     "document_path": document_path,
                 }
 
-            # Download content
-            stream = blob.download_blob()
-            content = stream.readall().decode("utf-8")
+            # Download content via GET
+            get_resp = await client.get(head_url, headers=headers)
+            get_resp.raise_for_status()
+            content = get_resp.text
 
             return {
                 "document_path": document_path,
@@ -108,7 +125,5 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
                 "content": content,
                 "group_ids": metadata.get("group_ids", ""),
             }
-        except Exception as exc:
-            return {"error": f"Failed to retrieve document '{document_path}': {exc!s}"}
 
     return {"error": f"Unknown action: {action}"}

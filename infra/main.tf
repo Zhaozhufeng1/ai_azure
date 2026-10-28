@@ -52,6 +52,9 @@ module "apim" {
   tenant_id                        = var.tenant_id
   content_safety_endpoint          = module.core.content_safety_endpoint
   content_safety_key               = module.core.content_safety_key
+  search_endpoint                  = module.search.search_endpoint
+  key_vault_url                    = module.core.key_vault_url
+  storage_docs_endpoint            = module.core.storage_docs_primary_blob_endpoint
   tags                             = var.tags
 }
 
@@ -100,6 +103,7 @@ module "container_apps" {
   storage_docs_endpoint                = module.core.storage_docs_primary_blob_endpoint
   servicebus_fully_qualified_namespace = module.messaging.servicebus_fully_qualified_namespace
   servicebus_topic_name                = module.messaging.servicebus_topic_name
+  apim_subscription_key                = module.apim.subscription_key
   vnet_id                              = module.network.vnet_id
   subnet_container_apps_id             = module.network.subnet_container_apps_id
   tags                                 = var.tags
@@ -120,6 +124,7 @@ module "identity" {
   acr_id                  = module.core.acr_id
   servicebus_namespace_id = module.messaging.servicebus_namespace_id
   apim_gateway_url        = module.apim.gateway_url
+  apim_principal_id       = module.apim.apim_principal_id
   frontend_redirect_uris  = var.frontend_redirect_uris
   github_organization     = var.github_organization
   github_repository       = var.github_repository
