@@ -12,46 +12,76 @@ chatbot, and **Terraform** infrastructure — deployed on **Azure Container Apps
 ## Architecture
 
 ```text
-                       ┌──────────────────────────────┐
-                       │        React/TS Chatbot       │
-                       │        (OIDC via Entra)        │
-                       └───────────────┬───────────────┘
+                       ┌───────────────────────────────────┐
+                       │         React/TS Chatbot          │
+                       │         (OIDC via Entra)          │
+                       └───────────────┬───────────────────┘
                                        │ HTTPS (OIDC token)
                                        ▼
-                       ┌──────────────────────────────┐
-                       │   APIM (AI Foundry gateway)    │
-                       │  authN/Z · rate limit · logs   │
-                       └───────────────┬───────────────┘
-                                       │
-                 ┌─────────────────────┼─────────────────────┐
-                 ▼                     ▼                     ▼
-        ┌─────────────────┐  ┌─────────────────┐   ┌─────────────────┐
-        │   Supervisor    │  │   Research      │   │      HR         │
-        │     Agent       │◄─┤  Specialist     ├──►│   Specialist    │
-        │   (ACA + MI)    │  │   (ACA + MI)    │   │   (ACA + MI)    │
-        └───────┬─────────┘  └────────┬────────┘   └────────┬────────┘
-                │                     │                      │
-                │        Service Bus (async messaging)       │
-                │   Topic: agent-tasks · Subs: hr, research  │
-                └──────────────────────┬────────────────────┘
+                       ┌───────────────────────────────────┐
+                       │   Azure Front Door + WAF (edge)    │
+                       │  SSL · OWASP rules · Prevention    │
+                       └───────────────┬───────────────────┘
+                                       │ HTTPS
                                        ▼
-                      ┌──────────────────────────────────────────┐
-                      │           MCP Server (ACA)                │
-                      │  tools: ai_search · web_search            │
-                      │         key_vault · storage_docs          │
-                      └───────┬──────────────┬──────────┬────────┘
-                              ▼              ▼          ▼
-                   ┌────────────────┐  ┌──────────────┐  ┌──────────────┐
-                   │  Azure AI      │  │  Web Search   │  │  Key Vault   │
-                   │  Search Index  │  │  Provider     │  │  (secrets)   │
-                   │ (doc-level ACL)│  └──────────────┘  └──────────────┘
-                   └────────────────┘
-                              │
-                              ▼
-                   ┌────────────────┐
-                   │  Blob Storage  │
-                   │ (HR documents) │
-                   └────────────────┘
+                       ┌───────────────────────────────────┐
+                       │   APIM (AI Foundry gateway)        │
+                       │  authN/Z · rate limit · logs       │
+                       └───────┬───────┬───────────┬───────┘
+                               │       │           │
+                    ┌──────────┘       │           └──────────┐
+                    ▼                  ▼                      ▼
+           ┌────────────────┐  ┌──────────────┐   ┌──────────────────┐
+           │  Supervisor    │  │  /openai/*   │   │  /mcp/*          │
+           │  Agent (ACA)   │  │  → Azure     │   │  → MCP Server    │
+           │  /agents/*     │  │    OpenAI    │   │  (via APIM)      │
+           └───────┬────────┘  └──────────────┘   └──────────────────┘
+                   │
+                   │  ┌──────────────────────────────────────────┐
+                   │  │  Service Bus Topic: agent-tasks          │
+                   │  │  ┌──────────┐  ┌──────────┐  ┌────────┐ │
+                   │  │  │ Sub: hr  │  │Sub: rsch │  │Sub:    │ │
+                   │  │  │(→ HR Sp)│  │(→ RschSp)│  │replies │ │
+                   │  │  └────┬─────┘  └────┬─────┘  └───┬────┘ │
+                   │  └───────┼──────────────┼──────────────┼─────┘
+                   │          │              │              │
+                   │          ▼              ▼              │
+                   │  ┌──────────────┐ ┌──────────────┐    │
+                   │  │  HR          │ │  Research    │    │
+                   │  │  Specialist  │ │  Specialist  │    │
+                   │  │  (ACA)       │ │  (ACA)       │    │
+                   │  └──────┬───────┘ └──────┬───────┘    │
+                   │         │                │            │
+                   │         └────┬───────────┘            │
+                   │              │  (via APIM /mcp/*)     │
+                   │              ▼                        │
+                   │   ┌──────────────────────────┐        │
+                   │   │     MCP Server (ACA)      │        │
+                   │   │  tools: ai_search         │        │
+                   │   │         web_search        │        │
+                   │   │         key_vault         │        │
+                   │   │         storage_docs      │        │
+                   │   └────┬──────┬───────┬───────┘        │
+                   │         │      │       │                │
+                   │    ┌────┘   ┌──┘   ┌───┘               │
+                   │    ▼        ▼      ▼                    │
+                   │  ┌────┐ ┌──────┐ ┌────────┐            │
+                   │  │ AI │ │ Web  │ │ Key    │            │
+                   │  │Srch│ │Search│ │ Vault  │            │
+                   │  │(via│ │(ext) │ │(via    │            │
+                   │  │APIM│ │      │ │ APIM)  │            │
+                   │  └────┘ └──────┘ └────────┘            │
+                   │    │                                    │
+                   │    ▼                                    │
+                   │  ┌──────────┐                           │
+                   │  │  Blob    │                           │
+                   │  │  Storage │                           │
+                   │  │ (via     │                           │
+                   │  │  APIM)   │                           │
+                   │  └──────────┘                           │
+                   │                                         │
+                   └─────────────────────────────────────────┘
+                              (replies via Service Bus)
 ```
 
 ## Repository layout
