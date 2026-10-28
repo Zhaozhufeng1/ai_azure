@@ -2,6 +2,9 @@
 
 Exchanges a user's access token for a token targeting a downstream service,
 using the Entra ID OBO flow with a managed identity or client credentials.
+
+In the ABAC model, all agents share one app registration, so the OBO flow
+uses the shared app's client ID and the agent_access scope.
 """
 
 from __future__ import annotations
@@ -63,25 +66,8 @@ async def exchange_token(
 def get_obo_scope_for_agent(agent_name: str) -> str:
     """Get the OBO scope for a target agent.
 
-    The scope format is: api://<app-id>/<app-role>
+    In the ABAC model, all agents share one app registration (api://igm-pilot-agents).
+    The scope used is the shared agent_access scope for all agent-to-agent calls.
     """
-    s = get_settings()
-    uri_map = {
-        "supervisor": s.supervisor_app_id_uri,
-        "research": s.research_app_id_uri,
-        "hr": s.hr_app_id_uri,
-        "mcp": s.mcp_app_id_uri,
-    }
-    role_map = {
-        "supervisor": s.supervisor_app_role,
-        "research": s.research_app_role,
-        "hr": s.hr_app_role,
-        "mcp": "",  # MCP uses the default scope, not an app role
-    }
-
-    base_uri = uri_map.get(agent_name, "")
-    role = role_map.get(agent_name, "")
-
-    if role:
-        return f"{base_uri}/.{role}"
-    return f"{base_uri}/.default"
+    # In the ABAC model, all agents use the same shared scope
+    return "api://igm-pilot-agents/agent_access"

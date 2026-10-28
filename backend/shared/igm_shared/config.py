@@ -68,6 +68,9 @@ class Settings(BaseModel):
     rate_limit_per_minute: int = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
     rate_limit_burst: int = int(os.getenv("RATE_LIMIT_BURST", "10"))
 
+    # OBO token exchange (local dev with service principal)
+    client_secret: str = os.getenv("AZURE_CLIENT_SECRET", "")
+
 
 @lru_cache
 def get_settings() -> Settings:

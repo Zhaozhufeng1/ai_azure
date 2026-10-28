@@ -169,11 +169,11 @@ resource "azurerm_role_assignment" "apim_storage_docs" {
 # their user account (or the groups they belong to).
 
 resource "azuread_group" "env" {
-  for_each     = var.azure_ad_groups
-  display_name = each.value.display_name
-  description  = each.value.description != null ? each.value.description : "Access control group for ${each.key}"
-  owners       = [data.azurerm_client_config.current.object_id]
-  members      = each.value.members != null ? each.value.members : []
+  for_each         = var.azure_ad_groups
+  display_name     = each.value.display_name
+  description      = each.value.description != null ? each.value.description : "Access control group for ${each.key}"
+  owners           = [data.azurerm_client_config.current.object_id]
+  members          = each.value.members != null ? each.value.members : []
   security_enabled = true
 }
 

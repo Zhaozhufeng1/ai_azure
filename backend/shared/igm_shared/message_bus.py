@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -172,7 +172,7 @@ class MessageBusPublisher:
 # Consumer
 # ---------------------------------------------------------------------------
 
-TaskHandler = Callable[[TaskMessage], dict[str, Any]]
+TaskHandler = Callable[[TaskMessage], Awaitable[dict[str, Any]]]
 
 
 class MessageBusConsumer:

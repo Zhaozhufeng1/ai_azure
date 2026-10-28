@@ -98,7 +98,7 @@ variable "github_federated_identities" {
     description = optional(string)
   }))
   description = "GitHub federated identity credentials for workload identity federation. Key is the credential name. Defaults are built dynamically from github_organization/github_repository."
-  default = {}
+  default     = {}
 }
 
 variable "azure_ad_groups" {

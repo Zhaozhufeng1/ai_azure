@@ -103,6 +103,7 @@ module "container_apps" {
   storage_docs_endpoint                = module.core.storage_docs_primary_blob_endpoint
   servicebus_fully_qualified_namespace = module.messaging.servicebus_fully_qualified_namespace
   servicebus_topic_name                = module.messaging.servicebus_topic_name
+  servicebus_connection_string         = module.messaging.servicebus_connection_string
   apim_subscription_key                = module.apim.subscription_key
   vnet_id                              = module.network.vnet_id
   subnet_container_apps_id             = module.network.subnet_container_apps_id

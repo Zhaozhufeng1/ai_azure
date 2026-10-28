@@ -122,6 +122,17 @@ async def upload_to_blob_storage() -> None:
     print(f"  Done. {len(manifest)} documents uploaded to blob storage.")
 
 
+async def _get_apim_token() -> str:
+    """Get an access token for APIM calls using managed identity."""
+    from azure.identity import DefaultAzureCredential
+
+    s = get_settings()
+    credential = DefaultAzureCredential()
+    scope = s.api_audience + "/.default"
+    token = await credential.get_token(scope)
+    return token.token
+
+
 async def upload_documents() -> None:
     """Upload documents from the manifest to AI Search with embeddings."""
     s = get_settings()
@@ -131,7 +142,13 @@ async def upload_documents() -> None:
         sys.exit(1)
 
     manifest = json.loads(manifest_path.read_text())
-    llm = AoaiClient()
+    # Get a token for APIM calls (managed identity in Azure, or fallback)
+    try:
+        token = await _get_apim_token()
+    except Exception:
+        token = ""
+        print("  Warning: Could not acquire APIM token. Embeddings may fail without APIM auth.")
+    llm = AoaiClient(bearer_token=token)
 
     docs = []
     for i, entry in enumerate(manifest):

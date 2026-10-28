@@ -20,6 +20,10 @@ variable "storage_docs_endpoint" { type = string }
 variable "servicebus_fully_qualified_namespace" { type = string }
 variable "servicebus_topic_name" { type = string }
 variable "apim_subscription_key" { type = string }
+variable "servicebus_connection_string" {
+  type    = string
+  default = ""
+}
 variable "vnet_id" { type = string }
 variable "subnet_container_apps_id" { type = string }
 variable "tags" { type = map(string) }
@@ -166,6 +170,10 @@ resource "azurerm_container_app" "agent" {
         name  = "APIM_SUBSCRIPTION_KEY"
         value = var.apim_subscription_key
       }
+      env {
+        name  = "SERVICE_BUS_CONNECTION_STRING"
+        value = var.servicebus_connection_string
+      }
     }
 
     http_scale_rule {
@@ -271,6 +279,10 @@ resource "azurerm_container_app" "mcp" {
       env {
         name  = "APIM_SUBSCRIPTION_KEY"
         value = var.apim_subscription_key
+      }
+      env {
+        name  = "SERVICE_BUS_CONNECTION_STRING"
+        value = var.servicebus_connection_string
       }
     }
   }
