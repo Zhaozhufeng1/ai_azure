@@ -11,7 +11,6 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
-
 from igm_shared.rate_limiter import TokenBucket, check_rate_limit, get_rate_limiter
 
 
@@ -104,6 +103,7 @@ class TestCheckRateLimit:
     def _reset_bucket(self) -> None:
         """Reset the rate limiter bucket before each test."""
         import igm_shared.rate_limiter as rl
+
         rl._bucket = TokenBucket(rate=60, burst=10)
 
     @pytest.mark.asyncio

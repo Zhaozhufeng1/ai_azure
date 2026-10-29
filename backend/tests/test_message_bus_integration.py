@@ -11,9 +11,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
 from azure.servicebus import ServiceBusReceiveMode
-
 from igm_shared.message_bus import (
     AgentWorker,
     MessageBusPublisher,
@@ -21,7 +19,6 @@ from igm_shared.message_bus import (
     TaskMessage,
     WorkflowOrchestrator,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -32,15 +29,18 @@ from igm_shared.message_bus import (
 def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     """Set up environment variables for Service Bus."""
     import os
+
     os.environ["SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"] = "test-namespace.servicebus.windows.net"
     os.environ["SERVICE_BUS_TOPIC_NAME"] = "agent-tasks"
     from igm_shared.config import get_settings
+
     get_settings.cache_clear()
 
 
 def _make_task(**overrides: str | dict | list) -> TaskMessage:
     """Helper to create a TaskMessage with sensible defaults."""
     import uuid
+
     defaults: dict = {
         "task_id": str(uuid.uuid4()),
         "session_id": "test-session",
@@ -139,7 +139,9 @@ class TestSessionConsumer:
     async def test_accept_session_returns_none_on_error(self) -> None:
         """accept_session should return None if session is unavailable."""
         mock_client = AsyncMock()
-        mock_client.get_subscription_receiver = AsyncMock(side_effect=Exception("Session not found"))
+        mock_client.get_subscription_receiver = AsyncMock(
+            side_effect=Exception("Session not found")
+        )
 
         with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("supervisor-replies") as consumer:
@@ -253,7 +255,7 @@ class TestAgentWorker:
         mock_receiver.session_id = "test-session"
         mock_receiver.receive_messages.side_effect = [
             [sb_msg],  # First call returns messages
-            [],        # Second call returns empty (end of session)
+            [],  # Second call returns empty (end of session)
         ]
 
         # Mock publisher sender
@@ -286,6 +288,7 @@ class TestAgentWorker:
             worker = AgentWorker("hr", handler, poll_interval=0.1)
             # Run for a short time then stop
             import asyncio
+
             async def run_and_stop() -> None:
                 task_obj = asyncio.create_task(worker.start())
                 await asyncio.sleep(0.5)
@@ -344,6 +347,7 @@ class TestAgentWorker:
 
             worker = AgentWorker("hr", failing_handler, poll_interval=0.1)
             import asyncio
+
             async def run_and_stop() -> None:
                 task_obj = asyncio.create_task(worker.start())
                 await asyncio.sleep(0.5)
@@ -441,9 +445,11 @@ class TestWorkflowOrchestrator:
     async def test_fan_out_returns_errors_when_no_servicebus(self) -> None:
         """fan_out should return errors if Service Bus is not configured."""
         import os
+
         os.environ["SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"] = ""
         os.environ["SERVICE_BUS_CONNECTION_STRING"] = ""
         from igm_shared.config import get_settings
+
         get_settings.cache_clear()
 
         orchestrator = WorkflowOrchestrator()

@@ -42,7 +42,9 @@ class TestAgentCard:
     """AgentCard should describe an agent's capabilities."""
 
     def test_minimal_construction(self) -> None:
-        card = AgentCard(name="HR Specialist", description="HR policy agent", url="http://localhost:8102")
+        card = AgentCard(
+            name="HR Specialist", description="HR policy agent", url="http://localhost:8102"
+        )
         assert card.name == "HR Specialist"
         assert card.version == "0.1.0"
         assert card.skills == []

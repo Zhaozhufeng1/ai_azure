@@ -9,7 +9,6 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
 from igm_shared.content_safety import ModerationResult, ModerationSeverity, moderate_text
 
 
@@ -31,8 +30,10 @@ class TestModerateTextLocalDev:
     @pytest.fixture(autouse=True)
     def _clear_endpoint(self, clean_env: None) -> None:  # noqa: ARG002
         import os
+
         os.environ["CONTENT_SAFETY_ENDPOINT"] = ""
         from igm_shared.config import get_settings
+
         get_settings.cache_clear()
 
     @pytest.mark.asyncio
@@ -54,22 +55,26 @@ class TestModerateTextWithEndpoint:
     @pytest.fixture(autouse=True)
     def _setup_endpoint(self, clean_env: None) -> None:  # noqa: ARG002
         import os
+
         os.environ["CONTENT_SAFETY_ENDPOINT"] = "https://cs.example.com"
         os.environ["APIM_SUBSCRIPTION_KEY"] = "test-key"
         from igm_shared.config import get_settings
+
         get_settings.cache_clear()
 
     @pytest.mark.asyncio
     async def test_safe_text_returns_approved(self) -> None:
         """Safe text should return approved=True with SAFE severity."""
-        mock_post = _make_mock_post(json_data={
-            "categoriesAnalysis": [
-                {"category": "Hate", "severity": 0},
-                {"category": "Sexual", "severity": 0},
-                {"category": "SelfHarm", "severity": 0},
-                {"category": "Violence", "severity": 0},
-            ]
-        })
+        mock_post = _make_mock_post(
+            json_data={
+                "categoriesAnalysis": [
+                    {"category": "Hate", "severity": 0},
+                    {"category": "Sexual", "severity": 0},
+                    {"category": "SelfHarm", "severity": 0},
+                    {"category": "Violence", "severity": 0},
+                ]
+            }
+        )
 
         with patch("httpx.AsyncClient") as mock_client:
             mock_instance = AsyncMock()
@@ -85,14 +90,16 @@ class TestModerateTextWithEndpoint:
     @pytest.mark.asyncio
     async def test_high_severity_text_is_blocked(self) -> None:
         """Text with MEDIUM or HIGH severity should be blocked."""
-        mock_post = _make_mock_post(json_data={
-            "categoriesAnalysis": [
-                {"category": "Hate", "severity": 0},
-                {"category": "Sexual", "severity": 2},  # MEDIUM
-                {"category": "SelfHarm", "severity": 0},
-                {"category": "Violence", "severity": 0},
-            ]
-        })
+        mock_post = _make_mock_post(
+            json_data={
+                "categoriesAnalysis": [
+                    {"category": "Hate", "severity": 0},
+                    {"category": "Sexual", "severity": 2},  # MEDIUM
+                    {"category": "SelfHarm", "severity": 0},
+                    {"category": "Violence", "severity": 0},
+                ]
+            }
+        )
 
         with patch("httpx.AsyncClient") as mock_client:
             mock_instance = AsyncMock()
@@ -108,14 +115,16 @@ class TestModerateTextWithEndpoint:
     @pytest.mark.asyncio
     async def test_low_severity_is_allowed(self) -> None:
         """LOW severity should still be approved."""
-        mock_post = _make_mock_post(json_data={
-            "categoriesAnalysis": [
-                {"category": "Hate", "severity": 1},  # LOW
-                {"category": "Sexual", "severity": 0},
-                {"category": "SelfHarm", "severity": 0},
-                {"category": "Violence", "severity": 0},
-            ]
-        })
+        mock_post = _make_mock_post(
+            json_data={
+                "categoriesAnalysis": [
+                    {"category": "Hate", "severity": 1},  # LOW
+                    {"category": "Sexual", "severity": 0},
+                    {"category": "SelfHarm", "severity": 0},
+                    {"category": "Violence", "severity": 0},
+                ]
+            }
+        )
 
         with patch("httpx.AsyncClient") as mock_client:
             mock_instance = AsyncMock()
@@ -130,14 +139,16 @@ class TestModerateTextWithEndpoint:
     @pytest.mark.asyncio
     async def test_multiple_categories_flagged(self) -> None:
         """Multiple categories at MEDIUM+ should all be reported."""
-        mock_post = _make_mock_post(json_data={
-            "categoriesAnalysis": [
-                {"category": "Hate", "severity": 3},  # HIGH
-                {"category": "Sexual", "severity": 0},
-                {"category": "SelfHarm", "severity": 2},  # MEDIUM
-                {"category": "Violence", "severity": 3},  # HIGH
-            ]
-        })
+        mock_post = _make_mock_post(
+            json_data={
+                "categoriesAnalysis": [
+                    {"category": "Hate", "severity": 3},  # HIGH
+                    {"category": "Sexual", "severity": 0},
+                    {"category": "SelfHarm", "severity": 2},  # MEDIUM
+                    {"category": "Violence", "severity": 3},  # HIGH
+                ]
+            }
+        )
 
         with patch("httpx.AsyncClient") as mock_client:
             mock_instance = AsyncMock()
@@ -177,7 +188,7 @@ class TestModerateTextWithEndpoint:
             mock_client.return_value.__aenter__.return_value = mock_instance
             mock_instance.post = mock_post
 
-            with pytest.raises(Exception):
+            with pytest.raises(Exception, match="HTTP 500"):
                 await moderate_text("Some text")
 
 

@@ -61,7 +61,8 @@ async def validate_token(request: Request) -> CallerContext:
         try:
             jwks = await _get_jwks(settings.tenant_id)
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=401, detail=f"Failed to fetch signing keys: {exc}") from exc
+            msg = f"Failed to fetch signing keys: {exc}"
+            raise HTTPException(status_code=401, detail=msg) from exc
         header = jwt.get_unverified_header(token)
         key = next((k for k in jwks["keys"] if k["kid"] == header["kid"]), None)
         if key is None:

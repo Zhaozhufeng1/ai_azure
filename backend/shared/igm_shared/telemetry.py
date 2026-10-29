@@ -16,6 +16,7 @@ Usage in an agent app:
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from opentelemetry import trace
@@ -36,6 +37,9 @@ def setup_telemetry(
 ) -> None:
     """Initialize OpenTelemetry with OTLP export to Application Insights.
 
+    Respects the OTEL_SDK_DISABLED environment variable: if set to "true",
+    instrumentation is skipped (useful for tests).
+
     Args:
         service_name: Name of the service (e.g. "supervisor", "mcp-server").
         app_insights_connection_string: Optional App Insights connection string.
@@ -43,6 +47,13 @@ def setup_telemetry(
         agent_type: Optional agent type for ABAC context (e.g. "supervisor", "research").
     """
     global _tracer
+
+    # Skip instrumentation when OTEL_SDK_DISABLED=true (e.g., during tests).
+    # This prevents FastAPIInstrumentor and HTTPXClientInstrumentor from causing
+    # deadlocks when multiple agent apps are imported in the same test run.
+    if os.environ.get("OTEL_SDK_DISABLED", "").lower() == "true":
+        _tracer = trace.get_tracer(service_name or "igm-pilot")
+        return
 
     # Build resource attributes
     attrs: dict[str, Any] = {

@@ -68,30 +68,34 @@ class TestSettingsFromEnv:
         assert s.rate_limit_burst == 20
 
     def test_service_bus_connection_string(self, clean_env: None) -> None:  # noqa: ARG002
-        os.environ["SERVICE_BUS_CONNECTION_STRING"] = "Endpoint=sb://test.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=abc123"
+        os.environ["SERVICE_BUS_CONNECTION_STRING"] = (
+            "Endpoint=sb://test.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=abc123"
+        )
         get_settings.cache_clear()
         s = get_settings()
         assert "test.servicebus.windows.net" in s.servicebus_connection_string
 
     def test_all_env_vars(self, clean_env: None) -> None:  # noqa: ARG002
         """Set many vars at once and verify they all resolve."""
-        os.environ.update({
-            "AZURE_TENANT_ID": "tenant-1",
-            "AZURE_CLIENT_ID": "client-1",
-            "API_AUDIENCE": "api://custom",
-            "APIM_BASE_URL": "https://apim.example.com",
-            "APIM_SUBSCRIPTION_KEY": "sk-123",
-            "AOAI_CHAT_DEPLOYMENT": "gpt-4o",
-            "SEARCH_ENDPOINT": "https://search.example.com",
-            "SEARCH_INDEX_NAME": "custom-index",
-            "RATE_LIMIT_PER_MINUTE": "200",
-            "RATE_LIMIT_BURST": "50",
-            "SERVICE_BUS_TOPIC_NAME": "custom-topic",
-            "KEY_VAULT_URL": "https://kv.example.com",
-            "CONTENT_SAFETY_ENDPOINT": "https://cs.example.com",
-            "STORAGE_DOCS_ENDPOINT": "https://storage.example.com",
-            "MCP_SERVER_URL": "https://mcp.example.com",
-        })
+        os.environ.update(
+            {
+                "AZURE_TENANT_ID": "tenant-1",
+                "AZURE_CLIENT_ID": "client-1",
+                "API_AUDIENCE": "api://custom",
+                "APIM_BASE_URL": "https://apim.example.com",
+                "APIM_SUBSCRIPTION_KEY": "sk-123",
+                "AOAI_CHAT_DEPLOYMENT": "gpt-4o",
+                "SEARCH_ENDPOINT": "https://search.example.com",
+                "SEARCH_INDEX_NAME": "custom-index",
+                "RATE_LIMIT_PER_MINUTE": "200",
+                "RATE_LIMIT_BURST": "50",
+                "SERVICE_BUS_TOPIC_NAME": "custom-topic",
+                "KEY_VAULT_URL": "https://kv.example.com",
+                "CONTENT_SAFETY_ENDPOINT": "https://cs.example.com",
+                "STORAGE_DOCS_ENDPOINT": "https://storage.example.com",
+                "MCP_SERVER_URL": "https://mcp.example.com",
+            }
+        )
         get_settings.cache_clear()
         s = get_settings()
         assert s.tenant_id == "tenant-1"

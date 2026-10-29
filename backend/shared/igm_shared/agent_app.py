@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from fastapi import Depends, FastAPI, HTTPException
 
@@ -25,8 +25,15 @@ from .telemetry import add_span_attributes, get_tracer, setup_telemetry
 # A handler takes the incoming task and returns response text.
 TaskHandler = Callable[[A2ATaskRequest, CallerContext], Awaitable[str]]
 
+# Optional lifespan: an async context manager for startup/shutdown logic.
+Lifespan = Callable[[FastAPI], AsyncIterator[None]]
 
-def create_agent_app(card: AgentCard, handler: TaskHandler) -> FastAPI:
+
+def create_agent_app(
+    card: AgentCard,
+    handler: TaskHandler,
+    lifespan: Lifespan | None = None,
+) -> FastAPI:
     get_settings()
 
     # Initialize OpenTelemetry
@@ -36,7 +43,7 @@ def create_agent_app(card: AgentCard, handler: TaskHandler) -> FastAPI:
         agent_type=card.name,
     )
 
-    app = FastAPI(title=card.name, version=card.version)
+    app = FastAPI(title=card.name, version=card.version, lifespan=lifespan)
     tracer = get_tracer(card.name)
 
     @app.get("/healthz")

@@ -39,6 +39,14 @@ from typing import Any
 
 from azure.identity import DefaultAzureCredential
 from azure.servicebus import ServiceBusMessage, ServiceBusReceiveMode
+from azure.servicebus.aio import ServiceBusClient, ServiceBusSender
+from azure.servicebus.aio._servicebus_receiver_async import (
+    ServiceBusReceiver as ServiceBusSessionReceiver,
+)
+
+from .config import get_settings
+from .telemetry import add_span_attributes, get_tracer
+
 
 # ServiceBusSessionState was removed in newer SDK versions.
 # We use a simple bytes wrapper instead.
@@ -47,15 +55,7 @@ class ServiceBusSessionState:
 
     def __init__(self, state_bytes: bytes) -> None:
         self.state_bytes = state_bytes
-from azure.servicebus.aio import ServiceBusClient, ServiceBusSender
 
-# In newer SDK versions (>=7.15), ServiceBusSessionReceiver was removed.
-# The unified ServiceBusReceiver is used for both session and non-session subscriptions.
-# We alias it here for backward compatibility.
-from azure.servicebus.aio._servicebus_receiver_async import ServiceBusReceiver as ServiceBusSessionReceiver  # noqa: E501
-
-from .config import get_settings
-from .telemetry import add_span_attributes, get_tracer
 
 # ---------------------------------------------------------------------------
 # Data models
@@ -95,8 +95,16 @@ class TaskMessage:
     def from_dict(cls, data: dict[str, Any]) -> TaskMessage:
         # Only pass fields that TaskMessage accepts
         valid_fields = {
-            "task_id", "session_id", "source", "target", "message_type",
-            "payload", "caller_oid", "caller_groups", "parent_task_id", "timestamp",
+            "task_id",
+            "session_id",
+            "source",
+            "target",
+            "message_type",
+            "payload",
+            "caller_oid",
+            "caller_groups",
+            "parent_task_id",
+            "timestamp",
         }
         filtered = {k: v for k, v in data.items() if k in valid_fields}
         return cls(**filtered)

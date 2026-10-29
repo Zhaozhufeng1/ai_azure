@@ -10,7 +10,9 @@ Uses OBO token exchange to authenticate to the MCP server.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 
+from fastapi import FastAPI
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
@@ -83,29 +85,36 @@ async def handle(request, caller: CallerContext) -> str:
     prompt = request.message.content
     token = caller.raw_token
 
-    mcp = McpClient(settings.mcp_server_url, bearer_token=token, target_agent="mcp")
-    result = await mcp.call_tool(
-        "ai_search",
-        {"query": prompt, "top": 5},
-        caller_groups=request.caller_groups or caller.groups,
-    )
-    passages = "\n\n".join(doc.get("content", "") for doc in result.get("results", []))
+    try:
+        mcp = McpClient(settings.mcp_server_url, bearer_token=token, target_agent="mcp")
+        result = await mcp.call_tool(
+            "ai_search",
+            {"query": prompt, "top": 5},
+            caller_groups=request.caller_groups or caller.groups,
+        )
+        passages = "\n\n".join(doc.get("content", "") for doc in result.get("results", []))
 
-    llm = AoaiClient(bearer_token=token)
-    return await llm.chat(
-        [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": f"Context:\n{passages}\n\nQuestion: {prompt}"},
-        ]
-    )
+        llm = AoaiClient(bearer_token=token)
+        return await llm.chat(
+            [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": f"Context:\n{passages}\n\nQuestion: {prompt}"},
+            ]
+        )
+    except Exception as exc:
+        return f"I encountered an error while searching: {exc}"
 
 
-app = create_agent_app(CARD, handle)
-
-
-# Start the message bus worker as a background task
-@app.on_event("startup")
-async def start_message_bus_worker() -> None:
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> None:  # noqa: ARG001
     """Start the background worker that processes messages from the 'hr' subscription."""
     worker = AgentWorker("hr", handle_message_bus_task)
-    asyncio.create_task(worker.start())
+    task = asyncio.create_task(worker.start())
+    try:
+        yield
+    finally:
+        await worker.stop()
+        task.cancel()
+
+
+app = create_agent_app(CARD, handle, lifespan=_lifespan)

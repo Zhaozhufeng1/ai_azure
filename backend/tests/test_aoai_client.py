@@ -10,7 +10,6 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
 from igm_shared.aoai_client import AoaiClient
 
 
@@ -18,12 +17,14 @@ from igm_shared.aoai_client import AoaiClient
 def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     """Set up environment variables for APIM-based AOAI calls."""
     import os
+
     os.environ["APIM_BASE_URL"] = "https://apim-test.azure-api.net"
     os.environ["APIM_SUBSCRIPTION_KEY"] = "test-sub-key"
     os.environ["AOAI_CHAT_DEPLOYMENT"] = "gpt-4o"
     os.environ["AOAI_EMBEDDING_DEPLOYMENT"] = "text-embedding-3-small"
     os.environ["AOAI_API_VERSION"] = "2024-06-01"
     from igm_shared.config import get_settings
+
     get_settings.cache_clear()
 
 

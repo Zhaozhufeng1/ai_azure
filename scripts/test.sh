@@ -73,9 +73,9 @@ summary() {
 # ---------------------------------------------------------------------------
 # Phase 1: Static Analysis & Compilation Checks
 # ---------------------------------------------------------------------------
-# Purpose: Catch syntax errors, type errors, lint issues, and formatting
-# problems before any tests are run. These are fast checks that validate
-# the codebase is structurally sound.
+# Purpose: Catch syntax errors, type errors, lint issues, formatting
+# problems, and pytest warnings before any tests are run. These are fast
+# checks that validate the codebase is structurally sound.
 # ---------------------------------------------------------------------------
 
 phase1() {
@@ -129,6 +129,12 @@ phase1() {
     check "1.7 Terraform format" \
         terraform -chdir=infra fmt -recursive -check
 
+    # 1.8 Pytest warning check
+    # Runs a quick pytest smoke test to ensure no deprecation or other
+    # warnings are emitted. Fails if any warnings appear.
+    check "1.8 Pytest warnings" \
+        python3 -m pytest backend/tests/test_config.py -W error::DeprecationWarning -W error::UserWarning -W error::FutureWarning -q 2>&1 | tail -1 | grep -q "passed"
+
     summary "Phase 1"
 }
 
@@ -164,14 +170,19 @@ phase2() {
     echo -e "${YELLOW}  Phase 2: Backend Unit Tests${NC}"
     echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
 
-    # Run all unit tests in backend/tests/
-    # Uses pytest with asyncio mode for async test support.
-    # All current tests are Phase 2 (no integration markers yet).
-    check "2.1-2.9 Backend unit tests (87 total)" \
-        python3 -m pytest backend/tests/ \
-        -v \
-        --asyncio-mode=auto \
-        --tb=short
+    # Run only the shared library unit tests (Phase 2.1–2.9).
+    # These tests have no external dependencies and test pure logic.
+    check "2.1-2.9 Backend unit tests" \
+        python3 -m pytest \
+        backend/tests/test_config.py \
+        backend/tests/test_message_bus.py \
+        backend/tests/test_auth.py \
+        backend/tests/test_rate_limiter.py \
+        backend/tests/test_content_safety.py \
+        backend/tests/test_a2a.py \
+        backend/tests/test_obo.py \
+        backend/tests/test_telemetry.py \
+        -v --tb=short
 
     summary "Phase 2"
 }
@@ -216,16 +227,16 @@ phase3() {
     echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
 
     check "3.1 AoaiClient (6 tests)" \
-        python3 -m pytest backend/tests/test_aoai_client.py -v --asyncio-mode=auto --tb=short
+        python3 -m pytest backend/tests/test_aoai_client.py -v --tb=short
 
     check "3.2 McpClient (7 tests)" \
-        python3 -m pytest backend/tests/test_mcp_client.py -v --asyncio-mode=auto --tb=short
+        python3 -m pytest backend/tests/test_mcp_client.py -v --tb=short
 
     check "3.3 KeyVaultClient (6 tests)" \
-        python3 -m pytest backend/tests/test_key_vault.py -v --asyncio-mode=auto --tb=short
+        python3 -m pytest backend/tests/test_key_vault.py -v --tb=short
 
     check "3.4-3.7 Message bus integration (14 tests)" \
-        python3 -m pytest backend/tests/test_message_bus_integration.py -v --asyncio-mode=auto --tb=short
+        python3 -m pytest backend/tests/test_message_bus_integration.py -v --tb=short
 
     summary "Phase 3"
 }
@@ -259,10 +270,13 @@ phase4() {
     #   - MCP server GET /healthz
     #   - Agent card endpoint GET /.well-known/agent-card.json
     check "4.1-4.10 Agent app endpoint tests" \
-        python3 -m pytest backend/tests/ \
-        -v \
-        --asyncio-mode=auto \
-        -m "app"
+        python3 -m pytest \
+        backend/tests/test_supervisor.py \
+        backend/tests/test_specialist_hr.py \
+        backend/tests/test_specialist_research.py \
+        backend/tests/test_mcp_server.py \
+        backend/tests/test_agent_app.py \
+        -v --tb=short
 
     summary "Phase 4"
 }

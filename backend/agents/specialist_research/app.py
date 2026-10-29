@@ -7,7 +7,9 @@ Uses OBO token exchange to authenticate to the MCP server.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 
+from fastapi import FastAPI
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
@@ -85,12 +87,16 @@ async def handle(request, caller: CallerContext) -> str:
     )
 
 
-app = create_agent_app(CARD, handle)
-
-
-# Start the message bus worker as a background task
-@app.on_event("startup")
-async def start_message_bus_worker() -> None:
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> None:  # noqa: ARG001
     """Start the background worker that processes messages from the 'research' subscription."""
     worker = AgentWorker("research", handle_message_bus_task)
-    asyncio.create_task(worker.start())
+    task = asyncio.create_task(worker.start())
+    try:
+        yield
+    finally:
+        await worker.stop()
+        task.cancel()
+
+
+app = create_agent_app(CARD, handle, lifespan=_lifespan)

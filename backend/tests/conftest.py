@@ -1,4 +1,9 @@
-"""Shared fixtures for all backend tests."""
+"""Shared fixtures for all backend tests.
+
+IMPORTANT: This conftest sets OTEL_SDK_DISABLED=true before any app modules
+are imported to prevent OpenTelemetry instrumentation (FastAPIInstrumentor,
+HTTPXClientInstrumentor) from causing deadlocks/freezes during tests.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,13 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+
+# Disable OpenTelemetry instrumentation globally for all tests.
+# Without this, each agent app module import triggers setup_telemetry()
+# which calls FastAPIInstrumentor.instrument() and HTTPXClientInstrumentor.instrument().
+# When multiple agent apps are imported in the same test run, re-instrumentation
+# can cause infinite loops, deadlocks, and VS Code freezes.
+os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 
 
 @pytest.fixture(autouse=True)
@@ -17,16 +29,14 @@ def _reset_globals() -> Any:
     This fixture ensures each test starts with a clean slate.
     """
     # Reset rate limiter global
-    from igm_shared.rate_limiter import _bucket
+    import igm_shared.rate_limiter as _rl_mod
 
-    global _bucket  # noqa: PLW0602
-    _bucket = None
+    _rl_mod._bucket = None  # noqa: PLW0602
 
     # Reset JWKS cache
-    from igm_shared.auth import _JWKS_CACHE
+    import igm_shared.auth as _auth_mod
 
-    global _JWKS_CACHE  # noqa: PLW0602
-    _JWKS_CACHE = None
+    _auth_mod._JWKS_CACHE = None  # noqa: PLW0602
 
     yield
 

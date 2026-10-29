@@ -10,7 +10,6 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
 from igm_shared.key_vault import KeyVaultClient
 
 
@@ -18,9 +17,11 @@ from igm_shared.key_vault import KeyVaultClient
 def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     """Set up environment variables for Key Vault."""
     import os
+
     os.environ["KEY_VAULT_URL"] = "https://test-vault.vault.azure.net"
     os.environ["AZURE_CLIENT_ID"] = "test-msi-client-id"
     from igm_shared.config import get_settings
+
     get_settings.cache_clear()
 
 
@@ -104,8 +105,10 @@ class TestKeyVaultClientGetSecret:
     async def test_get_secret_returns_none_when_no_vault_url(self) -> None:
         """get_secret should return None if KEY_VAULT_URL is not set."""
         import os
+
         os.environ["KEY_VAULT_URL"] = ""
         from igm_shared.config import get_settings
+
         get_settings.cache_clear()
 
         client = KeyVaultClient()
@@ -158,8 +161,10 @@ class TestKeyVaultClientListSecrets:
     async def test_list_secrets_returns_empty_when_no_vault(self) -> None:
         """list_secrets should return empty list if KEY_VAULT_URL is not set."""
         import os
+
         os.environ["KEY_VAULT_URL"] = ""
         from igm_shared.config import get_settings
+
         get_settings.cache_clear()
 
         client = KeyVaultClient()
