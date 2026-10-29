@@ -186,6 +186,28 @@ phase2() {
 #
 # Framework: pytest + pytest-asyncio + unittest.mock
 # Location: backend/tests/
+#
+# Test files (Phase 3.1–3.7):
+#   test_aoai_client.py           — AoaiClient chat() and embed() with
+#                                   mocked httpx (URL, headers, kwargs,
+#                                   error handling)
+#   test_mcp_client.py            — McpClient list_tools() and call_tool()
+#                                   with mocked httpx (URL normalization,
+#                                   OBO token, caller groups, errors)
+#   test_key_vault.py             — KeyVaultClient get_secret() and
+#                                   list_secrets() with mocked httpx
+#                                   (MSI token acquisition, secret
+#                                   retrieval, not-found, no-vault)
+#   test_message_bus_integration.py— MessageBusPublisher publish() with
+#                                   mocked ServiceBusSender (properties,
+#                                   lifecycle), SessionConsumer session
+#                                   management (accept by ID, accept next,
+#                                   receive, complete, dead-letter),
+#                                   AgentWorker background loop (process
+#                                   session, handler error), and
+#                                   WorkflowOrchestrator fan_out (publish
+#                                   tasks, collect replies, no-ServiceBus
+#                                   fallback, timeout)
 # ---------------------------------------------------------------------------
 
 phase3() {
@@ -193,21 +215,17 @@ phase3() {
     echo -e "${YELLOW}  Phase 3: Backend Integration Tests (mocked)${NC}"
     echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
 
-    # Run integration tests with mocked external services.
-    # Uses pytest-mock for clean mock setup/teardown.
-    # Tests cover:
-    #   - AOAI client chat() and embed() with mock httpx
-    #   - MCP client list_tools() and call_tool() with mock httpx
-    #   - Key Vault client get_secret() and list_secrets() with mock httpx
-    #   - MessageBusPublisher publish() with mock ServiceBusSender
-    #   - SessionConsumer accept/receive/complete/release with mock receiver
-    #   - AgentWorker start() loop with mock SessionConsumer
-    #   - WorkflowOrchestrator fan_out() with mock publisher + consumer
-    check "3.1-3.7 Backend integration tests" \
-        python3 -m pytest backend/tests/ \
-        -v \
-        --asyncio-mode=auto \
-        -m "integration"
+    check "3.1 AoaiClient (6 tests)" \
+        python3 -m pytest backend/tests/test_aoai_client.py -v --asyncio-mode=auto --tb=short
+
+    check "3.2 McpClient (7 tests)" \
+        python3 -m pytest backend/tests/test_mcp_client.py -v --asyncio-mode=auto --tb=short
+
+    check "3.3 KeyVaultClient (6 tests)" \
+        python3 -m pytest backend/tests/test_key_vault.py -v --asyncio-mode=auto --tb=short
+
+    check "3.4-3.7 Message bus integration (14 tests)" \
+        python3 -m pytest backend/tests/test_message_bus_integration.py -v --asyncio-mode=auto --tb=short
 
     summary "Phase 3"
 }

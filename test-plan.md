@@ -30,13 +30,13 @@
 
 | # | Test | File | Status |
 |---|------|------|--------|
-| 3.1 | AOAI client | `tests/test_aoai_client.py` | |
-| 3.2 | MCP client | `tests/test_mcp_client.py` | |
-| 3.3 | Key Vault client | `tests/test_key_vault.py` | |
-| 3.4 | MessageBusPublisher | `tests/test_message_bus.py` | |
-| 3.5 | SessionConsumer | `tests/test_message_bus.py` | |
-| 3.6 | AgentWorker | `tests/test_message_bus.py` | |
-| 3.7 | WorkflowOrchestrator | `tests/test_message_bus.py` | |
+| 3.1 | AOAI client | `tests/test_aoai_client.py` | ✅ (6 tests) |
+| 3.2 | MCP client | `tests/test_mcp_client.py` | ✅ (7 tests) |
+| 3.3 | Key Vault client | `tests/test_key_vault.py` | ✅ (6 tests) |
+| 3.4 | MessageBusPublisher | `tests/test_message_bus_integration.py` | ✅ (3 tests) |
+| 3.5 | SessionConsumer | `tests/test_message_bus_integration.py` | ✅ (6 tests) |
+| 3.6 | AgentWorker | `tests/test_message_bus_integration.py` | ✅ (2 tests) |
+| 3.7 | WorkflowOrchestrator | `tests/test_message_bus_integration.py` | ✅ (3 tests) |
 
 ## Phase 4: Agent App Tests (FastAPI TestClient)
 
