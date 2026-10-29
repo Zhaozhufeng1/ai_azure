@@ -306,7 +306,7 @@ phase5() {
     #   - Auth config structure is valid
     #   - Markdown content renders correctly
     check "5.1-5.6 Frontend tests" \
-        npx --prefix frontend vitest run
+        bash -c 'cd frontend && npx vitest run'
 
     summary "Phase 5"
 }

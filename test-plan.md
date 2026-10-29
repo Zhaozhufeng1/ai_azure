@@ -58,12 +58,12 @@
 
 | # | Test | File | Status |
 |---|------|------|--------|
-| 5.1 | App renders | `src/__tests__/App.test.tsx` | |
-| 5.2 | Chat input | `src/__tests__/App.test.tsx` | |
-| 5.3 | Send message | `src/__tests__/App.test.tsx` | |
-| 5.4 | Conversation history | `src/__tests__/api.test.ts` | |
-| 5.5 | Auth config | `src/__tests__/authConfig.test.ts` | |
-| 5.6 | Markdown rendering | `src/__tests__/App.test.tsx` | |
+| 5.1 | App renders | `src/__tests__/App.test.tsx` | ✅ |
+| 5.2 | Chat input | `src/__tests__/App.test.tsx` | ✅ |
+| 5.3 | Send message | `src/__tests__/App.test.tsx` | ✅ |
+| 5.4 | Conversation history | `src/__tests__/api.test.ts` | ✅ |
+| 5.5 | Auth config | `src/__tests__/authConfig.test.ts` | ✅ |
+| 5.6 | Markdown rendering | `src/__tests__/App.test.tsx` | ✅ |
 
 ## Phase 6: End-to-End Smoke Tests
 
@@ -89,3 +89,4 @@
 ### Frontend (`frontend/src/__tests__/`)
 - `vitest` + `@testing-library/react` + `@testing-library/jest-dom`
 - `jsdom` environment for DOM simulation
+- Run with: `cd frontend && npm test` (or `npx vitest run`)
