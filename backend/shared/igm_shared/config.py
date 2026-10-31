@@ -22,6 +22,39 @@ class Settings(BaseModel):
     api_audience: str = Field(
         default_factory=lambda: _env("API_AUDIENCE", "api://igm-pilot-agents")
     )
+    # Client (application) ID of this service's API registration. Entra v2 access
+    # tokens carry it as `aud` instead of the api:// URI, so both are accepted.
+    api_client_id: str = Field(default_factory=lambda: _env("API_CLIENT_ID"))
+
+    # OBO: the agents app registration performs the exchange (it is the audience
+    # of the incoming user token). AZURE_CLIENT_ID is the managed identity, which
+    # signs in as this app through a federated identity credential.
+    agents_app_client_id: str = Field(default_factory=lambda: _env("AGENTS_APP_CLIENT_ID"))
+    mcp_api_scope: str = Field(
+        default_factory=lambda: _env("MCP_API_SCOPE", "api://igm-pilot-mcp/tool_access")
+    )
+    # Audience of the MCP token: the supervisor obtains it by OBO and sends it to
+    # specialists, which verify it against these values before using it.
+    mcp_api_audience: str = Field(
+        default_factory=lambda: _env("MCP_API_AUDIENCE", "api://igm-pilot-mcp")
+    )
+    mcp_api_client_id: str = Field(default_factory=lambda: _env("MCP_API_CLIENT_ID"))
+
+    # Task token sealing: JSON map of specialist -> Key Vault key ID (RSA). The
+    # supervisor wraps each task's MCP token with the target specialist's key;
+    # only that specialist may unwrap it. See task_token.py.
+    task_token_keys: str = Field(default_factory=lambda: _env("TASK_TOKEN_KEYS", "{}"))
+    # Specialists reject task messages older than this (seconds).
+    task_max_age_seconds: int = Field(
+        default_factory=lambda: int(_env("TASK_MAX_AGE_SECONDS", "240"))
+    )
+
+    # Gateway enforcement: when true, /a2a/tasks also requires APIM's managed
+    # identity token (X-Gateway-Authorization) carrying `gateway_app_role`.
+    require_gateway_token: bool = Field(
+        default_factory=lambda: _env("REQUIRE_GATEWAY_TOKEN", "false").lower() == "true"
+    )
+    gateway_app_role: str = Field(default_factory=lambda: _env("GATEWAY_APP_ROLE", "Gateway"))
 
     # APIM gateway — all LLM/tool calls route through here
     apim_base_url: str = Field(
@@ -87,6 +120,13 @@ class Settings(BaseModel):
     )
     servicebus_topic_name: str = Field(
         default_factory=lambda: _env("SERVICE_BUS_TOPIC_NAME", "agent-tasks")
+    )
+
+    # Delegation policy: JSON map of specialist -> Entra group object IDs allowed
+    # to have work delegated to it. An empty list allows any authenticated caller;
+    # a specialist missing from the map is denied. See delegation.py.
+    delegation_policy: str = Field(
+        default_factory=lambda: _env("DELEGATION_POLICY", '{"hr": [], "research": []}')
     )
 
     # Rate limiting (app-level, since APIM Consumption SKU doesn't support rate-limit-by-key)

@@ -4,6 +4,7 @@
 SHELL := /bin/bash
 REGISTRY ?= crigmpilot.azurecr.io
 TAG ?= latest
+FRONTEND_STORAGE ?= stigmpilotweb
 BACKEND := backend
 AGENTS := supervisor specialist_hr specialist_research
 
@@ -68,7 +69,7 @@ dev-frontend: ## Run the Vite dev server
 
 .PHONY: ingest
 ingest: ## Create index + load HR sample docs
-	cd $(BACKEND)/ingestion && python ingest.py --create-index
+	cd $(BACKEND)/ingestion && python ingest.py --all
 
 # ---------------------------------------------------------------------------
 # Images
@@ -94,6 +95,11 @@ push: ## Push all images to the registry
 .PHONY: tf-plan
 tf-plan: ## terraform plan
 	terraform -chdir=infra plan
+
+.PHONY: deploy-frontend
+deploy-frontend: frontend-build ## Build the SPA and upload it to the static website ($$web)
+	az storage blob upload-batch --account-name $(FRONTEND_STORAGE) --auth-mode login \
+		-s frontend/dist -d '$$web' --overwrite
 
 .PHONY: tf-apply
 tf-apply: ## terraform apply

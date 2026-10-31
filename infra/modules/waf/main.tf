@@ -2,6 +2,8 @@ variable "name_prefix" { type = string }
 variable "location" { type = string }
 variable "resource_group_name" { type = string }
 variable "apim_gateway_url" { type = string }
+# Static website host of the frontend storage account (e.g. x.z13.web.core.windows.net).
+variable "frontend_web_host" { type = string }
 variable "log_analytics_id" { type = string }
 variable "tags" { type = map(string) }
 
@@ -67,12 +69,62 @@ resource "azurerm_cdn_frontdoor_origin" "apim" {
   certificate_name_check_enabled = true
 }
 
-# Route: all traffic goes to APIM.
+# Origin group + origin for the SPA (storage static website).
+resource "azurerm_cdn_frontdoor_origin_group" "web" {
+  name                     = "afd-${var.name_prefix}-web-origin"
+  cdn_frontdoor_profile_id = azurerm_cdn_frontdoor_profile.afd.id
+  session_affinity_enabled = false
+
+  health_probe {
+    interval_in_seconds = 120
+    path                = "/"
+    protocol            = "Https"
+    request_type        = "HEAD"
+  }
+
+  load_balancing {
+    sample_size                 = 4
+    successful_samples_required = 3
+  }
+}
+
+resource "azurerm_cdn_frontdoor_origin" "web" {
+  name                           = "afd-${var.name_prefix}-web-origin"
+  cdn_frontdoor_origin_group_id  = azurerm_cdn_frontdoor_origin_group.web.id
+  enabled                        = true
+  host_name                      = var.frontend_web_host
+  http_port                      = 80
+  https_port                     = 443
+  origin_host_header             = var.frontend_web_host
+  priority                       = 1
+  weight                         = 1000
+  certificate_name_check_enabled = true
+}
+
+# Route: the SPA's API calls (/supervisor/*) go to APIM. The more specific pattern
+# wins over the web route's "/*", so the SPA and API share one origin (no CORS).
 resource "azurerm_cdn_frontdoor_route" "default" {
   name                          = "afd-${var.name_prefix}-default-route"
   cdn_frontdoor_endpoint_id     = azurerm_cdn_frontdoor_endpoint.afd.id
   cdn_frontdoor_origin_group_id = azurerm_cdn_frontdoor_origin_group.apim.id
   cdn_frontdoor_origin_ids      = [azurerm_cdn_frontdoor_origin.apim.id]
+  cdn_frontdoor_rule_set_ids    = []
+  enabled                       = true
+
+  forwarding_protocol    = "HttpsOnly"
+  https_redirect_enabled = true
+  patterns_to_match      = ["/supervisor/*"]
+  supported_protocols    = ["Http", "Https"]
+
+  link_to_default_domain = true
+}
+
+# Route: everything else is the SPA from the static website.
+resource "azurerm_cdn_frontdoor_route" "web" {
+  name                          = "afd-${var.name_prefix}-web-route"
+  cdn_frontdoor_endpoint_id     = azurerm_cdn_frontdoor_endpoint.afd.id
+  cdn_frontdoor_origin_group_id = azurerm_cdn_frontdoor_origin_group.web.id
+  cdn_frontdoor_origin_ids      = [azurerm_cdn_frontdoor_origin.web.id]
   cdn_frontdoor_rule_set_ids    = []
   enabled                       = true
 

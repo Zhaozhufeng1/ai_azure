@@ -28,8 +28,11 @@ class McpClient:
         if not self._token or not self._target_agent:
             return self._token
 
-        # Try OBO exchange
         scope = get_obo_scope_for_agent(self._target_agent)
+        if scope is None:
+            # Target shares the caller's API registration; the token is valid there.
+            return self._token
+        # Raises OboError in Azure if the exchange fails; None only in local dev.
         obo_token = await exchange_token(self._token, scope)
         return obo_token or self._token
 

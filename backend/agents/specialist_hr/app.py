@@ -4,7 +4,8 @@ Processes tasks from the message bus (Service Bus subscription).
 Calls the MCP server's `ai_search` tool, propagating the caller's Entra group
 claims so that document-level ACL trimming is enforced.
 
-Uses OBO token exchange to authenticate to the MCP server.
+Bus tasks carry an MCP token the supervisor obtained by OBO; the HTTP A2A
+endpoint exchanges the caller's token itself.
 """
 
 from __future__ import annotations
@@ -45,8 +46,11 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
     'hr' subscription.
     """
     prompt = task.payload.get("prompt", "")
-    bearer_token = task.payload.get("bearer_token", "")
-    caller_groups = task.payload.get("caller_groups", [])
+    # MCP-only token, unsealed and verified by AgentWorker. The message never
+    # carries the user's agents token.
+    mcp_token = task.mcp_token
+    # Set by AgentWorker from the verified token, not from the message body.
+    caller_groups = task.caller_groups
 
     with tracer.start_as_current_span("specialist_hr.process") as span:
         span.set_attribute("task.id", task.task_id)
@@ -54,8 +58,8 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
         span.set_attribute("prompt.length", len(prompt))
 
         try:
-            # Use OBO token exchange for MCP calls
-            mcp = McpClient(settings.mcp_server_url, bearer_token=bearer_token, target_agent="mcp")
+            # Already an MCP token (the supervisor did the OBO exchange).
+            mcp = McpClient(settings.mcp_server_url, bearer_token=mcp_token)
             result = await mcp.call_tool(
                 "ai_search",
                 {"query": prompt, "top": 5},
@@ -63,7 +67,8 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
             )
             passages = "\n\n".join(doc.get("content", "") for doc in result.get("results", []))
 
-            llm = AoaiClient(bearer_token=bearer_token)
+            # The specialist's own managed identity (Agent app role) for APIM.
+            llm = AoaiClient(managed_identity=True)
             content = await llm.chat(
                 [
                     {"role": "system", "content": SYSTEM},

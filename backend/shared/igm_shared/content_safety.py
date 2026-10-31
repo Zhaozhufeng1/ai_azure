@@ -1,20 +1,43 @@
 """Content Safety moderation client.
 
-Calls Azure AI Content Safety (via APIM) to moderate user prompts and
-agent responses. Returns a moderation verdict with severity levels.
+Calls Azure AI Content Safety directly to moderate user prompts and agent
+responses. Returns a moderation verdict with severity levels.
 
-The APIM gateway proxies requests to Content Safety and injects the
-API key from its named values.
+Authentication:
+  - Azure: the service's managed identity (Cognitive Services User role on the
+    Content Safety account).
+  - Local dev: CONTENT_SAFETY_KEY, if set.
+
+Moderation fails closed: if Content Safety rejects our credentials, content is
+blocked rather than silently passed through unmoderated.
 """
 
 from __future__ import annotations
 
+import asyncio
 from enum import Enum
 from typing import Any
 
 import httpx
 
 from .config import get_settings
+
+_COGNITIVE_SERVICES_SCOPE = "https://cognitiveservices.azure.com/.default"
+_credential: Any = None
+
+
+async def _auth_headers() -> dict[str, str]:
+    s = get_settings()
+    if s.content_safety_key:
+        return {"Ocp-Apim-Subscription-Key": s.content_safety_key}
+    global _credential
+    if _credential is None:
+        # Sync credential (the aio variant needs aiohttp); reused for its token cache.
+        from azure.identity import DefaultAzureCredential
+
+        _credential = DefaultAzureCredential()
+    token = await asyncio.to_thread(_credential.get_token, _COGNITIVE_SERVICES_SCOPE)
+    return {"Authorization": f"Bearer {token.token}"}
 
 
 class ModerationSeverity(Enum):
@@ -40,11 +63,10 @@ class ModerationResult:
         self.reason = reason
 
 
-async def moderate_text(text: str, bearer_token: str | None = None) -> ModerationResult:
+async def moderate_text(text: str) -> ModerationResult:
     """Moderate text content using Azure AI Content Safety.
 
-    In production, this calls the Content Safety endpoint via APIM.
-    In local dev, it returns SAFE for all content.
+    In local dev (no CONTENT_SAFETY_ENDPOINT), it returns SAFE for all content.
     """
     s = get_settings()
 
@@ -54,12 +76,7 @@ async def moderate_text(text: str, bearer_token: str | None = None) -> Moderatio
 
     url = f"{s.content_safety_endpoint}/contentsafety/text:analyze?api-version=2024-02-15-preview"
 
-    headers: dict[str, str] = {
-        "Content-Type": "application/json",
-        "Ocp-Apim-Subscription-Key": s.apim_subscription_key,
-    }
-    if bearer_token:
-        headers["Authorization"] = f"Bearer {bearer_token}"
+    headers = {"Content-Type": "application/json", **(await _auth_headers())}
 
     payload = {
         "text": text,
@@ -69,9 +86,12 @@ async def moderate_text(text: str, bearer_token: str | None = None) -> Moderatio
 
     async with httpx.AsyncClient(timeout=15) as client:
         resp = await client.post(url, json=payload, headers=headers)
-        if resp.status_code == 401 or resp.status_code == 403:
-            # Auth issue — fail open for pilot (log and allow)
-            return ModerationResult(approved=True, reason="Auth skipped")
+        if resp.status_code in (401, 403):
+            # Fail closed: unmoderated content must not pass through silently.
+            return ModerationResult(
+                approved=False,
+                reason=f"Content safety unavailable (authentication failed: {resp.status_code})",
+            )
         resp.raise_for_status()
         data = resp.json()
 

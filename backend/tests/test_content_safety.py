@@ -57,7 +57,7 @@ class TestModerateTextWithEndpoint:
         import os
 
         os.environ["CONTENT_SAFETY_ENDPOINT"] = "https://cs.example.com"
-        os.environ["APIM_SUBSCRIPTION_KEY"] = "test-key"
+        os.environ["CONTENT_SAFETY_KEY"] = "cs-key"
         from igm_shared.config import get_settings
 
         get_settings.cache_clear()
@@ -164,9 +164,55 @@ class TestModerateTextWithEndpoint:
         assert "Violence" in result.reason
 
     @pytest.mark.asyncio
-    async def test_auth_failure_fails_open(self) -> None:
-        """401/403 should fail open (approved=True) for pilot."""
-        mock_post = _make_mock_post(status_code=401)
+    async def test_uses_content_safety_key(self) -> None:
+        """With CONTENT_SAFETY_KEY set, the key (not a bearer token) authenticates."""
+        mock_post = _make_mock_post()
+
+        with patch("httpx.AsyncClient") as mock_client:
+            mock_instance = AsyncMock()
+            mock_client.return_value.__aenter__.return_value = mock_instance
+            mock_instance.post = mock_post
+
+            await moderate_text("Hello")
+
+        headers = mock_post.call_args.kwargs["headers"]
+        assert headers["Ocp-Apim-Subscription-Key"] == "cs-key"
+        assert "Authorization" not in headers
+
+    @pytest.mark.asyncio
+    async def test_uses_managed_identity_without_key(self) -> None:
+        """Without a key, a managed identity token for Cognitive Services is used."""
+        import os
+
+        import igm_shared.content_safety as cs
+
+        os.environ["CONTENT_SAFETY_KEY"] = ""
+        from igm_shared.config import get_settings
+
+        get_settings.cache_clear()
+
+        credential = MagicMock()
+        credential.get_token.return_value = MagicMock(token="mi-token")
+        mock_post = _make_mock_post()
+
+        with (
+            patch.object(cs, "_credential", credential),
+            patch("httpx.AsyncClient") as mock_client,
+        ):
+            mock_instance = AsyncMock()
+            mock_client.return_value.__aenter__.return_value = mock_instance
+            mock_instance.post = mock_post
+
+            await moderate_text("Hello")
+
+        credential.get_token.assert_called_once_with("https://cognitiveservices.azure.com/.default")
+        assert mock_post.call_args.kwargs["headers"]["Authorization"] == "Bearer mi-token"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status_code", [401, 403])
+    async def test_auth_failure_fails_closed(self, status_code: int) -> None:
+        """401/403 must block content rather than pass it through unmoderated."""
+        mock_post = _make_mock_post(status_code=status_code)
 
         with patch("httpx.AsyncClient") as mock_client:
             mock_instance = AsyncMock()
@@ -175,8 +221,8 @@ class TestModerateTextWithEndpoint:
 
             result = await moderate_text("Some text")
 
-        assert result.approved is True
-        assert result.reason == "Auth skipped"
+        assert result.approved is False
+        assert "Content safety unavailable" in result.reason
 
     @pytest.mark.asyncio
     async def test_api_error_raises(self) -> None:

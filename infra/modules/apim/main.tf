@@ -11,6 +11,9 @@ variable "content_safety_key" { type = string }
 variable "search_endpoint" { type = string }
 variable "key_vault_url" { type = string }
 variable "storage_docs_endpoint" { type = string }
+variable "agents_app_client_id" { type = string }
+variable "aoai_rate_limit_calls" { type = number }
+variable "aoai_rate_limit_period" { type = number }
 
 # APIM is the governance gateway: all LLM / tool / agent calls route through it.
 resource "azurerm_api_management" "apim" {
@@ -25,6 +28,17 @@ resource "azurerm_api_management" "apim" {
     type = "SystemAssigned"
   }
 
+  # TLS 1.2+ only, client -> APIM (frontend) and APIM -> backends (backend).
+  # Cipher suites are platform-managed in the Consumption SKU and left at defaults.
+  security {
+    enable_frontend_ssl30 = false
+    enable_frontend_tls10 = false
+    enable_frontend_tls11 = false
+    enable_backend_ssl30  = false
+    enable_backend_tls10  = false
+    enable_backend_tls11  = false
+  }
+
   tags = var.tags
 }
 
@@ -35,6 +49,16 @@ resource "azurerm_api_management_named_value" "tenant_id" {
   api_management_name = azurerm_api_management.apim.name
   display_name        = "tenant-id"
   value               = var.tenant_id
+  secret              = false
+}
+
+# Agents app client ID: the `aud` of Entra v2 access tokens (validate-jwt).
+resource "azurerm_api_management_named_value" "agents_app_client_id" {
+  name                = "agents-app-client-id"
+  resource_group_name = var.resource_group_name
+  api_management_name = azurerm_api_management.apim.name
+  display_name        = "agents-app-client-id"
+  value               = var.agents_app_client_id
   secret              = false
 }
 
@@ -67,6 +91,13 @@ resource "azurerm_api_management_logger" "appi" {
   application_insights {
     instrumentation_key = var.app_insights_instrumentation_key
   }
+}
+
+# Global (all APIs) policy: strips backend-identifying response headers and
+# returns generic error bodies. API policies run it through <base />.
+resource "azurerm_api_management_policy" "global" {
+  api_management_id = azurerm_api_management.apim.id
+  xml_content       = file("${path.module}/policies/global.xml")
 }
 
 # Diagnostic setting: send APIM logs to Application Insights.
@@ -102,32 +133,27 @@ resource "azurerm_api_management_api" "aoai" {
   service_url = "${trimsuffix(var.aoai_endpoint, "/")}/openai"
 }
 
-# Inbound policy: validate Entra JWT, rate-limit, log. See policies/aoai.xml.
+# Inbound policy: validate Entra JWT, rate-limit. See policies/aoai.xml.tpl.
 resource "azurerm_api_management_api_policy" "aoai" {
   api_name            = azurerm_api_management_api.aoai.name
   api_management_name = azurerm_api_management.apim.name
   resource_group_name = var.resource_group_name
-  xml_content         = file("${path.module}/policies/aoai.xml")
+  xml_content = templatefile("${path.module}/policies/aoai.xml.tpl", {
+    rate_limit_calls  = var.aoai_rate_limit_calls
+    rate_limit_period = var.aoai_rate_limit_period
+  })
+
+  # The policy references {{agents-app-client-id}} and {{tenant-id}}.
+  depends_on = [
+    azurerm_api_management_named_value.agents_app_client_id,
+    azurerm_api_management_named_value.tenant_id,
+  ]
 }
 
-# API facade for agent endpoints (supervisor, specialists, MCP).
-resource "azurerm_api_management_api" "agents" {
-  name                  = "agents"
-  resource_group_name   = var.resource_group_name
-  api_management_name   = azurerm_api_management.apim.name
-  revision              = "1"
-  display_name          = "IGM Agents"
-  path                  = "agents"
-  protocols             = ["https"]
-  subscription_required = true
-}
-
-# Inbound policy for the agents API.
-resource "azurerm_api_management_api_policy" "agents" {
-  api_name            = azurerm_api_management_api.agents.name
-  api_management_name = azurerm_api_management.apim.name
-  resource_group_name = var.resource_group_name
-  xml_content         = file("${path.module}/policies/agent.xml")
+# Release the AOAI API to make it online.
+resource "azurerm_api_management_api_release" "aoai" {
+  name   = "release-aoai-${var.name_prefix}"
+  api_id = azurerm_api_management_api.aoai.id
 }
 
 # Named values for MCP tool backend URLs (used by backend policies).
@@ -221,6 +247,42 @@ resource "azurerm_api_management_api_policy" "tool" {
   )
 }
 
+# Release each tool API to make it online.
+resource "azurerm_api_management_api_release" "tool" {
+  for_each = local.tool_backends
+
+  name   = "release-${each.key}-${var.name_prefix}"
+  api_id = azurerm_api_management_api.tool[each.key].id
+}
+
+# Pass-through operations for the aoai + tool APIs. An API with no operations
+# 404s every request, and the gateway does not match method "*", so each
+# (API, HTTP method) pair gets its own "/*" wildcard operation.
+locals {
+  passthrough_apis = merge(
+    { aoai = azurerm_api_management_api.aoai.name },
+    { for k, api in azurerm_api_management_api.tool : k => api.name },
+  )
+  passthrough_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
+  passthrough_operations = {
+    for pair in setproduct(keys(local.passthrough_apis), local.passthrough_methods) :
+    "${pair[0]}-${lower(pair[1])}" => { api = pair[0], method = pair[1] }
+  }
+}
+
+resource "azurerm_api_management_api_operation" "passthrough" {
+  for_each = local.passthrough_operations
+
+  api_name            = local.passthrough_apis[each.value.api]
+  api_management_name = azurerm_api_management.apim.name
+  resource_group_name = var.resource_group_name
+  operation_id        = "passthrough-${lower(each.value.method)}"
+  display_name        = "Passthrough ${each.value.method}"
+  method              = each.value.method
+  url_template        = "/*"
+  description         = "Forwards all ${each.value.method} requests to the ${each.value.api} backend."
+}
+
 # Generate one subscription key per tool backend.
 resource "azurerm_api_management_subscription" "tool" {
   for_each = local.tool_backends
@@ -229,18 +291,27 @@ resource "azurerm_api_management_subscription" "tool" {
   api_management_name = azurerm_api_management.apim.name
   display_name        = "${each.key} subscription"
   api_id              = azurerm_api_management_api.tool[each.key].id
+  # The provider defaults to "submitted", which the gateway rejects.
+  state         = "active"
+  allow_tracing = false
 }
 
-# Agents subscription — used by agents and MCP server as the shared key for all APIM calls.
-resource "azurerm_api_management_subscription" "agents" {
+# Shared subscription key for agent container apps. No api_id/product_id, so
+# the key is scoped to all APIs (aoai, tools, and agent facades).
+resource "azurerm_api_management_subscription" "shared" {
   resource_group_name = var.resource_group_name
   api_management_name = azurerm_api_management.apim.name
-  display_name        = "Agents subscription"
-  api_id              = azurerm_api_management_api.agents.id
+  display_name        = "Shared agents subscription"
+  # The provider defaults to "submitted", which the gateway rejects.
+  state         = "active"
+  allow_tracing = false
 }
 
 output "gateway_url" { value = azurerm_api_management.apim.gateway_url }
 output "apim_name" { value = azurerm_api_management.apim.name }
 output "apim_id" { value = azurerm_api_management.apim.id }
 output "apim_principal_id" { value = azurerm_api_management.apim.identity[0].principal_id }
-output "subscription_key" { value = azurerm_api_management_subscription.agents.primary_key }
+output "agents_app_client_id_named_value" {
+  value = azurerm_api_management_named_value.agents_app_client_id.name
+}
+output "subscription_key" { value = azurerm_api_management_subscription.shared.primary_key }

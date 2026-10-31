@@ -14,7 +14,7 @@ An MCP-style tool server (FastAPI) exposing two tools to the agents.
 ## Endpoints
 
 - `GET /tools` — tool discovery (returns the JSON schemas for all 4 tools)
-- `POST /tools/call` — `{ name, arguments, caller_groups }` (bearer token required)
+- `POST /tools/call` — `{ name, arguments }` (bearer token required: an OBO token for `api://igm-pilot-mcp`). A `caller_groups` field is accepted for compatibility but ignored.
 - `GET /healthz`
 
 ## Run locally
@@ -27,9 +27,15 @@ uvicorn mcp_server.app:app --port 8200 --reload   # run from backend/
 
 ## Access control
 
-`caller_groups` from the validated token take precedence; the tool always adds `public` so
-unclassified docs remain readable. In Azure, replace the AI Search API key with the MCP server's
-**managed identity** token.
+The MCP server accepts only tokens issued for its own API (`API_AUDIENCE=api://igm-pilot-mcp`
+plus the MCP app client ID). They come from an OBO exchange of the user's token (by the
+supervisor for bus tasks, or by a specialist's HTTP A2A endpoint), so the token still
+identifies the user.
 
-All outbound tool calls (AI Search, Key Vault, Storage) route through APIM for centralized
-governance, logging, and managed identity authentication.
+Groups come **only** from the validated token's `groups` claim; groups in the request body are
+ignored, so a caller cannot claim extra access. The tools always add `public`, so unclassified
+docs remain readable to everyone.
+
+All outbound tool calls (AI Search, Key Vault, Storage) route through APIM, which authenticates
+to the backends with its managed identity. Content Safety moderation of tool arguments uses the
+MCP server's own managed identity and fails closed.

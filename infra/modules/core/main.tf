@@ -64,7 +64,10 @@ resource "azurerm_cognitive_account" "content_safety" {
   resource_group_name = var.resource_group_name
   kind                = "ContentSafety"
   sku_name            = "F0"
-  tags                = var.tags
+  # Required for Entra (managed identity) auth, which the agents and MCP use.
+  # Without it the endpoint is a generated regional name, not cs-<prefix>.
+  custom_subdomain_name = "cs-${var.name_prefix}"
+  tags                  = var.tags
 }
 
 # Storage Account for frontend static website hosting.
@@ -102,7 +105,7 @@ output "acr_id" { value = azurerm_container_registry.acr.id }
 output "acr_login_server" { value = azurerm_container_registry.acr.login_server }
 output "frontend_storage_id" { value = azurerm_storage_account.frontend.id }
 output "frontend_storage_primary_web_endpoint" { value = azurerm_storage_account.frontend.primary_web_endpoint }
-output "content_safety_endpoint" { value = "https://${azurerm_cognitive_account.content_safety.name}.cognitiveservices.azure.com/" }
+output "content_safety_endpoint" { value = azurerm_cognitive_account.content_safety.endpoint }
 output "content_safety_id" { value = azurerm_cognitive_account.content_safety.id }
 output "content_safety_key" {
   value     = azurerm_cognitive_account.content_safety.primary_access_key

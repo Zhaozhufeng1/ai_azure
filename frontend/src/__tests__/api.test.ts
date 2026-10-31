@@ -23,7 +23,7 @@ vi.mock("@azure/msal-react", () => ({
 // ── Mock authConfig ─────────────────────────────────────────────────
 vi.mock("../authConfig", () => ({
   loginRequest: { scopes: ["api://test/access"] },
-  apiBaseUrl: "/api",
+  apiBaseUrl: "/supervisor",
 }));
 
 // ── Helpers ─────────────────────────────────────────────────────────

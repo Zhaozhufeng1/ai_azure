@@ -27,8 +27,8 @@ describe("authConfig", () => {
     expect(mod.msalInstance).toBeInstanceOf(PublicClientApplication);
   });
 
-  it("apiBaseUrl defaults to /api", async () => {
+  it("apiBaseUrl defaults to /supervisor", async () => {
     const mod = await import("../authConfig");
-    expect(mod.apiBaseUrl).toBe("/api");
+    expect(mod.apiBaseUrl).toBe("/supervisor");
   });
 });

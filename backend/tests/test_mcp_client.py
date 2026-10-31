@@ -176,3 +176,46 @@ class TestMcpClientCallTool:
             client = McpClient(base_url="http://localhost:8200")
             with pytest.raises(Exception, match="Tool not found"):
                 await client.call_tool("nonexistent", {})
+
+
+class TestMcpClientObo:
+    """McpClient exchanges the user token for an MCP token and fails closed."""
+
+    @pytest.mark.asyncio
+    async def test_sends_exchanged_token(self) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"tools": []}
+        mock_get = AsyncMock(return_value=mock_response)
+
+        with (
+            patch(
+                "igm_shared.mcp_client.exchange_token", AsyncMock(return_value="mcp-token")
+            ) as exchange,
+            patch("httpx.AsyncClient") as mock_client,
+        ):
+            mock_instance = AsyncMock()
+            mock_client.return_value.__aenter__.return_value = mock_instance
+            mock_instance.get = mock_get
+
+            client = McpClient("http://mcp", bearer_token="user-token", target_agent="mcp")
+            await client.list_tools()
+
+        exchange.assert_called_once_with("user-token", "api://igm-pilot-mcp/tool_access")
+        assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer mcp-token"
+
+    @pytest.mark.asyncio
+    async def test_failed_exchange_does_not_forward_user_token(self) -> None:
+        from igm_shared.obo import OboError
+
+        with (
+            patch(
+                "igm_shared.mcp_client.exchange_token",
+                AsyncMock(side_effect=OboError("exchange failed")),
+            ),
+            patch("httpx.AsyncClient") as mock_client,
+        ):
+            client = McpClient("http://mcp", bearer_token="user-token", target_agent="mcp")
+            with pytest.raises(OboError):
+                await client.call_tool("ai_search", {"query": "x"})
+
+        mock_client.assert_not_called()

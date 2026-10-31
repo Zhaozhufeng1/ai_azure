@@ -1,7 +1,8 @@
 """Research specialist agent: answers using the MCP `web_search` tool.
 
 Processes tasks from the message bus (Service Bus subscription).
-Uses OBO token exchange to authenticate to the MCP server.
+Bus tasks carry an MCP token the supervisor obtained by OBO; the HTTP A2A
+endpoint exchanges the caller's token itself.
 """
 
 from __future__ import annotations
@@ -35,7 +36,9 @@ SYSTEM = "You are a research assistant. Use the web results to answer, and cite 
 async def handle_message_bus_task(task: TaskMessage) -> dict:
     """Process a task from the message bus."""
     prompt = task.payload.get("prompt", "")
-    bearer_token = task.payload.get("bearer_token", "")
+    # MCP-only token, unsealed and verified by AgentWorker. The message never
+    # carries the user's agents token.
+    mcp_token = task.mcp_token
 
     with tracer.start_as_current_span("specialist_research.process") as span:
         span.set_attribute("task.id", task.task_id)
@@ -43,14 +46,16 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
         span.set_attribute("prompt.length", len(prompt))
 
         try:
-            mcp = McpClient(settings.mcp_server_url, bearer_token=bearer_token, target_agent="mcp")
+            # Already an MCP token (the supervisor did the OBO exchange).
+            mcp = McpClient(settings.mcp_server_url, bearer_token=mcp_token)
             result = await mcp.call_tool("web_search", {"query": prompt, "count": 5})
             snippets = "\n".join(
                 f"- {r.get('name')}: {r.get('snippet')} ({r.get('url')})"
                 for r in result.get("results", [])
             )
 
-            llm = AoaiClient(bearer_token=bearer_token)
+            # The specialist's own managed identity (Agent app role) for APIM.
+            llm = AoaiClient(managed_identity=True)
             content = await llm.chat(
                 [
                     {"role": "system", "content": SYSTEM},

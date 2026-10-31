@@ -14,6 +14,12 @@ output "apim_gateway_url" {
   value = module.apim.gateway_url
 }
 
+# Shared subscription key, read by scripts/test.sh Phase 6 (/openai checks).
+output "apim_subscription_key" {
+  value     = module.apim.subscription_key
+  sensitive = true
+}
+
 output "agent_urls" {
   value = module.container_apps.agent_fqdns
 }
@@ -72,4 +78,12 @@ output "servicebus_namespace" {
 
 output "servicebus_topic_name" {
   value = module.messaging.servicebus_topic_name
+}
+
+output "mcp_app_id" {
+  value = module.identity.mcp_app_id
+}
+
+output "mcp_api_scope" {
+  value = module.identity.mcp_api_scope
 }

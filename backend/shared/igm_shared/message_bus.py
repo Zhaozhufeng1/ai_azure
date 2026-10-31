@@ -25,12 +25,25 @@ Session Architecture:
   - Supervisor publishes all tasks for one user request with the same session_id
   - Specialists accept any available session, process all messages, then release
   - Supervisor accepts the specific session by ID to collect replies
+
+Security and tracing:
+  - The W3C trace context is carried in each message's application properties,
+    so a request is one end-to-end trace across the bus.
+  - The delegation policy (delegation.py) is checked by the supervisor before
+    publishing and again by the specialist before processing.
+  - Messages never carry the user's own token. The supervisor exchanges it
+    (OBO) for an MCP-only token and seals that per specialist with the
+    specialist's Key Vault key (task_token.py).
+  - Specialists unseal and verify that token, take caller identity and groups
+    from it, never from the message body, and drop tasks older than
+    TASK_MAX_AGE_SECONDS.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -38,14 +51,42 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from azure.identity import DefaultAzureCredential
-from azure.servicebus import ServiceBusMessage, ServiceBusReceiveMode
-from azure.servicebus.aio import ServiceBusClient, ServiceBusSender
+from azure.servicebus import (
+    NEXT_AVAILABLE_SESSION,
+    ServiceBusMessage,
+    ServiceBusReceiveMode,
+    ServiceBusSessionFilter,
+)
+from azure.servicebus.aio import AutoLockRenewer, ServiceBusClient, ServiceBusSender
 from azure.servicebus.aio._servicebus_receiver_async import (
     ServiceBusReceiver as ServiceBusSessionReceiver,
 )
+from azure.servicebus.exceptions import OperationTimeoutError, SessionCannotBeLockedError
+from opentelemetry.context import Context
+from opentelemetry.propagate import extract, inject
+from opentelemetry.trace import SpanKind
 
+from .auth import TokenValidationError, verify_token
 from .config import get_settings
+from .delegation import DelegationDenied, authorize_delegation
+from .obo import OboError, exchange_token
+from .task_token import TaskTokenError, open_sealed, seal
 from .telemetry import add_span_attributes, get_tracer
+
+logger = logging.getLogger(__name__)
+
+# How long a held session lock is renewed for (covers the supervisor's reply
+# wait and a specialist's processing, both well under this).
+SESSION_LOCK_RENEWAL_SECONDS = 300
+# How long a worker waits for the next session. Also bounds connecting and
+# authenticating when the session receiver opens, so it must not be tiny.
+WORKER_SESSION_WAIT_SECONDS = 30.0
+
+
+def session_id_of(receiver: ServiceBusSessionReceiver) -> str:
+    """Session ID of an open session receiver (it lives on receiver.session)."""
+    session = getattr(receiver, "session", None)
+    return str(getattr(session, "session_id", "") or "")
 
 
 # ServiceBusSessionState was removed in newer SDK versions.
@@ -72,10 +113,15 @@ class TaskMessage:
     target: str  # "hr", "research", "supervisor", "mcp"
     message_type: str  # "request" | "reply"
     payload: dict[str, Any]
+    # Informational on the wire; AgentWorker replaces both with values from the
+    # verified bearer token before a handler sees the task.
     caller_oid: str = ""
     caller_groups: list[str] = field(default_factory=list)
     parent_task_id: str = ""  # For chaining/nesting workflows
     timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    # The unsealed, verified MCP token. Set by AgentWorker for the handler only;
+    # never serialized.
+    mcp_token: str = field(default="", repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -111,8 +157,51 @@ class TaskMessage:
 
 
 # ---------------------------------------------------------------------------
+# Trace context propagation
+# ---------------------------------------------------------------------------
+
+
+def _trace_context(sb_message: Any) -> Context:
+    """Extract the W3C trace context a publisher stored on a received message."""
+    props = getattr(sb_message, "application_properties", None)
+    if not isinstance(props, dict):
+        return extract({})
+    carrier = {
+        (k.decode() if isinstance(k, bytes) else str(k)): (
+            v.decode() if isinstance(v, bytes) else str(v)
+        )
+        for k, v in props.items()
+    }
+    return extract(carrier)
+
+
+# ---------------------------------------------------------------------------
 # Client factory
 # ---------------------------------------------------------------------------
+
+
+class _AsyncCredential:
+    """Async adapter over the sync DefaultAzureCredential.
+
+    The aio ServiceBusClient awaits credential.get_token(). The aio identity
+    credential needs aiohttp, which is not installed, so run the sync one
+    (and its token cache) in a worker thread instead.
+    """
+
+    def __init__(self) -> None:
+        self._credential = DefaultAzureCredential()
+
+    async def get_token(self, *scopes: str, **kwargs: Any) -> Any:
+        return await asyncio.to_thread(self._credential.get_token, *scopes, **kwargs)
+
+    async def close(self) -> None:
+        self._credential.close()
+
+    async def __aenter__(self) -> _AsyncCredential:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        await self.close()
 
 
 def _get_servicebus_client() -> ServiceBusClient:
@@ -121,7 +210,7 @@ def _get_servicebus_client() -> ServiceBusClient:
 
     # In production, use managed identity via the fully qualified namespace
     if settings.servicebus_fully_qualified_namespace:
-        credential = DefaultAzureCredential()
+        credential = _AsyncCredential()
         # Strip protocol prefix if present (e.g. "sb://mynamespace.servicebus.windows.net")
         fqns = settings.servicebus_fully_qualified_namespace
         if fqns.startswith("sb://"):
@@ -175,23 +264,29 @@ class MessageBusPublisher:
         if not self._sender:
             raise RuntimeError("Publisher not initialized. Use 'async with'.")
 
-        with self._tracer.start_as_current_span("message_bus.publish") as span:
+        with self._tracer.start_as_current_span(
+            "message_bus.publish", kind=SpanKind.PRODUCER
+        ) as span:
             span.set_attribute("task.id", message.task_id)
             span.set_attribute("session.id", message.session_id)
             span.set_attribute("source", message.source)
             span.set_attribute("target", message.target)
             span.set_attribute("message_type", message.message_type)
 
+            properties: dict[str, str] = {
+                "target": message.target,
+                "source": message.source,
+                "message_type": message.message_type,
+            }
+            # Adds `traceparent` (and `tracestate`) so consumers continue this trace.
+            inject(properties)
+
             sb_message = ServiceBusMessage(
                 body=json.dumps(message.to_dict()),
                 session_id=message.session_id,
                 message_id=message.task_id,
                 correlation_id=message.parent_task_id or message.task_id,
-                application_properties={
-                    "target": message.target,
-                    "source": message.source,
-                    "message_type": message.message_type,
-                },
+                application_properties=properties,
                 time_to_live=timedelta(minutes=5),
             )
 
@@ -238,13 +333,20 @@ class SessionConsumer:
         self._subscription_name = subscription_name
         self._settings = get_settings()
         self._client: ServiceBusClient | None = None
+        self._lock_renewer: AutoLockRenewer | None = None
         self._tracer = get_tracer(f"session-consumer-{subscription_name}")
 
     async def __aenter__(self) -> SessionConsumer:
         self._client = _get_servicebus_client()
+        # Session locks last the subscription's lock duration (1 minute); the
+        # supervisor waits up to ~2 minutes for replies and a specialist's LLM
+        # calls can take longer than a minute, so keep held sessions renewed.
+        self._lock_renewer = AutoLockRenewer(max_lock_renewal_duration=SESSION_LOCK_RENEWAL_SECONDS)
         return self
 
     async def __aexit__(self, *args: Any) -> None:
+        if self._lock_renewer:
+            await self._lock_renewer.close()
         if self._client:
             await self._client.close()
 
@@ -260,19 +362,9 @@ class SessionConsumer:
             span.set_attribute("session.id", session_id)
             span.set_attribute("subscription", self._subscription_name)
 
-            try:
-                receiver = await self._client.get_subscription_receiver(
-                    topic_name=self._settings.servicebus_topic_name,
-                    subscription_name=self._subscription_name,
-                    session_id=session_id,
-                    receive_mode=ServiceBusReceiveMode.PEEK_LOCK,
-                )
-                span.set_attribute("session.accepted", True)
-                return receiver
-            except Exception as exc:
-                # Session may not be available yet or already consumed
-                add_span_attributes({"session.accept_error": str(exc)})
-                return None
+            receiver = await self._open_session(session_id, max_wait_time)
+            span.set_attribute("session.accepted", receiver is not None)
+            return receiver
 
     async def accept_next_session(
         self, max_wait_time: float = 10.0
@@ -285,20 +377,42 @@ class SessionConsumer:
         with self._tracer.start_as_current_span("session.accept_next") as span:
             span.set_attribute("subscription", self._subscription_name)
 
-            try:
-                receiver = await self._client.get_subscription_receiver(
-                    topic_name=self._settings.servicebus_topic_name,
-                    subscription_name=self._subscription_name,
-                    receive_mode=ServiceBusReceiveMode.PEEK_LOCK,
-                    max_wait_time=max_wait_time,
-                )
-                span.set_attribute("session.accepted", True)
-                span.set_attribute("session.id", receiver.session_id)
-                return receiver
-            except Exception as exc:
-                # No sessions available
-                add_span_attributes({"session.accept_error": str(exc)})
-                return None
+            receiver = await self._open_session(NEXT_AVAILABLE_SESSION, max_wait_time)
+            span.set_attribute("session.accepted", receiver is not None)
+            if receiver is not None:
+                span.set_attribute("session.id", session_id_of(receiver))
+            return receiver
+
+    async def _open_session(
+        self, session_id: str | ServiceBusSessionFilter, max_wait_time: float
+    ) -> ServiceBusSessionReceiver | None:
+        """Create a session receiver and open it, which locks the session.
+
+        get_subscription_receiver() only builds the receiver; opening it is what
+        accepts the session. Returns None when no session is available in time.
+        """
+        receiver = self._client.get_subscription_receiver(
+            topic_name=self._settings.servicebus_topic_name,
+            subscription_name=self._subscription_name,
+            session_id=session_id,
+            receive_mode=ServiceBusReceiveMode.PEEK_LOCK,
+            max_wait_time=max_wait_time,
+            auto_lock_renewer=self._lock_renewer,
+        )
+        try:
+            await receiver.__aenter__()
+            return receiver
+        except (OperationTimeoutError, SessionCannotBeLockedError) as exc:
+            # No session available yet, or another consumer holds it.
+            add_span_attributes({"session.accept_error": str(exc)})
+        except Exception:
+            # Anything else (auth, RBAC, network) must be visible: it means the
+            # consumer can never receive.
+            logger.warning(
+                "%s: could not open a Service Bus session", self._subscription_name, exc_info=True
+            )
+        await receiver.close()
+        return None
 
     async def receive_messages(
         self,
@@ -311,7 +425,7 @@ class SessionConsumer:
         Returns a list of (raw_service_bus_message, parsed_task_message) tuples.
         """
         with self._tracer.start_as_current_span("session.receive") as span:
-            span.set_attribute("session.id", session.session_id)
+            span.set_attribute("session.id", session_id_of(session))
             span.set_attribute("subscription", self._subscription_name)
 
             sb_messages = await session.receive_messages(
@@ -356,7 +470,7 @@ class SessionConsumer:
         Closes the session receiver, which releases the session lock.
         """
         with self._tracer.start_as_current_span("session.release") as span:
-            span.set_attribute("session.id", session.session_id)
+            span.set_attribute("session.id", session_id_of(session))
             await session.close()
 
     async def set_session_state(
@@ -402,7 +516,7 @@ class WorkflowOrchestrator:
             targets=["hr", "research"],
             caller_oid="...",
             caller_groups=["..."],
-            bearer_token="...",
+            bearer_token="...",  # user token; exchanged for an MCP token, never published
         )
     """
 
@@ -421,7 +535,27 @@ class WorkflowOrchestrator:
         """Fan out a task to multiple specialists and collect results.
 
         Returns a dict with 'results' (name -> content) and 'errors' (name -> error).
+        Every error is also logged: the supervisor's reply to the user is generic.
         """
+        outcome = await self._fan_out(prompt, targets, caller_oid, caller_groups, bearer_token)
+        for target, error in outcome["errors"].items():
+            logger.warning(
+                "Specialist %s failed (session %s, caller %s): %s",
+                target,
+                outcome.get("session_id", ""),
+                caller_oid,
+                error,
+            )
+        return outcome
+
+    async def _fan_out(
+        self,
+        prompt: str,
+        targets: list[str],
+        caller_oid: str,
+        caller_groups: list[str] | None,
+        bearer_token: str,
+    ) -> dict[str, Any]:
         # If Service Bus is not configured, return empty results
         has_fqns = self._settings.servicebus_fully_qualified_namespace
         has_conn_str = self._settings.servicebus_connection_string
@@ -436,31 +570,61 @@ class WorkflowOrchestrator:
             span.set_attribute("targets", ",".join(targets))
             span.set_attribute("prompt.length", len(prompt))
 
-            # Publish one message per target specialist
+            # Enforce the delegation policy before anything is published.
+            results: dict[str, Any] = {}
+            errors: dict[str, Any] = {}
+            allowed: list[str] = []
+            for target in targets:
+                try:
+                    authorize_delegation(target, caller_groups or [])
+                    allowed.append(target)
+                except DelegationDenied as exc:
+                    errors[target] = f"Not authorized: {exc}"
+            span.set_attribute("targets.denied", ",".join(errors))
+            if not allowed:
+                return {"results": results, "errors": errors, "session_id": session_id}
+
+            # The user's token also works against APIM, so it is never published.
+            # Exchange it for an MCP-only token; None only in local dev (no tenant).
+            try:
+                mcp_token = await exchange_token(bearer_token, self._settings.mcp_api_scope)
+            except OboError as exc:
+                for target in allowed:
+                    errors[target] = f"Token exchange failed: {exc}"
+                return {"results": results, "errors": errors, "session_id": session_id}
+            mcp_token = mcp_token or bearer_token
+
+            # Seal the token for each specialist; only that specialist can open it.
+            sealed: dict[str, dict[str, str]] = {}
+            for target in allowed:
+                try:
+                    sealed[target] = await seal(mcp_token, target)
+                except TaskTokenError as exc:
+                    errors[target] = f"Token sealing failed: {exc}"
+            allowed = [t for t in allowed if t in sealed]
+            if not allowed:
+                return {"results": results, "errors": errors, "session_id": session_id}
+
+            # Publish one message per allowed specialist. Caller identity travels
+            # only inside the sealed token; specialists derive oid/groups from it.
             async with MessageBusPublisher() as publisher:
-                for target in targets:
+                for target in allowed:
                     task = TaskMessage(
                         task_id=str(uuid.uuid4()),
                         session_id=session_id,
                         source="supervisor",
                         target=target,
                         message_type="request",
-                        payload={
-                            "prompt": prompt,
-                            "bearer_token": bearer_token,
-                            "caller_oid": caller_oid,
-                            "caller_groups": caller_groups or [],
-                        },
+                        payload={"prompt": prompt, "mcp_token": sealed[target]},
                         caller_oid=caller_oid,
                         caller_groups=caller_groups or [],
                         parent_task_id=parent_task_id,
                     )
                     await publisher.publish(task)
+            logger.info("Published tasks to %s (session %s)", sorted(allowed), session_id)
 
             # Collect replies using session-aware consumer
-            results: dict[str, Any] = {}
-            errors: dict[str, Any] = {}
-            expected = set(targets)
+            expected = set(allowed)
 
             async with SessionConsumer("supervisor-replies") as consumer:
                 # Accept the specific session for our request
@@ -509,6 +673,12 @@ class WorkflowOrchestrator:
 
             span.set_attribute("results.count", len(results))
             span.set_attribute("errors.count", len(errors))
+            logger.info(
+                "Session %s done: results from %s, errors from %s",
+                session_id,
+                sorted(results),
+                sorted(errors),
+            )
 
             return {
                 "results": results,
@@ -548,7 +718,7 @@ class AgentWorker:
         self,
         subscription_name: str,
         handler: TaskHandler,
-        poll_interval: float = 1.0,
+        poll_interval: float = WORKER_SESSION_WAIT_SECONDS,
     ) -> None:
         self._subscription_name = subscription_name
         self._handler = handler
@@ -574,7 +744,7 @@ class AgentWorker:
                             await asyncio.sleep(0.5)
                             continue
 
-                        session_id = session.session_id
+                        session_id = session_id_of(session)
                         with self._tracer.start_as_current_span(
                             f"agent_worker.session_{session_id}"
                         ) as span:
@@ -598,43 +768,16 @@ class AgentWorker:
 
                                 # Process each message
                                 for sb_msg, task in all_messages:
-                                    with self._tracer.start_as_current_span(
-                                        f"agent_worker.process_{task.task_id}"
-                                    ) as task_span:
-                                        task_span.set_attribute("task.id", task.task_id)
-                                        task_span.set_attribute("session.id", session_id)
-                                        task_span.set_attribute("source", task.source)
-
-                                        try:
-                                            result = await self._handler(task)
-
-                                            # Publish reply back to the topic
-                                            reply = TaskMessage(
-                                                task_id=str(uuid.uuid4()),
-                                                session_id=session_id,
-                                                source=self._subscription_name,
-                                                target="supervisor",
-                                                message_type="reply",
-                                                payload=result,
-                                                caller_oid=task.caller_oid,
-                                                caller_groups=task.caller_groups,
-                                                parent_task_id=task.task_id,
-                                            )
-
-                                            async with MessageBusPublisher() as publisher:
-                                                await publisher.publish(reply)
-
-                                            await consumer.complete_message(sb_msg, session)
-                                            task_span.set_attribute("processing.success", True)
-
-                                        except Exception as exc:
-                                            task_span.set_attribute("processing.error", str(exc))
-                                            await consumer.dead_letter_message(
-                                                sb_msg, session, reason=str(exc)
-                                            )
+                                    await self._process(consumer, session, sb_msg, task)
 
                             except Exception as exc:
                                 span.set_attribute("session.error", str(exc))
+                                logger.warning(
+                                    "%s: error in session %s",
+                                    self._subscription_name,
+                                    session_id,
+                                    exc_info=True,
+                                )
                             finally:
                                 # Always release the session when done
                                 await consumer.release_session(session)
@@ -642,7 +785,125 @@ class AgentWorker:
             except Exception as exc:
                 # Connection error — log and reconnect
                 add_span_attributes({"agent_worker.connection_error": str(exc)})
+                logger.warning(
+                    "%s: Service Bus connection error; reconnecting in 5s",
+                    self._subscription_name,
+                    exc_info=True,
+                )
                 await asyncio.sleep(5)
+
+    def _is_stale(self, sb_msg: ServiceBusMessage, task: TaskMessage) -> bool:
+        """True if the task is older than TASK_MAX_AGE_SECONDS."""
+        sent = getattr(sb_msg, "enqueued_time_utc", None)
+        if not isinstance(sent, datetime):
+            try:
+                sent = datetime.fromisoformat(task.timestamp)
+            except (TypeError, ValueError):
+                return True
+        if sent.tzinfo is None:
+            sent = sent.replace(tzinfo=UTC)
+        max_age = timedelta(seconds=get_settings().task_max_age_seconds)
+        return datetime.now(UTC) - sent > max_age
+
+    async def _authorize(self, task: TaskMessage) -> None:
+        """Unseal and verify the MCP token, then check the delegation policy.
+
+        The token must be a delegated (user) token for the MCP API. Overwrites
+        the message's caller fields with the verified identity, so handlers
+        never act on identity claims taken from the message body.
+        """
+        s = get_settings()
+        token = await open_sealed(task.payload.get("mcp_token"), self._subscription_name)
+        audiences = {a for a in (s.mcp_api_audience, s.mcp_api_client_id) if a}
+        caller = await verify_token(token, audiences=audiences, require_delegated=True)
+        authorize_delegation(self._subscription_name, caller.groups)
+        task.caller_oid = caller.oid
+        task.caller_groups = caller.groups
+        task.mcp_token = token
+
+    async def _reply(self, task: TaskMessage, session_id: str, payload: dict[str, Any]) -> None:
+        reply = TaskMessage(
+            task_id=str(uuid.uuid4()),
+            session_id=session_id,
+            source=self._subscription_name,
+            target="supervisor",
+            message_type="reply",
+            payload=payload,
+            caller_oid=task.caller_oid,
+            caller_groups=task.caller_groups,
+            parent_task_id=task.task_id,
+        )
+        async with MessageBusPublisher() as publisher:
+            await publisher.publish(reply)
+
+    async def _process(
+        self,
+        consumer: SessionConsumer,
+        session: ServiceBusSessionReceiver,
+        sb_msg: ServiceBusMessage,
+        task: TaskMessage,
+    ) -> None:
+        """Authorize, handle, and reply to one task message."""
+        session_id = session_id_of(session)
+        # Continue the publisher's trace so the request is one end-to-end trace.
+        with self._tracer.start_as_current_span(
+            "agent_worker.process",
+            context=_trace_context(sb_msg),
+            kind=SpanKind.CONSUMER,
+        ) as task_span:
+            task_span.set_attribute("task.id", task.task_id)
+            task_span.set_attribute("session.id", session_id)
+            task_span.set_attribute("source", task.source)
+            task_span.set_attribute("subscription", self._subscription_name)
+            logger.info(
+                "%s: received task %s (session %s)",
+                self._subscription_name,
+                task.task_id,
+                session_id,
+            )
+
+            if self._is_stale(sb_msg, task):
+                # The supervisor has likely given up; drop it rather than keep a token.
+                task_span.set_attribute("task.expired", True)
+                logger.warning(
+                    "%s: task %s expired before processing", self._subscription_name, task.task_id
+                )
+                await self._reply(task, session_id, {"error": "Task expired before processing"})
+                await consumer.complete_message(sb_msg, session)
+                return
+
+            try:
+                await self._authorize(task)
+            except (TokenValidationError, DelegationDenied, TaskTokenError) as exc:
+                # Reply so the supervisor doesn't wait for a timeout, and keep the
+                # rejected message in the dead-letter queue for investigation.
+                task_span.set_attribute("authorization.denied", str(exc))
+                logger.warning(
+                    "%s: task %s unauthorized: %s", self._subscription_name, task.task_id, exc
+                )
+                await self._reply(task, session_id, {"error": f"Unauthorized: {exc}"})
+                await consumer.dead_letter_message(sb_msg, session, reason="Unauthorized")
+                return
+
+            try:
+                result = await self._handler(task)
+                if result.get("error"):
+                    logger.warning(
+                        "%s: task %s failed: %s",
+                        self._subscription_name,
+                        task.task_id,
+                        result["error"],
+                    )
+                await self._reply(task, session_id, result)
+                await consumer.complete_message(sb_msg, session)
+                task_span.set_attribute("processing.success", True)
+                logger.info("%s: replied to task %s", self._subscription_name, task.task_id)
+            except Exception as exc:
+                task_span.set_attribute("processing.error", str(exc))
+                logger.exception(
+                    "%s: task %s crashed; dead-lettering", self._subscription_name, task.task_id
+                )
+                await consumer.dead_letter_message(sb_msg, session, reason=str(exc))
 
     async def stop(self) -> None:
         """Stop processing messages."""

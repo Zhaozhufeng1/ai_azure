@@ -8,17 +8,22 @@ correct API call patterns, session handling, and error recovery
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+import logging
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
-from azure.servicebus import ServiceBusReceiveMode
+from azure.servicebus import NEXT_AVAILABLE_SESSION, ServiceBusReceiveMode
+from azure.servicebus.aio import AutoLockRenewer
 from igm_shared.message_bus import (
     AgentWorker,
     MessageBusPublisher,
     SessionConsumer,
     TaskMessage,
     WorkflowOrchestrator,
+    session_id_of,
 )
+
+from tests.sb_mocks import no_session_receiver, sb_consumer_client, sb_receiver
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -37,6 +42,14 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     get_settings.cache_clear()
 
 
+def _dev_token(**claims: object) -> str:
+    """An unsigned-in-effect JWT; accepted because AZURE_TENANT_ID is empty (dev mode)."""
+    from jose import jwt
+
+    claims = {"sub": "user-1", "oid": "user-1", "groups": ["HR"], "scp": "tool_access", **claims}
+    return jwt.encode(claims, "dev")
+
+
 def _make_task(**overrides: str | dict | list) -> TaskMessage:
     """Helper to create a TaskMessage with sensible defaults."""
     import uuid
@@ -47,7 +60,7 @@ def _make_task(**overrides: str | dict | list) -> TaskMessage:
         "source": "supervisor",
         "target": "hr",
         "message_type": "request",
-        "payload": {"prompt": "Test prompt"},
+        "payload": {"prompt": "Test prompt", "mcp_token": {"plain": _dev_token()}},
     }
     defaults.update(overrides)
     return TaskMessage(**defaults)
@@ -117,11 +130,9 @@ class TestSessionConsumer:
 
     @pytest.mark.asyncio
     async def test_accept_session_by_id(self) -> None:
-        """accept_session should return a receiver for a known session."""
-        mock_receiver = AsyncMock()
-        mock_receiver.session_id = "test-session"
-        mock_client = AsyncMock()
-        mock_client.get_subscription_receiver = AsyncMock(return_value=mock_receiver)
+        """accept_session should open (lock) a receiver for a known session."""
+        mock_receiver = sb_receiver("test-session")
+        mock_client = sb_consumer_client(mock_receiver)
 
         with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("supervisor-replies") as consumer:
@@ -133,36 +144,59 @@ class TestSessionConsumer:
             subscription_name="supervisor-replies",
             session_id="test-session",
             receive_mode=ServiceBusReceiveMode.PEEK_LOCK,
+            max_wait_time=30.0,
+            auto_lock_renewer=ANY,
         )
+        mock_receiver.__aenter__.assert_awaited_once()
+        # Held sessions outlive the 1-minute lock, so the lock must be auto-renewed.
+        renewer = mock_client.get_subscription_receiver.call_args.kwargs["auto_lock_renewer"]
+        assert isinstance(renewer, AutoLockRenewer)
 
     @pytest.mark.asyncio
     async def test_accept_session_returns_none_on_error(self) -> None:
-        """accept_session should return None if session is unavailable."""
-        mock_client = AsyncMock()
-        mock_client.get_subscription_receiver = AsyncMock(
-            side_effect=Exception("Session not found")
-        )
+        """accept_session should return None (and close the receiver) if unavailable."""
+        unavailable = no_session_receiver()
+        mock_client = sb_consumer_client(unavailable)
 
         with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("supervisor-replies") as consumer:
                 session = await consumer.accept_session(session_id="missing-session")
 
         assert session is None
+        unavailable.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_unexpected_open_error_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        """Errors other than 'no session' (auth, RBAC) mean nothing is ever received."""
+        broken = sb_receiver()
+        broken.__aenter__.side_effect = PermissionError("Unauthorized access to 'Listen'")
+        mock_client = sb_consumer_client(broken)
+
+        with (
+            caplog.at_level(logging.WARNING, logger="igm_shared.message_bus"),
+            patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client),
+        ):
+            async with SessionConsumer("hr") as consumer:
+                session = await consumer.accept_next_session(max_wait_time=1.0)
+
+        assert session is None
+        assert "hr: could not open a Service Bus session" in caplog.text
+        assert "Unauthorized access" in caplog.text
 
     @pytest.mark.asyncio
     async def test_accept_next_session(self) -> None:
-        """accept_next_session should return the next available session."""
-        mock_receiver = AsyncMock()
-        mock_receiver.session_id = "next-session"
-        mock_client = AsyncMock()
-        mock_client.get_subscription_receiver = AsyncMock(return_value=mock_receiver)
+        """accept_next_session should ask for the next available session."""
+        mock_receiver = sb_receiver("next-session")
+        mock_client = sb_consumer_client(mock_receiver)
 
         with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("hr") as consumer:
                 session = await consumer.accept_next_session(max_wait_time=5.0)
 
         assert session is mock_receiver
-        assert session.session_id == "next-session"
+        assert session_id_of(session) == "next-session"
+        kwargs = mock_client.get_subscription_receiver.call_args.kwargs
+        assert kwargs["session_id"] == NEXT_AVAILABLE_SESSION
 
     @pytest.mark.asyncio
     async def test_receive_messages_parses_tasks(self) -> None:
@@ -173,12 +207,10 @@ class TestSessionConsumer:
         sb_msg = MagicMock()
         sb_msg.body = json.dumps(task.to_dict())
 
-        mock_receiver = AsyncMock()
-        mock_receiver.session_id = "test-session"
+        mock_receiver = sb_receiver("test-session")
         mock_receiver.receive_messages.return_value = [sb_msg]
 
-        mock_client = AsyncMock()
-        mock_client.get_subscription_receiver = AsyncMock(return_value=mock_receiver)
+        mock_client = sb_consumer_client(mock_receiver)
 
         with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("hr") as consumer:
@@ -198,12 +230,10 @@ class TestSessionConsumer:
         sb_msg = MagicMock()
         sb_msg.body = "not valid json"
 
-        mock_receiver = AsyncMock()
-        mock_receiver.session_id = "test-session"
+        mock_receiver = sb_receiver("test-session")
         mock_receiver.receive_messages.return_value = [sb_msg]
 
-        mock_client = AsyncMock()
-        mock_client.get_subscription_receiver = AsyncMock(return_value=mock_receiver)
+        mock_client = sb_consumer_client(mock_receiver)
 
         with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("hr") as consumer:
@@ -217,10 +247,8 @@ class TestSessionConsumer:
     async def test_complete_and_release(self) -> None:
         """complete_message and release_session should call the SDK correctly."""
         sb_msg = MagicMock()
-        mock_receiver = AsyncMock()
-        mock_receiver.session_id = "test-session"
-        mock_client = AsyncMock()
-        mock_client.get_subscription_receiver = AsyncMock(return_value=mock_receiver)
+        mock_receiver = sb_receiver("test-session")
+        mock_client = sb_consumer_client(mock_receiver)
 
         with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("hr") as consumer:
@@ -251,8 +279,7 @@ class TestAgentWorker:
         sb_msg.body = json.dumps(task.to_dict())
 
         # Mock session receiver — return None on second call to break the loop
-        mock_receiver = AsyncMock()
-        mock_receiver.session_id = "test-session"
+        mock_receiver = sb_receiver("test-session")
         mock_receiver.receive_messages.side_effect = [
             [sb_msg],  # First call returns messages
             [],  # Second call returns empty (end of session)
@@ -271,10 +298,7 @@ class TestAgentWorker:
             call_count += 1
             if call_count == 1:
                 # First call: SessionConsumer client
-                client = AsyncMock()
-                client.get_subscription_receiver = AsyncMock(
-                    side_effect=[mock_receiver, Exception("No more sessions")]
-                )
+                client = sb_consumer_client(mock_receiver)
                 return client
             # Subsequent calls: publisher client
             return mock_publisher_client
@@ -315,8 +339,7 @@ class TestAgentWorker:
         sb_msg = MagicMock()
         sb_msg.body = json.dumps(task.to_dict())
 
-        mock_receiver = AsyncMock()
-        mock_receiver.session_id = "test-session"
+        mock_receiver = sb_receiver("test-session")
         mock_receiver.receive_messages.side_effect = [
             [sb_msg],
             [],
@@ -332,10 +355,7 @@ class TestAgentWorker:
             nonlocal call_count
             call_count += 1
             if call_count == 1:
-                client = AsyncMock()
-                client.get_subscription_receiver = AsyncMock(
-                    side_effect=[mock_receiver, Exception("No more sessions")]
-                )
+                client = sb_consumer_client(mock_receiver)
                 return client
             return mock_publisher_client
 
@@ -399,16 +419,14 @@ class TestWorkflowOrchestrator:
         research_sb_msg.body = json.dumps(research_reply.to_dict())
 
         # Mock session receiver
-        mock_receiver = AsyncMock()
-        mock_receiver.session_id = "test-session"
+        mock_receiver = sb_receiver("test-session")
         mock_receiver.receive_messages.side_effect = [
             [hr_sb_msg, research_sb_msg],
             [],
         ]
 
         # Mock Service Bus client for consumer
-        mock_consumer_client = AsyncMock()
-        mock_consumer_client.get_subscription_receiver = AsyncMock(return_value=mock_receiver)
+        mock_consumer_client = sb_consumer_client(mock_receiver)
 
         call_count = 0
 
@@ -473,10 +491,10 @@ class TestWorkflowOrchestrator:
 
         # Session consumer returns None (session not available)
         mock_consumer_client = AsyncMock()
-        # First call returns None (session not available), second call raises
-        # CancelledError (not Exception) to break out of the 120s polling loop
-        mock_consumer_client.get_subscription_receiver = AsyncMock(
-            side_effect=[None, asyncio.CancelledError()]
+        # First call: no session available. Second call raises CancelledError
+        # (not Exception) to break out of the 120s polling loop.
+        mock_consumer_client.get_subscription_receiver = MagicMock(
+            side_effect=[no_session_receiver(), asyncio.CancelledError()]
         )
 
         call_count = 0
@@ -497,3 +515,31 @@ class TestWorkflowOrchestrator:
                     prompt="Test",
                     targets=["hr", "research"],
                 )
+
+
+class TestServiceBusCredential:
+    """The aio ServiceBusClient awaits credential.get_token(): the credential must be async."""
+
+    @pytest.mark.asyncio
+    async def test_managed_identity_client_gets_async_credential(self) -> None:
+        import os
+
+        from azure.core.credentials import AccessToken
+        from igm_shared.config import get_settings
+        from igm_shared.message_bus import _get_servicebus_client
+
+        os.environ["SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"] = "sb-test.servicebus.windows.net"
+        get_settings.cache_clear()
+        sync_cred = MagicMock()
+        sync_cred.get_token.return_value = AccessToken("sb-token", 0)
+
+        with (
+            patch("igm_shared.message_bus.DefaultAzureCredential", return_value=sync_cred),
+            patch("igm_shared.message_bus.ServiceBusClient") as client_cls,
+        ):
+            _get_servicebus_client()
+
+        credential = client_cls.call_args.kwargs["credential"]
+        token = await credential.get_token("https://servicebus.azure.net/.default")
+        assert token.token == "sb-token"
+        sync_cred.get_token.assert_called_once_with("https://servicebus.azure.net/.default")

@@ -1,7 +1,7 @@
 """Tests for OpenTelemetry setup (Phase 2.9).
 
 Tests setup_telemetry(), get_tracer(), and add_span_attributes().
-Uses mocked OTLP exporter to avoid actual network calls.
+Uses a mocked Azure Monitor exporter to avoid actual network calls.
 
 NOTE: conftest.py sets OTEL_SDK_DISABLED=true globally to prevent
 instrumentation deadlocks. These tests need the real telemetry path,
@@ -57,7 +57,7 @@ class TestSetupTelemetry:
         with (
             patch("igm_shared.telemetry.FastAPIInstrumentor"),
             patch("igm_shared.telemetry.HTTPXClientInstrumentor"),
-            patch("igm_shared.telemetry.OTLPSpanExporter"),
+            patch("igm_shared.telemetry.AzureMonitorTraceExporter"),
             patch("igm_shared.telemetry.BatchSpanProcessor"),
         ):
             setup_telemetry(service_name="supervisor", agent_type="supervisor")
@@ -69,11 +69,11 @@ class TestSetupTelemetry:
         assert resource.attributes["agent.type"] == "supervisor"
 
     def test_with_connection_string(self) -> None:
-        """With a connection string, OTLP exporter should be configured."""
+        """With a connection string, the Azure Monitor exporter should be configured."""
         with (
             patch("igm_shared.telemetry.FastAPIInstrumentor"),
             patch("igm_shared.telemetry.HTTPXClientInstrumentor"),
-            patch("igm_shared.telemetry.OTLPSpanExporter") as mock_exporter,
+            patch("igm_shared.telemetry.AzureMonitorTraceExporter") as mock_exporter,
             patch("igm_shared.telemetry.BatchSpanProcessor") as mock_processor,
         ):
             setup_telemetry(
@@ -81,7 +81,7 @@ class TestSetupTelemetry:
                 app_insights_connection_string="InstrumentationKey=abc-123;IngestionEndpoint=https://example.com/",
             )
 
-        mock_exporter.assert_called_once()
+        mock_exporter.from_connection_string.assert_called_once()
         mock_processor.assert_called_once()
 
 

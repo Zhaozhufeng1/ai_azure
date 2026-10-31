@@ -1,73 +1,136 @@
 """OBO (On-Behalf-Of) token exchange client.
 
-Exchanges a user's access token for a token targeting a downstream service,
-using the Entra ID OBO flow with a managed identity or client credentials.
+Exchanges a user's access token for a token targeting a downstream API, so the
+downstream service sees the user's identity in a token scoped only to itself.
 
-In the ABAC model, all agents share one app registration, so the OBO flow
-uses the shared app's client ID and the agent_access scope.
+The only OBO target is the MCP server: the user token (audience
+api://igm-pilot-agents) is exchanged for an MCP-only token (api://igm-pilot-mcp).
+The supervisor does this before publishing a bus task, so messages carry the
+MCP token rather than the user's agents token (message_bus.fan_out). The
+specialists' HTTP A2A endpoints exchange the caller's token themselves.
+
+Client authentication for the exchange:
+  - Azure: the agent's managed identity signs in as the agents app registration
+    through a federated identity credential (no secrets).
+  - Local dev with a service principal: AZURE_CLIENT_SECRET.
+  - Local dev without a tenant: no exchange; callers forward the user token.
+
+In Azure a failed exchange raises OboError. It never falls back to forwarding
+the user's original token.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import time
 from typing import Any
 
 import httpx
 
 from .config import get_settings
 
+# Audience Entra expects on a managed identity token used as a client assertion.
+_FIC_SCOPE = "api://AzureADTokenExchange/.default"
+# Refresh exchanged tokens this many seconds before they expire.
+_EXPIRY_SKEW = 60
+_MAX_CACHE_ENTRIES = 1000
 
-async def exchange_token(
-    user_token: str,
-    target_scope: str,
-) -> str | None:
-    """Exchange a user token for a token targeting the given scope.
+# (sha256(user_token), scope) -> (access_token, expires_at)
+_token_cache: dict[tuple[str, str], tuple[str, float]] = {}
 
-    In Azure, this uses the managed identity's client_id to perform the OBO
-    exchange. In local dev, it falls back to passing the original token.
+
+class OboError(Exception):
+    """Raised when an OBO exchange is required but cannot be completed."""
+
+
+_mi_credential: Any = None
+
+
+async def _client_assertion() -> str:
+    """Managed identity token that proves the agents app's identity to Entra."""
+    global _mi_credential
+    if _mi_credential is None:
+        # Sync credential (the aio variant needs aiohttp); reused for its token cache.
+        from azure.identity import ManagedIdentityCredential
+
+        _mi_credential = ManagedIdentityCredential(client_id=get_settings().client_id or None)
+    token = await asyncio.to_thread(_mi_credential.get_token, _FIC_SCOPE)
+    return token.token
+
+
+def _cache_get(key: tuple[str, str]) -> str | None:
+    cached = _token_cache.get(key)
+    if cached and cached[1] > time.time():
+        return cached[0]
+    return None
+
+
+def _cache_put(key: tuple[str, str], token: str, expires_in: int) -> None:
+    if len(_token_cache) >= _MAX_CACHE_ENTRIES:
+        now = time.time()
+        for k in [k for k, (_, exp) in _token_cache.items() if exp <= now]:
+            del _token_cache[k]
+        if len(_token_cache) >= _MAX_CACHE_ENTRIES:
+            _token_cache.clear()
+    _token_cache[key] = (token, time.time() + expires_in - _EXPIRY_SKEW)
+
+
+async def exchange_token(user_token: str, target_scope: str) -> str | None:
+    """Exchange a user token for a token targeting `target_scope`.
+
+    Returns None only in local dev without a tenant (callers then forward the
+    user token). Raises OboError if the exchange is configured but fails.
     """
     s = get_settings()
-
-    if not s.tenant_id or not s.client_id:
-        # Local dev mode: no OBO possible, return None (caller uses original token)
+    if not s.tenant_id:
         return None
+    if not s.agents_app_client_id:
+        raise OboError("AGENTS_APP_CLIENT_ID is not configured")
 
-    url = f"https://login.microsoftonline.com/{s.tenant_id}/oauth2/v2.0/token"
+    key = (hashlib.sha256(user_token.encode()).hexdigest(), target_scope)
+    cached = _cache_get(key)
+    if cached:
+        return cached
 
-    # Use client credentials (managed identity or service principal) for OBO.
-    # In ACA with managed identity, we use the identity's client_id.
-    # For local dev with a service principal, use client_secret.
     data: dict[str, Any] = {
         "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
-        "client_id": s.client_id,
+        "client_id": s.agents_app_client_id,
         "requested_token_use": "on_behalf_of",
         "assertion": user_token,
         "scope": target_scope,
     }
-
-    # If we have a client secret (local dev), use it.
-    client_secret = s.client_secret if hasattr(s, "client_secret") else ""
-    if client_secret:
-        data["client_secret"] = client_secret
+    if s.client_secret:
+        data["client_secret"] = s.client_secret
     else:
-        # In Azure, managed identity handles the client assertion automatically.
-        # For ACA, we need to use the MSI endpoint to get a client assertion.
-        # This is a simplified version - in production, use azure-identity's
-        # OnBehalfOfCredential.
-        pass
+        try:
+            data["client_assertion"] = await _client_assertion()
+        except Exception as exc:  # noqa: BLE001
+            raise OboError(f"Managed identity client assertion failed: {exc}") from exc
+        data["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 
+    url = f"https://login.microsoftonline.com/{s.tenant_id}/oauth2/v2.0/token"
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.post(url, data=data)
-        if resp.status_code != 200:
-            return None
-        result = resp.json()
-        return result.get("access_token")
+    if resp.status_code != 200:
+        try:
+            detail = resp.json().get("error_description") or resp.json().get("error")
+        except ValueError:
+            detail = resp.text
+        raise OboError(f"OBO exchange for {target_scope} failed ({resp.status_code}): {detail}")
+
+    result = resp.json()
+    token = result["access_token"]
+    _cache_put(key, token, int(result.get("expires_in", 3600)))
+    return token
 
 
-def get_obo_scope_for_agent(agent_name: str) -> str:
-    """Get the OBO scope for a target agent.
+def get_obo_scope_for_agent(agent_name: str) -> str | None:
+    """Scope to exchange for when calling `agent_name`, or None to forward the token.
 
-    In the ABAC model, all agents share one app registration (api://igm-pilot-agents).
-    The scope used is the shared agent_access scope for all agent-to-agent calls.
+    Only the MCP server has its own API registration. Peer agents share the
+    agents registration, so the verified user token is already valid for them.
     """
-    # In the ABAC model, all agents use the same shared scope
-    return "api://igm-pilot-agents/agent_access"
+    if agent_name == "mcp":
+        return get_settings().mcp_api_scope
+    return None

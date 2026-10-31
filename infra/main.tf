@@ -55,6 +55,9 @@ module "apim" {
   search_endpoint                  = module.search.search_endpoint
   key_vault_url                    = module.core.key_vault_url
   storage_docs_endpoint            = module.core.storage_docs_primary_blob_endpoint
+  agents_app_client_id             = module.identity.agents_app_id
+  aoai_rate_limit_calls            = var.aoai_rate_limit_calls
+  aoai_rate_limit_period           = var.aoai_rate_limit_period
   tags                             = var.tags
 }
 
@@ -86,7 +89,9 @@ module "container_apps" {
   location                             = var.location
   resource_group_name                  = data.azurerm_resource_group.rg.name
   log_analytics_id                     = module.core.log_analytics_id
-  agent_image                          = var.agent_image
+  supervisor_image                     = var.supervisor_image
+  research_image                       = var.research_image
+  hr_image                             = var.hr_image
   mcp_image                            = var.mcp_image
   apim_base_url                        = module.apim.gateway_url
   search_endpoint                      = module.search.search_endpoint
@@ -99,35 +104,120 @@ module "container_apps" {
   app_insights_connection_string       = module.core.app_insights_connection_string
   key_vault_url                        = module.core.key_vault_url
   content_safety_endpoint              = module.core.content_safety_endpoint
-  content_safety_key                   = module.core.content_safety_key
   storage_docs_endpoint                = module.core.storage_docs_primary_blob_endpoint
+  agents_app_client_id                 = module.identity.agents_app_id
+  mcp_app_client_id                    = module.identity.mcp_app_id
+  mcp_app_id_uri                       = module.identity.mcp_app_id_uri
+  mcp_api_scope                        = module.identity.mcp_api_scope
+  gateway_app_role                     = module.identity.gateway_app_role
   servicebus_fully_qualified_namespace = module.messaging.servicebus_fully_qualified_namespace
   servicebus_topic_name                = module.messaging.servicebus_topic_name
-  servicebus_connection_string         = module.messaging.servicebus_connection_string
+  delegation_policy                    = var.delegation_policy
+  task_token_keys                      = module.identity.task_token_keys
   apim_subscription_key                = module.apim.subscription_key
   vnet_id                              = module.network.vnet_id
   subnet_container_apps_id             = module.network.subnet_container_apps_id
   tags                                 = var.tags
 }
 
+# User-facing agent API in APIM — created after container_apps so we know the
+# ACA domain. Only the supervisor is exposed: specialist and MCP calls are
+# internal (Service Bus / internal ingress), governed by token checks and the
+# delegation policy rather than APIM.
+locals {
+  aca_domain = module.container_apps.aca_env_default_domain
+  agent_urls = {
+    supervisor = "https://ca-${var.name_prefix}-supervisor.${local.aca_domain}"
+  }
+}
+
+resource "azurerm_api_management_api" "agent_facade" {
+  for_each = local.agent_urls
+
+  name                = each.key
+  resource_group_name = data.azurerm_resource_group.rg.name
+  api_management_name = module.apim.apim_name
+  revision            = "1"
+  display_name        = "IGM Supervisor"
+  path                = each.key
+  protocols           = ["https"]
+  # Browser clients cannot keep a subscription key secret; the user's Entra
+  # token (validate-jwt in agent.xml) is the gate for this API.
+  subscription_required = false
+
+  service_url = each.value
+}
+
+# One wildcard operation per (API, HTTP method). The gateway does not match
+# method "*" (requests fail with 404 OperationNotFound), so each verb needs its
+# own operation; url_template "/*" matches any path depth.
+locals {
+  agent_facade_methods = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+  agent_facade_operations = {
+    for pair in setproduct(keys(local.agent_urls), local.agent_facade_methods) :
+    "${pair[0]}-${lower(pair[1])}" => { api = pair[0], method = pair[1] }
+  }
+}
+
+resource "azurerm_api_management_api_operation" "agent_facade_catch_all" {
+  for_each = local.agent_facade_operations
+
+  api_name            = azurerm_api_management_api.agent_facade[each.value.api].name
+  api_management_name = module.apim.apim_name
+  resource_group_name = data.azurerm_resource_group.rg.name
+  operation_id        = "catch-all-${lower(each.value.method)}"
+  display_name        = "Catch All ${each.value.method}"
+  method              = each.value.method
+  url_template        = "/*"
+  description         = "Forwards all ${each.value.method} requests to ${each.value.api}."
+}
+
+resource "azurerm_api_management_api_policy" "agent_facade" {
+  for_each = local.agent_urls
+
+  api_name            = azurerm_api_management_api.agent_facade[each.key].name
+  api_management_name = module.apim.apim_name
+  resource_group_name = data.azurerm_resource_group.rg.name
+  xml_content         = file("${path.module}/modules/apim/policies/agent.xml")
+
+  # The policy references the {{agents-app-client-id}} named value.
+  depends_on = [module.apim]
+}
+
+# Release each agent facade API to make it online.
+resource "azurerm_api_management_api_release" "agent_facade" {
+  for_each = local.agent_urls
+
+  name   = "release-${each.key}-${var.name_prefix}"
+  api_id = azurerm_api_management_api.agent_facade[each.key].id
+}
+
 module "identity" {
-  source                  = "./modules/identity"
-  name_prefix             = local.name_prefix
-  location                = var.location
-  resource_group_name     = data.azurerm_resource_group.rg.name
-  tags                    = var.tags
-  agent_principal_ids     = module.container_apps.agent_identity_ids
-  mcp_principal_id        = module.container_apps.mcp_identity_principal_id
-  openai_account_id       = module.ai.openai_account_id
-  search_service_id       = module.search.search_service_id
-  key_vault_id            = module.core.key_vault_id
-  storage_docs_id         = module.core.storage_docs_id
-  acr_id                  = module.core.acr_id
-  servicebus_namespace_id = module.messaging.servicebus_namespace_id
-  apim_gateway_url        = module.apim.gateway_url
-  apim_principal_id       = module.apim.apim_principal_id
-  frontend_redirect_uris  = var.frontend_redirect_uris
-  azure_ad_groups         = var.azure_ad_groups
+  source                      = "./modules/identity"
+  name_prefix                 = local.name_prefix
+  location                    = var.location
+  resource_group_name         = data.azurerm_resource_group.rg.name
+  tags                        = var.tags
+  agent_principal_ids         = module.container_apps.agent_identity_ids
+  mcp_principal_id            = module.container_apps.mcp_identity_principal_id
+  openai_account_id           = module.ai.openai_account_id
+  search_service_id           = module.search.search_service_id
+  key_vault_id                = module.core.key_vault_id
+  storage_docs_id             = module.core.storage_docs_id
+  frontend_storage_id         = module.core.frontend_storage_id
+  acr_id                      = module.core.acr_id
+  servicebus_topic_id         = module.messaging.servicebus_topic_id
+  servicebus_subscription_ids = module.messaging.servicebus_subscription_ids
+  apim_gateway_url            = module.apim.gateway_url
+  apim_principal_id           = module.apim.apim_principal_id
+  frontend_redirect_uris      = var.frontend_redirect_uris
+  frontend_public_urls = [
+    module.waf.frontdoor_endpoint,
+    trimsuffix(module.core.frontend_storage_primary_web_endpoint, "/"),
+  ]
+  content_safety_id      = module.core.content_safety_id
+  azure_ad_groups        = var.azure_ad_groups
+  preauthorize_azure_cli = var.preauthorize_azure_cli
 }
 
 module "cost" {
@@ -169,6 +259,7 @@ module "waf" {
   location            = var.location
   resource_group_name = data.azurerm_resource_group.rg.name
   apim_gateway_url    = module.apim.gateway_url
+  frontend_web_host   = trimsuffix(replace(module.core.frontend_storage_primary_web_endpoint, "https://", ""), "/")
   log_analytics_id    = module.core.log_analytics_id
   tags                = var.tags
 }

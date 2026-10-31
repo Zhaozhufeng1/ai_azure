@@ -39,7 +39,7 @@ TOOLS = [ai_search.SCHEMA, web_search.SCHEMA, key_vault.SCHEMA, storage_docs.SCH
 class ToolCall(BaseModel):
     name: str
     arguments: dict
-    caller_groups: list[str] = []
+    caller_groups: list[str] = []  # Ignored: groups come from the token. Kept for compatibility.
 
 
 @app.get("/healthz")
@@ -59,11 +59,13 @@ async def call_tool(
     caller: CallerContext = Depends(validate_token),
     _: None = Depends(check_rate_limit),
 ) -> dict:
-    # Prefer validated token groups; fall back to propagated groups.
-    groups = caller.groups or call.caller_groups
+    # Only groups from the validated token are trusted. `call.caller_groups` is
+    # caller-supplied and ignored; falling back to it would let any caller claim
+    # any group and bypass document-level ACLs.
+    groups = caller.groups
 
     # Content safety moderation on tool arguments
-    moderation = await moderate_text(str(call.arguments), bearer_token=caller.raw_token)
+    moderation = await moderate_text(str(call.arguments))
     if not moderation.approved:
         return {"error": moderation.reason}
 

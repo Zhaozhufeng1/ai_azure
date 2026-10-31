@@ -11,6 +11,7 @@ Usage:
   python ingest.py --create-index
   python ingest.py            # upload documents
   python ingest.py --all      # create index + upload documents
+  python ingest.py --verify   # read-only: check the index has documents
 """
 
 from __future__ import annotations
@@ -33,10 +34,16 @@ API_VERSION = "2024-07-01"
 
 
 def _headers() -> dict[str, str]:
+    """Search auth headers: API key if configured, otherwise an Entra token."""
     s = get_settings()
     headers = {"Content-Type": "application/json"}
     if s.search_api_key:
         headers["api-key"] = s.search_api_key
+    else:
+        from azure.identity import DefaultAzureCredential
+
+        token = DefaultAzureCredential().get_token("https://search.azure.com/.default")
+        headers["Authorization"] = f"Bearer {token.token}"
     return headers
 
 
@@ -203,17 +210,21 @@ async def upload_documents() -> None:
     print(f"Done. {len(docs)} documents uploaded to '{s.search_index}'.")
 
 
-async def verify_index() -> None:
-    """Verify the index exists and has documents."""
+async def verify_index() -> bool:
+    """Verify the index exists and has documents. Returns True on success."""
     s = get_settings()
+    if not s.search_endpoint:
+        print("Index check failed: SEARCH_ENDPOINT not configured.")
+        return False
     url = f"{s.search_endpoint}/indexes/{s.search_index}/docs/$count?api-version={API_VERSION}"
     async with httpx.AsyncClient(timeout=15) as client:
         resp = await client.get(url, headers=_headers())
-        if resp.status_code == 200:
-            count = int(resp.text)
-            print(f"Index '{s.search_index}' has {count} documents.")
-        else:
-            print(f"Index check failed: {resp.status_code} - {resp.text}")
+    if resp.status_code != 200:
+        print(f"Index check failed: {resp.status_code} - {resp.text}")
+        return False
+    count = int(resp.text.lstrip("\ufeff"))
+    print(f"Index '{s.search_index}' has {count} documents.")
+    return count > 0
 
 
 async def main() -> None:
@@ -232,7 +243,8 @@ async def main() -> None:
         print("Creating/updating index...")
         await create_index()
 
-    if args.all or not args.create_index:
+    # --verify on its own is read-only; plain `ingest.py` uploads documents.
+    if args.all or not (args.create_index or args.verify):
         print("Uploading documents to AI Search...")
         await upload_documents()
 
@@ -242,7 +254,8 @@ async def main() -> None:
 
     if args.verify or args.all:
         print("Verifying index...")
-        await verify_index()
+        if not await verify_index():
+            sys.exit(1)
 
 
 if __name__ == "__main__":

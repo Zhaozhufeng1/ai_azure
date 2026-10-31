@@ -24,20 +24,20 @@ chatbot, and **Terraform** infrastructure — deployed on **Azure Container Apps
                        └───────────────┬───────────────────┘
                                        │ HTTPS
                                        ▼
-                       ┌───────────────────────────────────┐
-                       │   APIM (AI Foundry gateway)        │
-                       │  authN/Z · rate limit · logs       │
-                       │  Routes: /agents/* → Supervisor    │
-                       │          /openai/*  → Azure OpenAI │
-                       │          /search/*  → AI Search    │
-                       │          /secrets/* → Key Vault    │
-                       │          /storage/* → Blob Storage │
-                       └───────┬───────────────────────┬───┘
+                       ┌───────────────────────────────────────┐
+                       │   APIM (AI Foundry gateway)           │
+                       │  authN/Z · rate limit · logs          │
+                       │  Routes: /supervisor/* → Supervisor   │
+                       │          /openai/*     → Azure OpenAI │
+                       │          /search/*     → AI Search    │
+                       │          /secrets/*    → Key Vault    │
+                       │          /storage/*    → Blob Storage │
+                       └───────┬───────────────────────┬───────┘
                                │                       │
                                ▼                       ▼
               ┌────────────────────────┐    ┌─────────────────────┐
               │  Supervisor Agent      │    │  Azure OpenAI       │
-              │  (ACA, /agents/*)      │    │  (chat + embeddings)│
+              │  (ACA, /supervisor/*)  │    │  (chat + embeddings)│
               │  Routes + aggregates   │    └─────────────────────┘
               └───────────┬────────────┘
                           │
@@ -59,7 +59,7 @@ chatbot, and **Terraform** infrastructure — deployed on **Azure Container Apps
     │  Specialist  │ │  Specialist  │         │
     │  (ACA)       │ │  (ACA)       │         │
     │  Calls MCP   │ │  Calls MCP   │         │
-    │  directly    │ │  directly    │         │
+    │  (OBO token) │ │  (OBO token) │         │
     └──────┬───────┘ └──────┬───────┘         │
            │                │                 │
            │    (direct)    │                 │
@@ -131,7 +131,7 @@ chatbot, and **Terraform** infrastructure — deployed on **Azure Container Apps
 
 - Python 3.11+, Node 20+, Docker
 - Terraform ≥ 1.6, Azure CLI (`az login`)
-- Access to the target subscription/resource group (see `infra/terraform.tfvars.example`)
+- Access to the target subscription/resource group, plus Entra rights to create app registrations and app role assignments (see [`infra/README.md`](infra/README.md#usage))
 
 ## Quick start (local)
 
@@ -176,33 +176,137 @@ CI/CD under `.github/workflows/`:
 
 ## Deploy to Azure
 
+### 1. Provision infrastructure
+
 ```bash
 cd infra
-cp terraform.tfvars.example terraform.tfvars   # review values
 terraform init
-terraform plan
-terraform apply
+terraform plan \
+  -var="subscription_id=<subscription-id>" -var="tenant_id=<tenant-id>" \
+  -var="github_organization=<org>" -var="github_repository=<repo>"
+terraform apply   # same -var flags
 ```
 
-Then build & push the container images to the created registry and set
-`agent_image` / `mcp_image` to the pushed tags (or wire up a CI build).
+### 2. Build and push container images
 
-See [`infra/README.md`](infra/README.md) for details.
+Each container app uses a **user-assigned managed identity** to pull images from ACR. Build and push the images using `az acr build` (no local Docker required):
+
+```bash
+# Build and push supervisor agent image
+az acr build --registry crigmpilot --image agents/supervisor:latest \
+  --file backend/agents/supervisor/Dockerfile backend/
+
+# Build and push research specialist image
+az acr build --registry crigmpilot --image agents/research:latest \
+  --file backend/agents/specialist_research/Dockerfile backend/
+
+# Build and push HR specialist image
+az acr build --registry crigmpilot --image agents/hr:latest \
+  --file backend/agents/specialist_hr/Dockerfile backend/
+
+# Build and push MCP server image
+az acr build --registry crigmpilot --image mcp-server:latest \
+  --file backend/mcp_server/Dockerfile backend/
+```
+
+> **Note:** Each agent has its own Dockerfile and produces a separate image. The `AGENT_ROLE` environment variable differentiates them at runtime.
+
+### 3. Update container apps with new images
+
+No need to re-run Terraform — update the images directly via Azure CLI:
+
+```bash
+# Update supervisor
+az containerapp update --name ca-igmpilot-supervisor \
+  --resource-group rg-igm-architecture-design \
+  --image crigmpilot.azurecr.io/agents/supervisor:latest
+
+# Update research specialist
+az containerapp update --name ca-igmpilot-research \
+  --resource-group rg-igm-architecture-design \
+  --image crigmpilot.azurecr.io/agents/research:latest
+
+# Update HR specialist
+az containerapp update --name ca-igmpilot-hr \
+  --resource-group rg-igm-architecture-design \
+  --image crigmpilot.azurecr.io/agents/hr:latest
+
+# Update MCP server
+az containerapp update --name ca-igmpilot-mcp \
+  --resource-group rg-igm-architecture-design \
+  --image crigmpilot.azurecr.io/mcp-server:latest
+```
+
+> **Note:** If you change the default image variables in `infra/variables.tf`, you can also run `terraform apply` to update them — but the CLI approach is faster for iterative development.
+
+### 4. Verify deployment
+
+```bash
+# Check images and health
+for app in supervisor research hr mcp; do
+  IMAGE=$(az containerapp show --name "ca-igmpilot-${app}" \
+    -g rg-igm-architecture-design \
+    --query "properties.template.containers[0].image" -o tsv)
+  HEALTH=$(az containerapp revision list --name "ca-igmpilot-${app}" \
+    -g rg-igm-architecture-design \
+    --query "[0].properties.healthState" -o tsv)
+  echo "${app}: ${IMAGE} → ${HEALTH}"
+done
+```
+
+### 5. Deploy the frontend
+
+Set `VITE_AAD_TENANT_ID`, `VITE_AAD_CLIENT_ID` (Terraform output `frontend_app_id`),
+`VITE_API_SCOPE` (output `agent_access_scope`) and `VITE_API_BASE_URL=/supervisor` in
+`frontend/.env`, then build and upload the SPA to the static website (needs Storage Blob Data
+Contributor on `stigmpilotweb`):
+
+```bash
+make deploy-frontend
+```
+
+Front Door serves the SPA at `/*` and routes `/supervisor/*` to APIM, so the SPA and its API
+share one origin.
+
+### 6. Load the search index and verify
+
+```bash
+make ingest                          # create the index + upload HR docs
+AGENT_TOKEN=<user token> ./scripts/test.sh phase6
+```
+
+Registering the agents in **Agent 365 / AI Foundry** is still a manual, admin-level step
+(see `docs/build-scope.md`).
+
+---
+
+See [`infra/README.md`](infra/README.md) for detailed infrastructure documentation.
 
 ## Security model
 
-- **No static secrets** — ACA uses user-assigned **managed identities**; Entra **Workload Identity
-  Federation** for any external OIDC exchange; secrets in **Key Vault**.
-- **All calls authenticated** — APIM validates Entra JWTs; agents validate bearer tokens.
-- **End-to-end identity** — the user's Entra **group claims** flow from the SPA → supervisor →
-  specialist → MCP → AI Search, where they drive **document-level security trimming**
-  (`group_ids` OData filter).
-- **Async messaging** — agents communicate via Azure Service Bus (Standard SKU) with session-based
-  correlation for request/reply matching.
+- **No static secrets in the services** — ACA uses user-assigned **managed identities** for
+  Service Bus, Content Safety and ACR; OBO uses a **federated identity credential** (no client
+  secret); secrets live in **Key Vault**.
+- **APIM can't be bypassed** — the supervisor's `/a2a/tasks` requires APIM's managed identity
+  token (`Gateway` app role) as well as the user's token.
+- **Identity only from tokens** — every hop takes `oid`/`groups` from a validated Entra token,
+  never from request bodies or message fields.
+- **Delegation policy** — which Entra groups may use which specialist, checked by the supervisor
+  before publishing and again by the specialist.
+- **Scoped tokens** — MCP accepts only tokens for its own API, obtained by OBO; the user's agents
+  token is never forwarded to it or published to Service Bus.
+- **Sealed task tokens** — each bus task carries the MCP token encrypted with the target
+  specialist's Key Vault key, so topic readers and the dead-letter queue see only ciphertext.
+- **Document-level trimming** — the user's group claims drive the `group_ids` OData filter in
+  AI Search and the blob metadata check in Storage.
+- **Least-privilege messaging** — each agent may only send to the `agent-tasks` topic and
+  receive from its own subscription; no SAS keys. Traces span the bus (W3C `traceparent`).
+- **Content Safety fails closed** — moderation errors block content instead of passing it through.
 
 > See `docs/build-scope.md` for the full security & governance section and open questions.
 
 ## Status
 
-🚧 **Pilot scaffold.** Code is structured and runnable locally; cloud wiring (APIM products,
-managed-identity role assignments, CI image builds) is stubbed where it needs tenant/admin input.
+🚧 **Pilot.** Code runs locally and the infrastructure is defined end to end in Terraform. CI
+image builds, Agent 365 / AI Foundry registration and APIM Standard v2 (VNet integration, so
+backends can be reached over private endpoints) are not done yet.

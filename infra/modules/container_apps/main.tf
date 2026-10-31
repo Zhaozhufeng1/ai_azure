@@ -2,7 +2,9 @@ variable "name_prefix" { type = string }
 variable "location" { type = string }
 variable "resource_group_name" { type = string }
 variable "log_analytics_id" { type = string }
-variable "agent_image" { type = string }
+variable "supervisor_image" { type = string }
+variable "research_image" { type = string }
+variable "hr_image" { type = string }
 variable "mcp_image" { type = string }
 variable "apim_base_url" { type = string }
 variable "search_endpoint" { type = string }
@@ -15,21 +17,28 @@ variable "web_search_api_key" { type = string }
 variable "app_insights_connection_string" { type = string }
 variable "key_vault_url" { type = string }
 variable "content_safety_endpoint" { type = string }
-variable "content_safety_key" { type = string }
+variable "agents_app_client_id" { type = string }
+variable "mcp_app_client_id" { type = string }
+variable "mcp_app_id_uri" { type = string }
+variable "mcp_api_scope" { type = string }
+variable "gateway_app_role" { type = string }
 variable "storage_docs_endpoint" { type = string }
 variable "servicebus_fully_qualified_namespace" { type = string }
 variable "servicebus_topic_name" { type = string }
 variable "apim_subscription_key" { type = string }
-variable "servicebus_connection_string" {
-  type    = string
-  default = ""
-}
+variable "delegation_policy" { type = string }
+variable "task_token_keys" { type = string }
 variable "vnet_id" { type = string }
 variable "subnet_container_apps_id" { type = string }
 variable "tags" { type = map(string) }
 
 locals {
   agents = ["supervisor", "research", "hr"]
+  agent_images = {
+    supervisor = var.supervisor_image
+    research   = var.research_image
+    hr         = var.hr_image
+  }
 }
 
 resource "azurerm_container_app_environment" "env" {
@@ -66,11 +75,13 @@ resource "azurerm_user_assigned_identity" "mcp" {
 data "azurerm_client_config" "current" {}
 
 locals {
-  mcp_url = "https://ca-${var.name_prefix}-mcp.${azurerm_container_app_environment.env.default_domain}"
+  # Apps with internal ingress are served on <app>.internal.<env domain>.
+  internal_domain = "internal.${azurerm_container_app_environment.env.default_domain}"
+  mcp_url         = "https://ca-${var.name_prefix}-mcp.${local.internal_domain}"
   agent_urls = {
     supervisor = "https://ca-${var.name_prefix}-supervisor.${azurerm_container_app_environment.env.default_domain}"
-    research   = "https://ca-${var.name_prefix}-research.${azurerm_container_app_environment.env.default_domain}"
-    hr         = "https://ca-${var.name_prefix}-hr.${azurerm_container_app_environment.env.default_domain}"
+    research   = "https://ca-${var.name_prefix}-research.${local.internal_domain}"
+    hr         = "https://ca-${var.name_prefix}-hr.${local.internal_domain}"
   }
 }
 
@@ -88,13 +99,18 @@ resource "azurerm_container_app" "agent" {
     identity_ids = [azurerm_user_assigned_identity.agent[each.key].id]
   }
 
+  registry {
+    server   = "crigmpilot.azurecr.io"
+    identity = azurerm_user_assigned_identity.agent[each.key].id
+  }
+
   template {
     min_replicas = 0
     max_replicas = 3
 
     container {
       name   = each.key
-      image  = var.agent_image
+      image  = local.agent_images[each.key]
       cpu    = 0.5
       memory = "1Gi"
 
@@ -121,6 +137,34 @@ resource "azurerm_container_app" "agent" {
       env {
         name  = "API_AUDIENCE"
         value = "api://igm-pilot-agents"
+      }
+      env {
+        # v2 tokens carry the client ID as `aud`.
+        name  = "API_CLIENT_ID"
+        value = var.agents_app_client_id
+      }
+      env {
+        # OBO client: the managed identity signs in as this app (federated credential).
+        name  = "AGENTS_APP_CLIENT_ID"
+        value = var.agents_app_client_id
+      }
+      env {
+        name  = "MCP_API_SCOPE"
+        value = var.mcp_api_scope
+      }
+      env {
+        # Specialists verify the MCP token in each bus task against this API.
+        name  = "MCP_API_AUDIENCE"
+        value = var.mcp_app_id_uri
+      }
+      env {
+        name  = "MCP_API_CLIENT_ID"
+        value = var.mcp_app_client_id
+      }
+      env {
+        # Specialist -> Key Vault key ID used to seal the MCP token in bus tasks.
+        name  = "TASK_TOKEN_KEYS"
+        value = var.task_token_keys
       }
       env {
         name  = "AOAI_CHAT_DEPLOYMENT"
@@ -155,10 +199,6 @@ resource "azurerm_container_app" "agent" {
         value = var.content_safety_endpoint
       }
       env {
-        name  = "CONTENT_SAFETY_KEY"
-        value = var.content_safety_key
-      }
-      env {
         name  = "SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"
         value = var.servicebus_fully_qualified_namespace
       }
@@ -171,8 +211,18 @@ resource "azurerm_container_app" "agent" {
         value = var.apim_subscription_key
       }
       env {
-        name  = "SERVICE_BUS_CONNECTION_STRING"
-        value = var.servicebus_connection_string
+        name  = "DELEGATION_POLICY"
+        value = var.delegation_policy
+      }
+      env {
+        # Only the supervisor is internet-reachable; it must also receive APIM's
+        # managed identity token so a user token alone cannot bypass APIM.
+        name  = "REQUIRE_GATEWAY_TOKEN"
+        value = each.key == "supervisor" ? "true" : "false"
+      }
+      env {
+        name  = "GATEWAY_APP_ROLE"
+        value = var.gateway_app_role
       }
     }
 
@@ -183,7 +233,10 @@ resource "azurerm_container_app" "agent" {
   }
 
   ingress {
-    external_enabled = false
+    # Only the supervisor is reachable from outside the environment: APIM
+    # (Consumption, not VNet-integrated) forwards user requests to it. The
+    # supervisor validates the user token itself. Specialists and MCP stay internal.
+    external_enabled = each.key == "supervisor"
     target_port      = 8080
     transport        = "auto"
     traffic_weight {
@@ -204,6 +257,11 @@ resource "azurerm_container_app" "mcp" {
   identity {
     type         = "UserAssigned"
     identity_ids = [azurerm_user_assigned_identity.mcp.id]
+  }
+
+  registry {
+    server   = "crigmpilot.azurecr.io"
+    identity = azurerm_user_assigned_identity.mcp.id
   }
 
   template {
@@ -237,8 +295,13 @@ resource "azurerm_container_app" "mcp" {
         value = data.azurerm_client_config.current.tenant_id
       }
       env {
+        # MCP accepts only OBO tokens minted for its own API.
         name  = "API_AUDIENCE"
-        value = "api://igm-pilot-agents"
+        value = var.mcp_app_id_uri
+      }
+      env {
+        name  = "API_CLIENT_ID"
+        value = var.mcp_app_client_id
       }
       env {
         name  = "WEB_SEARCH_ENDPOINT"
@@ -261,28 +324,12 @@ resource "azurerm_container_app" "mcp" {
         value = var.content_safety_endpoint
       }
       env {
-        name  = "CONTENT_SAFETY_KEY"
-        value = var.content_safety_key
-      }
-      env {
         name  = "STORAGE_DOCS_ENDPOINT"
         value = var.storage_docs_endpoint
       }
       env {
-        name  = "SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"
-        value = var.servicebus_fully_qualified_namespace
-      }
-      env {
-        name  = "SERVICE_BUS_TOPIC_NAME"
-        value = var.servicebus_topic_name
-      }
-      env {
         name  = "APIM_SUBSCRIPTION_KEY"
         value = var.apim_subscription_key
-      }
-      env {
-        name  = "SERVICE_BUS_CONNECTION_STRING"
-        value = var.servicebus_connection_string
       }
     }
   }

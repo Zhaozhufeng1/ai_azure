@@ -1,0 +1,49 @@
+<!--
+  APIM global (all APIs) policy. Every API policy calls it through <base />.
+  - outbound: removes response headers that reveal the backend (server
+    software, Azure region, backend request IDs).
+  - on-error: replaces APIM's error text (e.g. why a JWT or managed identity
+    step failed) with a generic JSON body. The status code is kept, and the
+    APIM request ID is returned for correlation; full details stay in
+    Application Insights.
+-->
+<policies>
+  <inbound />
+  <backend>
+    <forward-request />
+  </backend>
+  <outbound>
+    <set-header name="Server" exists-action="delete" />
+    <set-header name="X-Powered-By" exists-action="delete" />
+    <set-header name="X-AspNet-Version" exists-action="delete" />
+    <set-header name="X-AspNetMvc-Version" exists-action="delete" />
+    <set-header name="x-ms-region" exists-action="delete" />
+    <set-header name="x-ms-client-request-id" exists-action="delete" />
+    <set-header name="apim-request-id" exists-action="delete" />
+    <set-header name="azureml-model-session" exists-action="delete" />
+  </outbound>
+  <on-error>
+    <!-- Keep the scheme but drop error_description. -->
+    <set-header name="WWW-Authenticate" exists-action="override">
+      <value>@(context.Response.StatusCode == 401 ? "Bearer" : null)</value>
+    </set-header>
+    <set-header name="Content-Type" exists-action="override">
+      <value>application/json</value>
+    </set-header>
+    <set-body>@{
+      var status = context.Response.StatusCode;
+      string error;
+      switch (status) {
+        case 401: error = "Unauthorized"; break;
+        case 403: error = "Forbidden"; break;
+        case 404: error = "Not found"; break;
+        case 429: error = "Too many requests"; break;
+        default: error = "Request failed"; break;
+      }
+      return new JObject(
+        new JProperty("error", error),
+        new JProperty("requestId", context.RequestId.ToString())
+      ).ToString();
+    }</set-body>
+  </on-error>
+</policies>

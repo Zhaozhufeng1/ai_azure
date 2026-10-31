@@ -8,7 +8,8 @@ const tenantId = import.meta.env.VITE_AAD_TENANT_ID as string;
 const clientId = import.meta.env.VITE_AAD_CLIENT_ID as string;
 
 export const apiScope = import.meta.env.VITE_API_SCOPE as string;
-export const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string) ?? "/api";
+// Same-origin path: Front Door routes /supervisor/* to the APIM `supervisor` API.
+export const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string) ?? "/supervisor";
 
 const msalConfig: Configuration = {
   auth: {

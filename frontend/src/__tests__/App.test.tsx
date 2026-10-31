@@ -7,7 +7,7 @@
  * 5.6 Markdown rendering
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "../App";
 
@@ -30,7 +30,7 @@ vi.mock("@azure/msal-react", () => ({
 // Mock authConfig
 vi.mock("../authConfig", () => ({
   loginRequest: { scopes: ["api://test/access"] },
-  apiBaseUrl: "/api",
+  apiBaseUrl: "/supervisor",
 }));
 
 // Mock the API module

@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from fastapi import Depends, FastAPI, HTTPException
 
 from .a2a import A2ATaskRequest, A2ATaskResponse, AgentCard
-from .auth import CallerContext, validate_token
+from .auth import CallerContext, require_gateway, validate_token
 from .config import get_settings
 from .content_safety import moderate_text
 from .rate_limiter import check_rate_limit
@@ -57,14 +57,14 @@ def create_agent_app(
     @app.post("/a2a/tasks", response_model=A2ATaskResponse)
     async def handle_task(
         request: A2ATaskRequest,
+        _gateway: None = Depends(require_gateway),
         caller: CallerContext = Depends(validate_token),
         _: None = Depends(check_rate_limit),
     ) -> A2ATaskResponse:
-        # Merge caller context propagated in the task with the validated token.
-        if not request.caller_oid:
-            request.caller_oid = caller.oid
-        if not request.caller_groups:
-            request.caller_groups = caller.groups
+        # Caller identity comes only from the validated token; values in the
+        # request body are caller-supplied and would allow claiming any group.
+        request.caller_oid = caller.oid
+        request.caller_groups = caller.groups
 
         # Add trace attributes for monitoring
         add_span_attributes(
@@ -77,7 +77,7 @@ def create_agent_app(
         )
 
         # Content safety moderation on the user's message
-        moderation = await moderate_text(request.message.content, bearer_token=caller.raw_token)
+        moderation = await moderate_text(request.message.content)
         if not moderation.approved:
             raise HTTPException(
                 status_code=400,
@@ -95,7 +95,7 @@ def create_agent_app(
             content = await handler(request, caller)
 
         # Content safety moderation on the agent's response
-        response_moderation = await moderate_text(content, bearer_token=caller.raw_token)
+        response_moderation = await moderate_text(content)
         if not response_moderation.approved:
             content = (
                 "I'm unable to provide a response to that query at this time. "

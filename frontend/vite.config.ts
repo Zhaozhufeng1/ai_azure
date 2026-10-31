@@ -6,11 +6,12 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      // Proxy API calls to the supervisor agent (via APIM in production).
-      "/api": {
+      // Same path as production, where Front Door routes /supervisor/* to the
+      // APIM supervisor API. Locally it goes straight to the supervisor agent.
+      "/supervisor": {
         target: "http://localhost:8100",
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, ""),
+        rewrite: (path) => path.replace(/^\/supervisor/, ""),
       },
     },
   },

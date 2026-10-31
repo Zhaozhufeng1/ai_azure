@@ -162,6 +162,29 @@ class TestMcpServerCallTool:
         assert self._mock_ai_search.call_args[0][0]["query"] == "PTO policy"
         assert self._mock_ai_search.call_args[1]["caller_groups"] == ["HR"]
 
+    def test_body_caller_groups_are_ignored(self) -> None:
+        """Groups come only from the validated token, never from the request body."""
+        self._caller_context.groups = []  # e.g. token without a groups claim
+        self._mock_ai_search.return_value = {"results": []}
+
+        from mcp_server.app import app
+
+        self._apply_overrides(app)
+
+        with TestClient(app) as client:
+            resp = client.post(
+                "/tools/call",
+                json={
+                    "name": "ai_search",
+                    "arguments": {"query": "salaries"},
+                    "caller_groups": ["Executives", "HR"],
+                },
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert resp.status_code == 200
+        assert self._mock_ai_search.call_args[1]["caller_groups"] == []
+
     def test_call_web_search_tool(self) -> None:
         """POST /tools/call with web_search should invoke the web search tool."""
         self._mock_web_search.return_value = {

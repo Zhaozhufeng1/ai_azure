@@ -179,3 +179,48 @@ class TestAoaiClientEmbed:
             client = AoaiClient()
             with pytest.raises(Exception, match="Server error"):
                 await client.embed("Hello")
+
+
+class TestAoaiClientManagedIdentity:
+    """Specialists call APIM with their own managed identity, not a user token."""
+
+    @pytest.mark.asyncio
+    async def test_uses_managed_identity_token_for_agents_api(self) -> None:
+        import os
+
+        from igm_shared.config import get_settings
+
+        os.environ["AZURE_TENANT_ID"] = "tenant-1"
+        os.environ["API_AUDIENCE"] = "api://igm-pilot-agents"
+        get_settings.cache_clear()
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        mock_post = AsyncMock(return_value=mock_response)
+        mi_token = AsyncMock(return_value="mi-token")
+
+        with (
+            patch("httpx.AsyncClient") as mock_client,
+            patch("igm_shared.aoai_client._managed_identity_token", mi_token),
+        ):
+            mock_client.return_value.__aenter__.return_value.post = mock_post
+            await AoaiClient(managed_identity=True).chat([{"role": "user", "content": "Hi"}])
+
+        mi_token.assert_awaited_once_with("api://igm-pilot-agents/.default")
+        assert mock_post.call_args[1]["headers"]["Authorization"] == "Bearer mi-token"
+
+    @pytest.mark.asyncio
+    async def test_no_managed_identity_in_local_dev(self) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        mock_post = AsyncMock(return_value=mock_response)
+
+        with (
+            patch("httpx.AsyncClient") as mock_client,
+            patch("igm_shared.aoai_client._managed_identity_token") as mi_token,
+        ):
+            mock_client.return_value.__aenter__.return_value.post = mock_post
+            await AoaiClient(managed_identity=True).chat([{"role": "user", "content": "Hi"}])
+
+        mi_token.assert_not_called()
+        assert "Authorization" not in mock_post.call_args[1]["headers"]

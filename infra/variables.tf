@@ -49,16 +49,51 @@ variable "aoai_embedding_model" {
   default     = "text-embedding-3-small"
 }
 
-variable "agent_image" {
+variable "supervisor_image" {
   type        = string
-  description = "Container image reference for agent apps (set after first build)."
-  default     = "mcr.microsoft.com/k8se/quickstart:latest"
+  description = "Container image for the supervisor agent."
+  default     = "crigmpilot.azurecr.io/agents/supervisor:latest"
+}
+
+variable "research_image" {
+  type        = string
+  description = "Container image for the research specialist agent."
+  default     = "crigmpilot.azurecr.io/agents/research:latest"
+}
+
+variable "hr_image" {
+  type        = string
+  description = "Container image for the HR specialist agent."
+  default     = "crigmpilot.azurecr.io/agents/hr:latest"
 }
 
 variable "mcp_image" {
   type        = string
-  description = "Container image reference for the MCP server."
-  default     = "mcr.microsoft.com/k8se/quickstart:latest"
+  description = "Container image for the MCP server."
+  default     = "crigmpilot.azurecr.io/mcp-server:latest"
+}
+
+variable "aoai_rate_limit_calls" {
+  type        = number
+  description = "Max Azure OpenAI calls through APIM per renewal period. All agents share one subscription key, so this is a system-wide ceiling."
+  default     = 600
+}
+
+variable "aoai_rate_limit_period" {
+  type        = number
+  description = "Renewal period for aoai_rate_limit_calls, in seconds."
+  default     = 60
+}
+
+variable "delegation_policy" {
+  type        = string
+  description = "JSON map of specialist -> Entra group object IDs allowed to have work delegated to it. An empty list allows any authenticated caller; unlisted specialists are denied."
+  default     = "{\"hr\": [], \"research\": []}"
+
+  validation {
+    condition     = can(tomap(jsondecode(var.delegation_policy)))
+    error_message = "delegation_policy must be a JSON object."
+  }
 }
 
 variable "frontend_redirect_uris" {
@@ -160,4 +195,10 @@ variable "content_safety_key" {
   description = "Azure AI Content Safety subscription key."
   default     = ""
   sensitive   = true
+}
+
+variable "preauthorize_azure_cli" {
+  type        = bool
+  description = "Pre-authorize the Azure CLI for the agents API scope, so `az account get-access-token --resource api://igm-pilot-agents` works (operators, Phase 6 smoke tests). Set false in production if not needed."
+  default     = true
 }
