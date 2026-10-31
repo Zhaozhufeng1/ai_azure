@@ -74,13 +74,12 @@ class Settings(BaseModel):
     search_index: str = Field(default_factory=lambda: _env("SEARCH_INDEX_NAME", "hr-docs"))
     search_api_key: str = Field(default_factory=lambda: _env("SEARCH_API_KEY"))
 
-    # Web search
-    web_search_endpoint: str = Field(
-        default_factory=lambda: _env(
-            "WEB_SEARCH_ENDPOINT", "https://api.bing.microsoft.com/v7.0/search"
-        )
+    # Web search: a Foundry agent with Grounding with Bing Search (MCP web_search)
+    foundry_project_endpoint: str = Field(default_factory=lambda: _env("FOUNDRY_PROJECT_ENDPOINT"))
+    bing_connection_id: str = Field(default_factory=lambda: _env("BING_CONNECTION_ID"))
+    web_search_agent_model: str = Field(
+        default_factory=lambda: _env("WEB_SEARCH_AGENT_MODEL", "gpt-4.1-mini")
     )
-    web_search_api_key: str = Field(default_factory=lambda: _env("WEB_SEARCH_API_KEY"))
 
     # A2A peers / MCP
     specialist_research_url: str = Field(
@@ -127,6 +126,14 @@ class Settings(BaseModel):
     # a specialist missing from the map is denied. See delegation.py.
     delegation_policy: str = Field(
         default_factory=lambda: _env("DELEGATION_POLICY", '{"hr": [], "research": []}')
+    )
+
+    # Key Vault secrets the MCP key_vault tool may return, per Entra group:
+    # JSON map of secret name -> allowed group object IDs. Secrets not listed
+    # are denied; an empty list allows any authenticated user. See
+    # mcp_server/tools/key_vault.py.
+    key_vault_secret_policy: str = Field(
+        default_factory=lambda: _env("KEY_VAULT_SECRET_POLICY", "{}")
     )
 
     # Rate limiting (app-level, since APIM Consumption SKU doesn't support rate-limit-by-key)

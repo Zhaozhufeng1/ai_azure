@@ -33,8 +33,12 @@ def _acl_filter(group_ids: list[str]) -> str | None:
     if not group_ids:
         # No groups → only documents explicitly marked public.
         return "group_ids/any(g: g eq 'public')"
-    quoted = ",".join(f"'{g}'" for g in [*group_ids, "public"])
-    return f"group_ids/any(g: search.in(g, '{quoted}'))"
+    # search.in takes ONE string literal of comma-separated values (no quotes
+    # around each value). A comma inside a group ID would split it, so such IDs
+    # are dropped; a quote is escaped by doubling it (OData).
+    values = [g for g in [*group_ids, "public"] if "," not in g]
+    joined = ",".join(values).replace("'", "''")
+    return f"group_ids/any(g: search.in(g, '{joined}'))"
 
 
 async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, Any]:

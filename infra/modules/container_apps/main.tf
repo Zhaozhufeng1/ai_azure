@@ -12,8 +12,9 @@ variable "search_index_name" { type = string }
 variable "chat_deployment" { type = string }
 variable "embedding_deployment" { type = string }
 variable "aoai_api_version" { type = string }
-variable "web_search_endpoint" { type = string }
-variable "web_search_api_key" { type = string }
+variable "foundry_project_endpoint" { type = string }
+variable "bing_connection_id" { type = string }
+variable "web_search_agent_model" { type = string }
 variable "app_insights_connection_string" { type = string }
 variable "key_vault_url" { type = string }
 variable "content_safety_endpoint" { type = string }
@@ -27,6 +28,7 @@ variable "servicebus_fully_qualified_namespace" { type = string }
 variable "servicebus_topic_name" { type = string }
 variable "apim_subscription_key" { type = string }
 variable "delegation_policy" { type = string }
+variable "key_vault_secret_policy" { type = string }
 variable "task_token_keys" { type = string }
 variable "vnet_id" { type = string }
 variable "subnet_container_apps_id" { type = string }
@@ -303,13 +305,19 @@ resource "azurerm_container_app" "mcp" {
         name  = "API_CLIENT_ID"
         value = var.mcp_app_client_id
       }
+      # web_search: Foundry agent with Grounding with Bing Search (MCP identity,
+      # custom "Foundry agent runner" role on the project; no key).
       env {
-        name  = "WEB_SEARCH_ENDPOINT"
-        value = var.web_search_endpoint
+        name  = "FOUNDRY_PROJECT_ENDPOINT"
+        value = var.foundry_project_endpoint
       }
       env {
-        name  = "WEB_SEARCH_API_KEY"
-        value = var.web_search_api_key
+        name  = "BING_CONNECTION_ID"
+        value = var.bing_connection_id
+      }
+      env {
+        name  = "WEB_SEARCH_AGENT_MODEL"
+        value = var.web_search_agent_model
       }
       env {
         name  = "APP_INSIGHTS_CONNECTION_STRING"
@@ -330,6 +338,10 @@ resource "azurerm_container_app" "mcp" {
       env {
         name  = "APIM_SUBSCRIPTION_KEY"
         value = var.apim_subscription_key
+      }
+      env {
+        name  = "KEY_VAULT_SECRET_POLICY"
+        value = var.key_vault_secret_policy
       }
     }
   }

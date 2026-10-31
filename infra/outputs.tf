@@ -87,3 +87,28 @@ output "mcp_app_id" {
 output "mcp_api_scope" {
   value = module.identity.mcp_api_scope
 }
+
+output "github_deploy_client_id" {
+  description = "Set as the GitHub variable AZURE_CLIENT_ID for the deploy workflow (null unless github_organization/github_repository are set)."
+  value       = module.identity.github_deploy_client_id
+}
+
+output "document_group_ids" {
+  description = "Manifest group name -> Entra group object ID (JSON). make ingest passes it as DOCUMENT_GROUP_IDS."
+  value       = module.identity.document_group_ids
+}
+
+output "agent_user_group_ids" {
+  description = "Specialist -> Entra object ID of its user group (DELEGATION_POLICY is built from these)."
+  value       = module.identity.agent_user_group_ids
+}
+
+output "delegation_policy" {
+  description = "DELEGATION_POLICY as deployed to the supervisor and specialists."
+  value       = local.delegation_policy
+}
+
+output "web_search_project_endpoint" {
+  description = "Foundry project endpoint of the web search agent (MCP FOUNDRY_PROJECT_ENDPOINT)."
+  value       = module.web_search.project_endpoint
+}

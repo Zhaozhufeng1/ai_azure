@@ -67,8 +67,10 @@ def _configure_logging() -> None:
     "received task" never appear.
     """
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    # The Azure SDKs log every HTTP request and AMQP frame at INFO.
+    # The Azure SDKs log every HTTP request and AMQP frame at INFO, and httpx
+    # every outgoing call; those calls are already traced as AppDependencies.
     logging.getLogger("azure").setLevel(logging.WARNING)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def _exportable(record: logging.LogRecord) -> bool:
@@ -246,6 +248,7 @@ def record_fanout(target: str, outcome: str) -> None:
 #   task_token_rejected  task token opened but failed verification
 #   content_blocked      Content Safety blocked input or censored output
 #   rate_limited         caller exceeded the per-user rate limit
+#   secret_access_denied caller asked key_vault for a secret its groups may not read
 
 
 def client_ip_of(request: Any) -> str:

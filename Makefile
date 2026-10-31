@@ -56,7 +56,7 @@ check: compile frontend-build tf-validate ## Run all checks
 # Run locally
 # ---------------------------------------------------------------------------
 .PHONY: up
-up: ## Start backend (agents + MCP) via docker compose
+up: ## Start backend (agents + MCP) and the SPA via docker compose
 	docker compose up --build
 
 .PHONY: down
@@ -68,26 +68,76 @@ dev-frontend: ## Run the Vite dev server
 	cd frontend && npm run dev
 
 .PHONY: ingest
-ingest: ## Create index + load HR sample docs
-	cd $(BACKEND)/ingestion && python ingest.py --all
+# Settings default to the deployed values (terraform outputs); anything already
+# set in the environment wins. Runs as your `az login` user (needs the
+# ingestion_* roles from infra/modules/identity).
+TF_OUT = terraform -chdir=$(CURDIR)/infra output -raw
+
+ingest: ## Create index + load HR sample docs (settings from terraform outputs)
+	cd $(BACKEND)/ingestion && \
+	python -m pip install -q -r requirements.txt && \
+	SEARCH_ENDPOINT="$${SEARCH_ENDPOINT:-$$($(TF_OUT) search_endpoint 2>/dev/null)}" \
+	APIM_BASE_URL="$${APIM_BASE_URL:-$$($(TF_OUT) apim_gateway_url 2>/dev/null)}" \
+	APIM_SUBSCRIPTION_KEY="$${APIM_SUBSCRIPTION_KEY:-$$($(TF_OUT) apim_subscription_key 2>/dev/null)}" \
+	STORAGE_DOCS_ENDPOINT="$${STORAGE_DOCS_ENDPOINT:-$$($(TF_OUT) storage_docs_primary_blob_endpoint 2>/dev/null)}" \
+	DOCUMENT_GROUP_IDS="$${DOCUMENT_GROUP_IDS:-$$($(TF_OUT) document_group_ids 2>/dev/null)}" \
+	python ingest.py --all
 
 # ---------------------------------------------------------------------------
 # Images
 # ---------------------------------------------------------------------------
+# Image repositories match the image variables in infra/variables.tf:
+#   <service>:<Dockerfile under backend/>:<repository>:<container app suffix>
+SERVICES := \
+	supervisor:agents/supervisor/Dockerfile:agents/supervisor:supervisor \
+	hr:agents/specialist_hr/Dockerfile:agents/hr:hr \
+	research:agents/specialist_research/Dockerfile:agents/research:research \
+	mcp:mcp_server/Dockerfile:mcp-server:mcp
+ACR_NAME ?= crigmpilot
+RESOURCE_GROUP ?= rg-igm-architecture-design
+NAME_PREFIX ?= igmpilot
+
 .PHONY: images
-images: ## Build all backend container images
-	docker build -f $(BACKEND)/mcp_server/Dockerfile -t $(REGISTRY)/igmpilot-mcp:$(TAG) $(BACKEND)
-	for a in $(AGENTS); do \
-		name=$$(echo $$a | tr '_' '-'); \
-		docker build -f $(BACKEND)/agents/$$a/Dockerfile -t $(REGISTRY)/igmpilot-$$name:$(TAG) $(BACKEND); \
+images: ## Build backend images locally (linux/amd64, as Container Apps runs) + frontend
+	for s in $(SERVICES); do \
+		IFS=: read -r svc file repo app <<< "$$s"; \
+		docker build --platform linux/amd64 -f "$(BACKEND)/$$file" -t "$(REGISTRY)/$$repo:$(TAG)" $(BACKEND); \
 	done
-	docker build -t $(REGISTRY)/igmpilot-frontend:$(TAG) frontend
+	docker build -t igmpilot-frontend:$(TAG) frontend
 
 .PHONY: push
-push: ## Push all images to the registry
-	docker push $(REGISTRY)/igmpilot-mcp:$(TAG)
-	for a in $(AGENTS); do name=$$(echo $$a | tr '_' '-'); docker push $(REGISTRY)/igmpilot-$$name:$(TAG); done
-	docker push $(REGISTRY)/igmpilot-frontend:$(TAG)
+push: ## Push locally built backend images to the registry
+	for s in $(SERVICES); do \
+		IFS=: read -r svc file repo app <<< "$$s"; \
+		docker push "$(REGISTRY)/$$repo:$(TAG)"; \
+	done
+
+.PHONY: acr-build
+acr-build: ## Build + push backend images in ACR (no local Docker): tags TAG and git SHA
+	sha=$$(git rev-parse --short HEAD); \
+	for s in $(SERVICES); do \
+		IFS=: read -r svc file repo app <<< "$$s"; \
+		az acr build --registry $(ACR_NAME) \
+			--image "$$repo:$(TAG)" --image "$$repo:$$sha" \
+			--file "$(BACKEND)/$$file" $(BACKEND) || exit 1; \
+	done
+
+.PHONY: rollout
+rollout: ## Roll the container apps to REGISTRY/<repo>:TAG (new revision each time)
+	suffix="r$$(date +%m%d%H%M)"; \
+	for s in $(SERVICES); do \
+		IFS=: read -r svc file repo app <<< "$$s"; \
+		az containerapp update -n "ca-$(NAME_PREFIX)-$$app" -g $(RESOURCE_GROUP) \
+			--image "$(REGISTRY)/$$repo:$(TAG)" --revision-suffix "$$suffix" \
+			--query properties.latestRevisionName -o tsv || exit 1; \
+	done
+
+.PHONY: min-replicas
+min-replicas: ## Keep 1 replica of each specialist (they pull from Service Bus; terraform apply resets to 0)
+	for app in hr research; do \
+		az containerapp update -n "ca-$(NAME_PREFIX)-$$app" -g $(RESOURCE_GROUP) --min-replicas 1 \
+			--query properties.latestRevisionName -o tsv || exit 1; \
+	done
 
 # ---------------------------------------------------------------------------
 # Infra

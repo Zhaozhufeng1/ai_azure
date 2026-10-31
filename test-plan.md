@@ -1,110 +1,156 @@
 # IGM Pilot 1 — Test Plan
 
+## Summary
+
+Mirrors `scripts/test.sh` (one row per `check`; grouped checks list their files). Last Phase 6 run: **2026-10-31 20:12 UTC**, against the images built at 17:17–17:21 UTC (Foundry web search, `ai_search` filter, message body fixes) and rolled out at 20:09 UTC (revisions `…--r10311309`), after `terraform apply` of the web search module and the Entra groups. Phases 1–5 last ran locally after the `ai_search` filter fix found by that run and the Terraform-managed document groups: all passed, 263 backend tests.
+
+| Phase | Checks | Result |
+|---|---|---|
+| 1. Static analysis | 7 | ✅ 7 passed |
+| 2. Backend unit tests | 2 (109 tests) | ✅ 2 passed |
+| 3. Backend integration tests (mocked) | 8 (99 tests) | ✅ 8 passed |
+| 4. Agent app tests | 2 (55 tests) | ✅ 2 passed |
+| 5. Frontend tests | 1 (26 tests) | ✅ 1 passed |
+| 6. End-to-end smoke tests | 31 | ✅ 27 passed, 4 skipped (opt-in: 6.13, 6.21, 6.29, 6.31) |
+
+Run one phase with `./scripts/test.sh phase<N>`; `FAIL_FAST=true` stops at the first failure. Status: ✅ pass, ❌ fail, ⏭️ skipped.
+
 ## Phase 1: Static Analysis & Compilation Checks
 
 | # | Check | Command | Status |
 |---|-------|---------|--------|
-| 1.1 | Python syntax | `python3 -m py_compile $(find backend -name '*.py')` | ✅ |
-| 1.2 | Ruff lint | `ruff check backend` | ✅ |
-| 1.3 | Ruff format | `ruff format --check backend` | ✅ |
-| 1.4 | TypeScript | `cd frontend && npx tsc --noEmit` | |
-| 1.5 | Vite build | `cd frontend && npm run build` | |
-| 1.6 | Terraform validate | `terraform -chdir=infra validate` | |
-| 1.7 | Terraform fmt | `terraform -chdir=infra fmt -recursive -check` | |
-| 1.8 | Pytest warnings | `pytest test_config.py -W error` | ✅ |
+| 1.1 | Python syntax | `python3 -m py_compile <all backend .py>` | ✅ |
+| 1.2 | Ruff lint | `python3 -m ruff check backend` | ✅ |
+| 1.3 | Ruff format | `python3 -m ruff format --check backend` | ✅ |
+| 1.4 | TypeScript compilation | `cd frontend && npx tsc --noEmit` | ✅ |
+| 1.5 | Vite build | `npm --prefix frontend run build` | ✅ |
+| 1.6 | Terraform validate | `terraform -chdir=infra validate` | ✅ |
+| 1.7 | Terraform format | `terraform -chdir=infra fmt -recursive -check` | ✅ |
 
 ## Phase 2: Backend Unit Tests (shared library)
 
-| # | Test | File | Status |
-|---|------|------|--------|
-| 2.1 | Config loading | `tests/test_config.py` | ✅ |
-| 2.2 | TaskMessage serialization | `tests/test_message_bus.py` | ✅ |
-| 2.3 | Auth token validation | `tests/test_auth.py` | ✅ |
-| 2.4 | CallerContext | `tests/test_auth.py` | ✅ |
-| 2.5 | Rate limiter | `tests/test_rate_limiter.py` | ✅ |
-| 2.6 | Content safety | `tests/test_content_safety.py` | ✅ |
-| 2.7 | A2A models | `tests/test_a2a.py` | ✅ |
-| 2.8 | OBO token exchange | `tests/test_obo.py` | ✅ |
-| 2.9 | Telemetry setup | `tests/test_telemetry.py` | ✅ |
+`test.sh` runs 2.1–2.9 as one pytest check (109 tests) and 2.10 separately.
+
+| # | Test | File | Tests | Status |
+|---|------|------|-------|--------|
+| 2.1 | Config loading | `tests/test_config.py` | 15 | ✅ |
+| 2.2 | TaskMessage serialization | `tests/test_message_bus.py` | 10 | ✅ |
+| 2.3 | Auth token validation and CallerContext | `tests/test_auth.py` | 12 | ✅ |
+| 2.4 | Rate limiter | `tests/test_rate_limiter.py` | 14 | ✅ |
+| 2.5 | Content safety | `tests/test_content_safety.py` | 13 | ✅ |
+| 2.6 | A2A models and client | `tests/test_a2a.py` | 17 | ✅ |
+| 2.7 | OBO token exchange | `tests/test_obo.py` | 15 | ✅ |
+| 2.8 | Telemetry setup (traces, logs, metrics exporters) | `tests/test_telemetry.py` | 7 | ✅ |
+| 2.9 | Delegation policy | `tests/test_delegation.py` | 6 | ✅ |
+| 2.10 | Pytest warnings as errors | `pytest tests/test_config.py -W error::DeprecationWarning -W error::UserWarning -W error::FutureWarning` | — | ✅ |
 
 ## Phase 3: Backend Integration Tests (mocked)
 
-| # | Test | File | Status |
-|---|------|------|--------|
-| 3.1 | AOAI client | `tests/test_aoai_client.py` | ✅ |
-| 3.2 | MCP client | `tests/test_mcp_client.py` | ✅ |
-| 3.3 | Key Vault client | `tests/test_key_vault.py` | ✅ |
-| 3.4 | MessageBusPublisher | `tests/test_message_bus_integration.py` | ✅ |
-| 3.5 | SessionConsumer | `tests/test_message_bus_integration.py` | ✅ |
-| 3.6 | AgentWorker | `tests/test_message_bus_integration.py` | ✅ |
-| 3.7 | WorkflowOrchestrator | `tests/test_message_bus_integration.py` | ✅ |
-| 3.8 | Message bus security (tracing, token verification, delegation, no user token published, stale tasks, specialist errors logged) | `tests/test_message_bus_security.py` | ✅ |
-| 3.9 | Task token sealing (AES-GCM + Key Vault wrap) | `tests/test_task_token.py` | ✅ |
+| # | Test | File | Tests | Status |
+|---|------|------|-------|--------|
+| 3.1 | AoaiClient (chat, embed, managed identity) | `tests/test_aoai_client.py` | 8 | ✅ |
+| 3.2 | McpClient (tools, OBO, no user-token fallback) | `tests/test_mcp_client.py` | 9 | ✅ |
+| 3.3 | KeyVaultClient (DefaultAzureCredential token, no token, 404, no vault URL) | `tests/test_key_vault.py` | 6 | ✅ |
+| 3.4–3.7 | Message bus integration: MessageBusPublisher, SessionConsumer (session open/lock, lock renewal, errors logged), AgentWorker, WorkflowOrchestrator, Service Bus async credential, SDK message body (byte chunks) | `tests/test_message_bus_integration.py` | 17 | ✅ |
+| 3.8 | Message bus security: trace propagation, token verification, delegation, no user token published, stale tasks, error logging, task outcome metrics, task-token security events | `tests/test_message_bus_security.py` | 20 | ✅ |
+| 3.9 | Task token sealing (AES-GCM + Key Vault wrap) | `tests/test_task_token.py` | 10 | ✅ |
+| 3.10 | Observability: redaction, security event fields, LLM metrics, auth events, user-token auth (`validate_user_token`) | `tests/test_observability.py` | 20 | ✅ |
+| 3.11 | Ingestion ACL groups: manifest names → Entra object IDs (`DOCUMENT_GROUP_IDS`), `public` kept, unmapped names fail, invalid map rejected, shipped manifest resolves | `tests/test_ingestion.py` | 9 | ✅ |
+
+Service Bus tests use SDK-shaped mocks from `tests/sb_mocks.py` (synchronous `get_subscription_receiver`, session opened by `__aenter__`, ID on `receiver.session.session_id`), so the real API's shape is enforced. Message bodies in most tests are strings; `test_receive_messages_reads_sdk_body` uses a real `ServiceBusMessage` body (an iterable of byte chunks).
 
 ## Phase 4: Agent App Tests (FastAPI TestClient)
 
-| # | Test | File | Status |
-|---|------|------|--------|
-| 4.1 | Supervisor `/` | `tests/test_supervisor.py` | ✅ |
-| 4.2 | Supervisor `/healthz` | `tests/test_supervisor.py` | ✅ |
-| 4.3 | HR specialist `/` | `tests/test_specialist_hr.py` | ✅ |
-| 4.4 | HR specialist `/healthz` | `tests/test_specialist_hr.py` | ✅ |
-| 4.5 | Research specialist `/` | `tests/test_specialist_research.py` | ✅ |
-| 4.6 | Research specialist `/healthz` | `tests/test_specialist_research.py` | ✅ |
-| 4.7 | MCP `/tools` | `tests/test_mcp_server.py` | ✅ |
-| 4.8 | MCP `/tools/call` | `tests/test_mcp_server.py` | ✅ |
-| 4.9 | MCP `/healthz` | `tests/test_mcp_server.py` | ✅ |
-| 4.10 | Agent card | `tests/test_agent_app.py` | ✅ |
+`test.sh` runs 4.1–4.10 as one pytest check (43 tests) and 4.11 separately.
+
+| # | Test | File | Tests | Status |
+|---|------|------|-------|--------|
+| 4.1–4.2 | Supervisor `/healthz`, `/a2a/tasks` (aggregation, routing fallback, no results, aggregation failure) | `tests/test_supervisor.py` | 5 | ✅ |
+| 4.3–4.4 | HR specialist `/healthz`, `/a2a/tasks` (answer, MCP error, empty search) | `tests/test_specialist_hr.py` | 4 | ✅ |
+| 4.5–4.6 | Research specialist `/healthz`, `/a2a/tasks` | `tests/test_specialist_research.py` | 4 | ✅ |
+| 4.7–4.9 | MCP server `/healthz`, `/tools`, `/tools/call` (each tool, token-only groups, moderation), `key_vault` secret policy (allow, deny, unlisted, any-user, list filtering, default deny, invalid policy), `ai_search` ACL filter (valid OData `search.in`, public-only, escaping), `web_search` Foundry agent (create, reuse, replace stale, cited answer, thread deleted on failure, not configured) | `tests/test_mcp_server.py` | 25 | ✅ |
+| 4.10 | Agent app factory: health, Agent Card, tasks, input/output moderation with security events | `tests/test_agent_app.py` | 5 | ✅ |
+| 4.11 | Gateway enforcement and caller identity | `tests/test_gateway.py` | 12 | ✅ |
 
 ## Phase 5: Frontend Tests
 
-| # | Test | File | Status |
-|---|------|------|--------|
-| 5.1 | App renders | `src/__tests__/App.test.tsx` | ✅ |
-| 5.2 | Chat input | `src/__tests__/App.test.tsx` | ✅ |
-| 5.3 | Send message | `src/__tests__/App.test.tsx` | ✅ |
-| 5.4 | Conversation history | `src/__tests__/api.test.ts` | ✅ |
-| 5.5 | Auth config | `src/__tests__/authConfig.test.ts` | ✅ |
-| 5.6 | Markdown rendering | `src/__tests__/App.test.tsx` | ✅ |
+`test.sh` runs all of these as one check: `cd frontend && npx vitest run` (26 tests, 3 files).
+
+| # | Test | File | Tests | Status |
+|---|------|------|-------|--------|
+| 5.1–5.3, 5.6 | App renders, chat input, send message, Markdown rendering | `src/__tests__/App.test.tsx` | 16 | ✅ |
+| 5.4 | API client and conversation history | `src/__tests__/api.test.ts` | 7 | ✅ |
+| 5.5 | Auth config | `src/__tests__/authConfig.test.ts` | 3 | ✅ |
 
 ## Phase 6: End-to-End Smoke Tests
 
+Last run: 2026-10-31 20:12 UTC (`./scripts/test.sh phase6`, fresh `AGENT_TOKEN`), images built 17:17–17:21 UTC — **27 passed, 0 failed, 4 skipped** (all four opt-in). Every app-traffic check passes: HR (6.14), research with Grounding with Bing Search (6.26–6.27), the document ACLs (6.28) and the delegation policy groups (6.30). `AGENT_TOKEN` defaults to `az account get-access-token --resource api://igm-pilot-agents`; ✅ pass, ❌ fail, ⏭️ skipped.
+
 | # | Test | Command | Status | Notes |
 |---|------|---------|--------|-------|
-
-
-
-
-
-
-
-
-
-
-| 6.1 | Frontend loads | `expect_http 200 $FRONTEND_URL` | ❌ | Static website is enabled but `$web` is empty (404). Fix: `make deploy-frontend` (needs Storage Blob Data Contributor on `stigmpilotweb` and `VITE_*` vars in `frontend/.env`). URL defaults to `https://stigmpilotweb.z13.web.core.windows.net/`, overridable via `FRONTEND_URL` env var |
-| 6.2 | Frontend via Front Door | `expect_http 200 $FRONTDOOR_URL` | ❌ | Same root cause as 6.1 — AFD origin is the empty static site. URL defaults to `https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net/`, overridable via `FRONTDOOR_URL` env var |
-| 6.3 | APIM gateway health | `expect_http 200 $APIM_URL/internal-status-0123456789abcdef` | ✅ | Built-in gateway status endpoint. URL defaults to `https://apim-igmpilot.azure-api.net`, overridable via `APIM_URL` env var |
-| 6.4 | Supervisor via APIM | `expect_http 401 .../supervisor/healthz` (or 200 with `AGENT_TOKEN`) | ✅ | Anonymous request gets 401 from `validate-jwt`. The `supervisor` API is token-only (`subscription_required = false`): browsers can't keep a subscription key secret. Set `AGENT_TOKEN` to test end to end. Routing fix: one `/*` operation per HTTP verb (the gateway doesn't match `method = "*"`). Supervisor ingress is external so APIM (Consumption, outside the VNet) can reach it |
-| 6.5 | Azure OpenAI via APIM | `expect_http 401 $APIM_URL/openai/deployments/<embedding>/embeddings` (POST) | ⬜ | Returns 401 when no subscription key is provided. Tests that the `aoai` API (path `/openai`) routes correctly through APIM |
-| 6.6 | AI Search via APIM | `expect_http 401 $APIM_URL/search/indexes` | ⬜ | Returns 401 when no subscription key is provided. Tests that the `search` API (path `/search`) routes correctly through APIM |
-| 6.7 | Key Vault via APIM | `expect_http 401 $APIM_URL/secrets/secrets` | ⬜ | Returns 401 when no subscription key is provided. Tests that the `key_vault` API (path `/secrets`) routes correctly through APIM |
-| 6.8 | Storage via APIM | `expect_http 401 $APIM_URL/storage/?comp=list` | ⬜ | Returns 401 when no subscription key is provided. Tests that the `storage` API (path `/storage`) routes correctly through APIM |
-| 6.9 | Service Bus topic | `az servicebus topic show -g $RG --namespace-name $SERVICEBUS_NAMESPACE --name $SERVICEBUS_TOPIC` | ✅ | Topic exists and is configured. Resource group defaults to `rg-igm-architecture-design`, namespace to `sb-igmpilot`, topic to `agent-tasks`. All overridable via env vars |
-| 6.10 | Ingestion index | `python backend/ingestion/ingest.py --verify` | ❌ | Index `hr-docs` not created yet. `--verify` is read-only and exits 1 if index is missing. Fix: `make ingest` with `az login`. Search endpoint defaults to `https://srch-igmpilot.search.windows.net`, overridable via `SEARCH_ENDPOINT` env var |
-| 6.11 | Supervisor not reachable around APIM | `expect_http 401 <supervisor>/a2a/tasks` with a valid `AGENT_TOKEN` | ⬜ | Supervisor ingress is public, so `/a2a/tasks` also requires APIM's managed identity token (`X-Gateway-Authorization`, `Gateway` app role, `REQUIRE_GATEWAY_TOKEN=true`). Skipped without `AGENT_TOKEN` |
-| 6.12 | `/openai` accepts a user token | `expect_http 200` POST embeddings with `AGENT_TOKEN` + subscription key | ⬜ | Proves the caller-rule expression in `aoai.xml.tpl` runs (a broken expression returns 500) and lets user tokens (`scp`) through. Subscription key from `APIM_SUBSCRIPTION_KEY` or `terraform output -raw apim_subscription_key`. Skipped without both |
-| 6.13 | `/openai` rejects an app token without the `Agent` role | `expect_http 403` POST embeddings with `APP_ONLY_TOKEN` + subscription key | ⬜ | `APP_ONLY_TOKEN` is a client-credentials token for `api://igm-pilot-agents` from any service principal not assigned the `Agent` role. Skipped without it |
-| 6.14 | HR question end to end | `expect_answer` POST `$APIM_URL/supervisor/a2a/tasks` with `AGENT_TOKEN` | ⬜ | Full path: supervisor OBO + sealed token, Service Bus, HR unseal, MCP search, `/openai` with HR's managed identity (`Agent` role). Fails on non-200 or the supervisor's "I encountered an issue" fallback (every specialist failed); HR container logs show which step |
-| 6.15 | App traces reach Application Insights | `expect_la_rows` on `AppRequests` where `AppRoleName endswith 'supervisor'`, last 30 min | ✅ | Proves the Azure Monitor exporter works (the earlier OTLP exporter got 404 on every batch and no test noticed). Retries up to 5 min for ingestion lag. Needs Log Analytics Reader and the `log-analytics` CLI extension |
+| 6.1 | Frontend loads | `expect_http 200 $FRONTEND_URL` | ✅ | SPA deployed with `make deploy-frontend` (needs Storage Blob Data Contributor on `stigmpilotweb`, granted by Terraform `deployer_frontend_storage`, and `frontend/.env.local`). URL defaults to `https://stigmpilotweb.z13.web.core.windows.net/`, overridable via `FRONTEND_URL` |
+| 6.2 | Frontend via Front Door | `expect_http 200 $FRONTDOOR_URL` | ✅ | Same SPA through Azure Front Door + WAF. URL defaults to `https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net/`, overridable via `FRONTDOOR_URL` |
+| 6.3 | APIM gateway health | `expect_http 200 $APIM_URL/internal-status-0123456789abcdef` | ✅ | Built-in gateway status endpoint. URL defaults to `https://apim-igmpilot.azure-api.net`, overridable via `APIM_URL` |
+| 6.4 | Supervisor via APIM | `expect_http 200 .../supervisor/healthz` with `AGENT_TOKEN` (401 without) | ✅ | The `supervisor` API is token-only (`subscription_required = false`): browsers can't keep a subscription key secret. One `/*` operation per HTTP verb (the gateway doesn't match `method = "*"`) |
+| 6.5 | Azure OpenAI via APIM | `expect_http 401 $APIM_URL/openai/deployments/<embedding>/embeddings` (POST) | ✅ | 401 without a subscription key: the `aoai` API (path `/openai`) routes through APIM |
+| 6.6 | AI Search via APIM | `expect_http 401 $APIM_URL/search/indexes` | ✅ | 401 without a subscription key: the `search` API routes through APIM |
+| 6.7 | Key Vault via APIM | `expect_http 401 $APIM_URL/secrets/secrets` | ✅ | 401 without a subscription key: the `key_vault` API (path `/secrets`) routes through APIM |
+| 6.8 | Storage via APIM | `expect_http 401 $APIM_URL/storage/?comp=list` | ✅ | 401 without a subscription key: the `storage` API routes through APIM |
+| 6.9 | Service Bus topic | `az servicebus topic show -g $RG --namespace-name $SERVICEBUS_NAMESPACE --name $SERVICEBUS_TOPIC` | ✅ | Defaults: `rg-igm-architecture-design`, `sb-igmpilot`, `agent-tasks`; overridable via env vars |
+| 6.10 | Ingestion index | `python backend/ingestion/ingest.py --verify` | ✅ | `hr-docs` has 4 documents with 1536-dimension embeddings (`make ingest`). Read-only check, exits 1 if the index is missing |
+| 6.11 | Supervisor not reachable around APIM | `expect_http 401 <supervisor>/a2a/tasks` with a valid `AGENT_TOKEN` | ✅ | Public ingress also requires APIM's managed identity token (`X-Gateway-Authorization`, `Gateway` app role). Also produces the `gateway_bypass` security event checked in 6.24 |
+| 6.12 | `/openai` accepts a user token | `expect_http 200` POST embeddings with `AGENT_TOKEN` + subscription key | ✅ | Proves the caller-rule expression in `aoai.xml.tpl` runs (a broken expression returns 500). Subscription key from `APIM_SUBSCRIPTION_KEY` or `terraform output -raw apim_subscription_key` |
+| 6.13 | `/openai` rejects an app token without the `Agent` role | `expect_http 403` POST embeddings with `APP_ONLY_TOKEN` + subscription key | ⏭️ | Needs `APP_ONLY_TOKEN`: a client-credentials token for `api://igm-pilot-agents` from a service principal without the `Agent` role (e.g. a throwaway app registration; the agents app does not require role assignment) |
+| 6.14 | HR question end to end | `expect_answer` POST `$APIM_URL/supervisor/a2a/tasks` with `AGENT_TOKEN` | ✅ | 20:12 run: answered from the HR documents. Earlier failures, all fixed: 16:29 `delegation_denied` (stale `AGENT_TOKEN` issued before the user joined the agent user groups; `test.sh` now warns), 15:31 invalid `ai_search` filter, 15:11 message body bug |
+| 6.15 | App traces reach Application Insights | `expect_la_rows` on `AppRequests` where `AppRoleName endswith 'supervisor'`, last 30 min | ✅ | Azure Monitor exporter (the earlier OTLP exporter got 404 on every batch). Retries up to 5 min for ingestion lag. Needs Log Analytics Reader and the `log-analytics` CLI extension. Skipped without `AGENT_TOKEN` (no supervisor traffic) |
 | 6.16 | Container logs reach Log Analytics | `expect_la_rows` on `ContainerAppConsoleLogs_CL` for `ca-igmpilot-supervisor`, last 30 min | ✅ | Container Apps environment log destination |
-| 6.17 | APIM requests reach Application Insights | `expect_la_rows` on `AppRequests` where `AppRoleName contains 'apim-igmpilot'`, last 30 min | ✅ | APIM logger/diagnostic. The Sentinel brute-force rule queries exactly this data |
+| 6.17 | APIM requests reach Application Insights | `expect_la_rows` on `AppRequests` where `AppRoleName contains 'apim-igmpilot'`, last 30 min | ✅ | APIM logger. The Sentinel brute-force and `/openai` rules query this data |
 | 6.18 | Sentinel onboarded | ARM `Microsoft.SecurityInsights/onboardingStates/default` on the workspace | ✅ | Read via `az rest`, no extension needed |
-| 6.19 | Sentinel analytics rules enabled | ARM `alertRules/igmpilot-apim-brute-force` and `igmpilot-waf-blocked-spike`, `properties.enabled == true` | ✅ | Both rules from `infra/modules/monitoring` |
-| 6.20 | Sentinel rule queries run | Each rule's own KQL run in the workspace over 1 day | ✅ | Sentinel does not flag a rule whose table does not exist (it just never fires); this does |
-| 6.21 | Sentinel brute-force rule fires (drill) | `SENTINEL_DRILL=1`: 25 unauthenticated requests to `/supervisor/healthz` (25 x 401), then wait up to 20 min for `APIM Brute Force Detection` in `SecurityAlert` | ⬜ | Opt-in: creates a real Sentinel alert/incident. Skipped by default |
+| 6.19 | Sentinel analytics rules enabled | ARM `alertRules/<prefix>-<rule>` for all 10 rules (`SENTINEL_RULES` in test.sh), `properties.enabled == true` | ✅ | All 10 (2 infra + 8 app, including `secret-access-denied`) enabled |
+| 6.20 | Sentinel rule queries run | Each rule's own KQL run in the workspace over 1 day | ✅ | All 10 run. Sentinel does not flag a rule whose table/column does not exist (it just never fires); this does |
+| 6.21 | Sentinel brute-force rule fires (drill) | `SENTINEL_DRILL=1`: 25 unauthenticated requests to `/supervisor/healthz` (25 x 401), then wait up to 20 min for `APIM Brute Force Detection` in `SecurityAlert` | ⏭️ | Opt-in: creates a real Sentinel alert/incident. Not run yet |
+| 6.22 | App logs reach Application Insights | `expect_la_rows` on `AppTraces` where `AppRoleName startswith 'igm-pilot.'`, last 30 min | ✅ | `AzureMonitorLogExporter` in `igm_shared/telemetry.py`. 6.22–6.24 skip without `AGENT_TOKEN`: the traffic they look for comes from 6.11 and 6.14 |
+| 6.23 | LLM token metrics arrive | `expect_la_rows` on `AppMetrics` where `Name == 'llm.tokens.total'`, last 30 min | ✅ | Supervisor routing now succeeds (the earlier 400 from `max_tokens`/`temperature=0` on `gpt-5-mini` is fixed and deployed) and records tokens |
+| 6.24 | Security events arrive | `expect_la_rows` on `AppTraces` where `Properties.event_type == 'gateway_bypass'`, last 30 min | ✅ | 6.11's direct supervisor call produced the event; Sentinel app rules depend on these events |
+| 6.25 | Azure Monitor log alerts live | ARM `scheduledQueryRules/<prefix>-<alert>` for the 6 app alerts (`LOG_ALERTS` in test.sh): enabled, and each alert's query runs | ✅ | Specialist failures/timeouts, LLM failures, token budget, app exceptions, security event spike |
+| 6.26 | Supervisor routes a web question to research | `ask_supervisor` a web question (task `smoke-research-<epoch>`), then `expect_la_rows`: the `supervisor.route` span of that task (AppDependencies, joined on OperationId) has `targets` containing `research` | ✅ | 20:12 run: the routing span of `smoke-research-<epoch>` targets `research`. (16:31 failed: it read `Published tasks to`, not logged when delegation is denied; now reads the routing span.) Proves routing is not stuck on the hr fallback. Needs Log Analytics |
+| 6.27 | Research question answered end to end | Same task: supervisor log `Session … done: results from [...]` includes `research` | ✅ | 20:12 run: research answered with a cited summary of recent JWST discoveries (NASA, ESA sources). `web_search` runs the Foundry agent `igm-pilot-web-search` with Grounding with Bing Search (`infra/modules/web_search`, no key), replacing the retired Bing Search v7 API. The first apply hit a 409 `RequestConflict` (project and model deployment written to the account at once); writes are now serialized with a retry |
+| 6.28 | Restricted HR document visible to its group | `expect_answer_matches` with `AGENT_TOKEN`: Level 3 salary question; the answer must contain a band figure (only in `compensation-bands.md`, ACL `hr-admins`) | ✅ | 20:12 run: "Level 3 (Senior) salary band: $110,000–$150,000 per year". The `AGENT_TOKEN` user is in `igm-pilot-hr-admins` (`document_group_members`) and signed in again after the apply. (16:39 failed with the stale token.) LLM answers may paraphrase: the pattern accepts `110,000` and `110k` forms |
+| 6.29 | Restricted HR document hidden from non-members | `expect_answer_lacks` with `LIMITED_TOKEN`: same question; a real answer (not the fallback) with no band figure | ⏭️ | Opt-in: `LIMITED_TOKEN` is a second user in `igm-pilot-hr-agent-users` but in no document group. Requiring a real answer stops a broken pipeline from passing |
+| 6.30 | `DELEGATION_POLICY` restricts specialists to their user groups | `expect_delegation_policy_groups`: looks up `igm-pilot-{hr,research}-agent-users` in Entra; the supervisor, hr and research `DELEGATION_POLICY` must map each specialist to exactly that group ID | ✅ | 20:12 run: supervisor, hr and research all map `hr` → `igm-pilot-hr-agent-users` and `research` → `igm-pilot-research-agent-users`. Catches an open policy (`[]`) and stale group IDs. Needs only `az` (Graph + Container Apps read). Group prefix via `AGENT_GROUP_PREFIX` |
+| 6.31 | Non-member of the agent user groups is refused | `expect_delegation_denied` with `OUTSIDER_TOKEN`: the supervisor returns its fallback (no specialist allowed) and a `delegation_denied` event with the caller's `oid` reaches Log Analytics | ⏭️ | Opt-in: `OUTSIDER_TOKEN` is a user in neither agent user group. The unit tests (`test_delegation.py`, 3.8) cover the logic; this proves the real groups and tokens enforce it |
 
+**Deploy steps used for the 20:12 run** (repeat after infrastructure or code changes):
 
-**Script fixes (Phase 6):** Replaced `curl | grep -q` pattern with `expect_http` helper to avoid `set -o pipefail` issues. Added checks for all 8 APIM APIs (6.4–6.8). All endpoint URLs are configurable via environment variables with sensible defaults from terraform outputs. Removed `activate_apim_subscriptions` workaround since Terraform now sets `state = "active"` directly.
+1. `terraform -chdir=infra apply`: Entra groups (document and agent user groups, members from `infra/terraform.tfvars`), `DELEGATION_POLICY`, and the web search module (Foundry account `aif-igmpilot`, project `web-search`, `gpt-4.1-mini` deployment, Bing grounding resource and connection, custom agent-runner role for the MCP identity).
+2. `make ingest`: writes the document ACLs with the group object IDs.
+3. `make acr-build`, `make rollout`, then `make min-replicas` (the apply resets hr/research to 0).
+4. `unset AGENT_TOKEN` (or sign in again) so the token carries the new groups, then `./scripts/test.sh phase6`. Optional: `APP_ONLY_TOKEN` (6.13), `SENTINEL_DRILL=1` (6.21), `LIMITED_TOKEN` (6.29), `OUTSIDER_TOKEN` (6.31).
+
+**Document ACL groups (deployed):** the manifest's ACLs used group *names* (`hr-admins`, `people-managers`) while tokens carry group *object IDs*, so restricted documents matched no user. Terraform now owns the groups (`infra/modules/identity/document_groups.tf`), and `make ingest` stores their object IDs (`document_group_ids` output); an unmapped name stops ingestion. 6.28 confirms a member sees the restricted document; 6.29 (non-member) still needs a second user.
+
+An earlier run from a terminal without `AGENT_TOKEN` failed 6.15 and 6.22–6.24 after 5 minutes each: 6.11 and 6.14 were skipped, so no app traffic was sent. `test.sh` now gets the token from the Azure CLI, and skips those checks if it can't.
+
+**Bugs found by Phase 6 and fixed** (each was hidden by catch-all error handling, no logging, or broken trace export):
+
+| Area | Symptom | Cause | Fix |
+|---|---|---|---|
+| Images | Deployed apps ran old code | `az acr build --image "$1:latest"` in zsh: `:l` is a modifier, images were pushed to `…atest` repos | Quote as `"${1}:latest"`; check `lastUpdateTime` before rolling out |
+| Content Safety | 500 `Name or service not known` | Endpoint built from the account name, but the account had no custom subdomain | `custom_subdomain_name` (needed for Entra auth too) + use the account's `endpoint` |
+| Service Bus | 500 `AccessToken can't be used in 'await'` | Sync `DefaultAzureCredential` passed to the aio client | `_AsyncCredential` adapter (no `aiohttp`) |
+| Service Bus | Supervisor timed out, specialists never received | `await` on the non-async `get_subscription_receiver()`, no `NEXT_AVAILABLE_SESSION`, `receiver.session_id` does not exist | `_open_session()` opens the receiver to lock the session; `session_id_of()`; tests use SDK-shaped mocks (`tests/sb_mocks.py`) |
+| Service Bus | 500 `SessionLockLostError` | 1-minute session lock, 2-minute reply wait | `AutoLockRenewer` (5 min); workers wait 30 s for a session |
+| Telemetry | No traces ever reached App Insights | OTLP sent to the App Insights ingestion endpoint (404) | Azure Monitor exporters for traces, logs and metrics |
+| Monitoring | Saved searches/queries returned nothing or failed | Wrong `AppRoleName` (`ca-…`), metric never sent, `clientIP` vs `ClientIP`, missing Front Door columns | Rewritten against the real schema; all 42 module queries run in the workspace |
+| Supervisor | Routing always defaulted to hr | `gpt-5-mini` rejects `max_tokens`/`temperature=0` (400) | Parameters removed, fallback logged |
+| MCP `web_search` | Research could never answer | Bing Search v7 retired (August 2025); no key configured | Foundry agent with Grounding with Bing Search, all infrastructure in Terraform (`modules/web_search`), MCP identity with a custom least-privilege role, threads deleted after each search; 6 new tests |
+| Delegation policy | Every signed-in user could use every specialist | `DELEGATION_POLICY` was `{"hr": [], "research": []}` (open) | Terraform user group per specialist; policy built from their IDs (members only) |
+| Document ACLs | Restricted documents visible to no one | Manifest ACLs held group names; tokens carry object IDs; no such groups existed | Terraform document groups (authoritative membership); ingest maps names → IDs and fails on unmapped names |
+| Ingestion | `make ingest` crashed uploading to blob storage | Blob metadata is sent as HTTP headers (ASCII only); a title has an em dash | Title percent-encoded on upload, decoded by MCP `storage_docs` |
+| Service Bus | Every task dead-lettered silently; 6.14 timed out | `json.loads(str(sb_msg.body))`: the SDK's `body` is a generator of byte chunks | `message_text()` joins the chunks; parse failures logged; regression test with a real SDK body |
+| MCP `ai_search` | Every HR search 500 (Search 400 `')' or ',' expected`) | `search.in(g, ''a','b'')`: each value quoted inside the single literal | One comma-separated literal; quotes escaped, IDs with commas dropped; filter tests |
+
+**Script fixes (Phase 6):** Replaced `curl | grep -q` pattern with `expect_http` helper to avoid `set -o pipefail` issues. All endpoint URLs are configurable via environment variables with defaults from terraform outputs. Log Analytics checks (`expect_la_rows`) retry for ingestion lag; Sentinel and alert checks read ARM via `az rest`. `AGENT_TOKEN` defaults to an Azure CLI token; checks that depend on authenticated traffic skip without one.
 
 ## Test Framework Setup
 
@@ -116,6 +162,14 @@
 - `asyncio_default_fixture_loop_scope = "function"` set in `pyproject.toml` to suppress `PytestDeprecationWarning`
 - `StarletteDeprecationWarning` suppressed in `pyproject.toml` filterwarnings (httpx2 not yet available)
 - `@app.on_event("startup")` replaced with `lifespan` context manager in all agent apps to suppress `DeprecationWarning`
+- `tests/sb_mocks.py`: Service Bus mocks shaped like the real aio SDK (an `AsyncMock` for `get_subscription_receiver` once hid a production `TypeError`)
+- Observability assertions use `caplog` on record attributes (`event_type`, `prompt_redacted`, ...), which are the AppTraces Properties that Sentinel rules and alerts query
+
+### End-to-end (Phase 6)
+- Needs `az login` (`AGENT_TOKEN` defaults to an Azure CLI token for `api://igm-pilot-agents`), Log Analytics Reader on `log-igmpilot`, and the `log-analytics` CLI extension
+- Optional: `APP_ONLY_TOKEN` (6.13), `SENTINEL_DRILL=1` (6.21, creates a real Sentinel alert), `LIMITED_TOKEN` (6.29: user in `igm-pilot-hr-agent-users`, no document group), `OUTSIDER_TOKEN` (6.31: user in no agent user group). Get extra users' tokens in a separate CLI profile: `AZURE_CONFIG_DIR=$(mktemp -d) sh -c 'az login && az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv'`
+- Not covered end to end: the MCP `storage_docs` and `key_vault` tools. No specialist calls them, MCP has internal ingress only, and the Azure CLI cannot get a token for the MCP API, so they are tested only with mocks (4.7–4.9)
+- Specialists must have at least 1 replica (`--min-replicas 1`): they pull tasks from Service Bus and have no queue-based scale rule
 
 ### Frontend (`frontend/src/__tests__/`)
 - `vitest` + `@testing-library/react` + `@testing-library/jest-dom`

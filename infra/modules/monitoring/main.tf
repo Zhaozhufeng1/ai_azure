@@ -18,6 +18,9 @@ variable "frontdoor_profile_id" { type = string }
 variable "frontend_storage_primary_web_endpoint" { type = string }
 variable "apim_gateway_health_url" { type = string }
 variable "contact_emails" { type = list(string) }
+variable "servicebus_namespace_id" { type = string }
+# Hourly LLM token budget (all agents) for the token-budget alert.
+variable "llm_token_budget_per_hour" { type = number }
 
 # --- Action Group ---
 
@@ -442,18 +445,392 @@ resource "azurerm_sentinel_alert_rule_scheduled" "waf_blocked_spike" {
   trigger_threshold          = 0
 }
 
+# --- Log Search Alerts on application telemetry ---
+# Metric names and fields come from igm_shared/telemetry.py.
+
+locals {
+  app_alerts = {
+    specialist_failures = {
+      description = "Specialist tasks failing (error, unauthorized, expired or crashed)"
+      severity    = 2
+      window      = "PT15M"
+      threshold   = 5
+      measure     = "Failures"
+      query       = <<-KQL
+        AppMetrics
+        | where Name == "agent.tasks"
+        | where tostring(Properties.outcome) != "success"
+        | summarize Failures = sum(Sum)
+      KQL
+    }
+    specialist_timeouts = {
+      description = "Supervisor timing out waiting for specialists (Service Bus delivery or worker down)"
+      severity    = 2
+      window      = "PT15M"
+      threshold   = 3
+      measure     = "Timeouts"
+      query       = <<-KQL
+        AppMetrics
+        | where Name == "agent.fanout.results"
+        | where tostring(Properties.outcome) == "timeout"
+        | summarize Timeouts = sum(Sum)
+      KQL
+    }
+    llm_failures = {
+      description = "Azure OpenAI calls failing (APIM 401/403/429, model errors, timeouts)"
+      severity    = 2
+      window      = "PT15M"
+      threshold   = 5
+      measure     = "Failed"
+      query       = <<-KQL
+        AppMetrics
+        | where Name == "llm.request.duration"
+        | where tostring(Properties.success) == "false"
+        | summarize Failed = sum(ItemCount)
+      KQL
+    }
+    llm_token_budget = {
+      description = "LLM token use over the hourly budget"
+      severity    = 3
+      window      = "PT1H"
+      threshold   = var.llm_token_budget_per_hour
+      measure     = "Tokens"
+      query       = <<-KQL
+        AppMetrics
+        | where Name == "llm.tokens.total"
+        | summarize Tokens = sum(Sum)
+      KQL
+    }
+    app_exceptions = {
+      description = "Unhandled exceptions in the agents or MCP server"
+      severity    = 3
+      window      = "PT15M"
+      threshold   = 10
+      measure     = "Exceptions"
+      query       = <<-KQL
+        AppExceptions
+        | where AppRoleName startswith "${local.app_role_prefix}"
+        | summarize Exceptions = count()
+      KQL
+    }
+    security_event_spike = {
+      description = "Spike in application security events (see Sentinel incidents for specifics)"
+      severity    = 3
+      window      = "PT15M"
+      threshold   = 50
+      measure     = "Events"
+      query       = <<-KQL
+        ${local.kql_security_events}
+        | summarize Events = count()
+      KQL
+    }
+  }
+}
+
+resource "azurerm_monitor_scheduled_query_rules_alert_v2" "app" {
+  for_each = local.app_alerts
+
+  name                    = "${var.name_prefix}-${replace(each.key, "_", "-")}"
+  resource_group_name     = var.resource_group_name
+  location                = var.location
+  scopes                  = [var.log_analytics_id]
+  description             = each.value.description
+  severity                = each.value.severity
+  evaluation_frequency    = each.value.window == "PT1H" ? "PT15M" : "PT5M"
+  window_duration         = each.value.window
+  auto_mitigation_enabled = true
+  tags                    = var.tags
+
+  criteria {
+    query                   = each.value.query
+    time_aggregation_method = "Total"
+    metric_measure_column   = each.value.measure
+    operator                = "GreaterThan"
+    threshold               = each.value.threshold
+
+    failing_periods {
+      minimum_failing_periods_to_trigger_alert = 1
+      number_of_evaluation_periods             = 1
+    }
+  }
+
+  action {
+    action_groups = [azurerm_monitor_action_group.main.id]
+  }
+}
+
+# --- Service Bus ---
+# Operational logs only: no message bodies (which carry sealed task tokens).
+
+resource "azurerm_monitor_diagnostic_setting" "servicebus" {
+  name                       = "ds-${var.name_prefix}-servicebus"
+  target_resource_id         = var.servicebus_namespace_id
+  log_analytics_workspace_id = var.log_analytics_id
+  enabled_log {
+    category = "OperationalLogs"
+  }
+  metric {
+    category = "AllMetrics"
+    enabled  = true
+  }
+}
+
+resource "azurerm_monitor_metric_alert" "servicebus_dead_letters" {
+  name                = "${var.name_prefix}-servicebus-dead-letters"
+  resource_group_name = var.resource_group_name
+  scopes              = [var.servicebus_namespace_id]
+  description         = "Messages in a dead-letter queue: unauthorized, crashed or expired tasks"
+  frequency           = "PT5M"
+  severity            = 3
+  window_size         = "PT15M"
+  criteria {
+    metric_namespace = "Microsoft.ServiceBus/namespaces"
+    metric_name      = "DeadletteredMessages"
+    aggregation      = "Maximum"
+    operator         = "GreaterThan"
+    threshold        = 0
+  }
+  action { action_group_id = azurerm_monitor_action_group.main.id }
+}
+
+resource "azurerm_monitor_metric_alert" "servicebus_backlog" {
+  name                = "${var.name_prefix}-servicebus-backlog"
+  resource_group_name = var.resource_group_name
+  scopes              = [var.servicebus_namespace_id]
+  description         = "Tasks piling up: specialists not receiving (scaled to zero or failing)"
+  frequency           = "PT5M"
+  severity            = 2
+  window_size         = "PT15M"
+  criteria {
+    metric_namespace = "Microsoft.ServiceBus/namespaces"
+    metric_name      = "ActiveMessages"
+    aggregation      = "Maximum"
+    operator         = "GreaterThan"
+    threshold        = 20
+  }
+  action { action_group_id = azurerm_monitor_action_group.main.id }
+}
+
+# --- Sentinel: application security rules ---
+# Built on security events from igm_shared.telemetry.security_event() (AppTraces).
+# Entities map the caller (Entra object ID) and IP so incidents link to them.
+
+locals {
+  sentinel_app_rules = {
+    task_token_tampering = {
+      display_name = "IGM: Task token tampering"
+      description  = "A specialist could not open a sealed task token: tampering, replay or a forged Service Bus message. Any occurrence is suspicious."
+      severity     = "High"
+      frequency    = "PT5M"
+      period       = "PT5M"
+      tactics      = ["CredentialAccess", "DefenseEvasion"]
+      query        = <<-KQL
+        ${local.kql_security_events}
+        | where EventType == "task_token_invalid"
+        | extend CallerOid = tostring(Properties.claimed_caller_oid), TaskId = tostring(Properties.task_id)
+        | project TimeGenerated, Agent, Reason, CallerOid, TaskId, ClientIp
+      KQL
+    }
+    gateway_bypass = {
+      display_name = "IGM: Supervisor called around APIM"
+      description  = "Repeated calls to the supervisor's public ingress without APIM's gateway token."
+      severity     = "Medium"
+      frequency    = "PT5M"
+      period       = "PT15M"
+      tactics      = ["DefenseEvasion", "InitialAccess"]
+      query        = <<-KQL
+        ${local.kql_security_events}
+        | where EventType == "gateway_bypass"
+        | summarize Attempts = count(), Reasons = make_set(Reason, 5), CallerOid = take_any(CallerOid) by ClientIp
+        | where Attempts >= 3
+      KQL
+    }
+    token_rejections = {
+      display_name = "IGM: Burst of rejected tokens"
+      description  = "Many invalid, expired or app-only tokens from one IP: token guessing or replay."
+      severity     = "Medium"
+      frequency    = "PT5M"
+      period       = "PT15M"
+      tactics      = ["CredentialAccess"]
+      query        = <<-KQL
+        ${local.kql_security_events}
+        | where EventType in ("token_rejected", "app_token_as_user", "task_token_rejected")
+        | summarize Attempts = count(), Reasons = make_set(Reason, 5), CallerOid = take_any(CallerOid) by ClientIp
+        | where Attempts > 10
+      KQL
+    }
+    delegation_denials = {
+      display_name = "IGM: Repeated delegation denials"
+      description  = "A user repeatedly asks for specialists their groups do not allow: probing for access."
+      severity     = "Medium"
+      frequency    = "PT15M"
+      period       = "PT1H"
+      tactics      = ["PrivilegeEscalation", "Discovery"]
+      query        = <<-KQL
+        ${local.kql_security_events}
+        | where EventType == "delegation_denied"
+        | summarize Denials = count(), Targets = make_set(tostring(Properties.target), 5), ClientIp = take_any(ClientIp) by CallerOid
+        | where Denials >= 5
+      KQL
+    }
+    harmful_content = {
+      display_name = "IGM: Repeated harmful content from a user"
+      description  = "Content Safety blocked several prompts or tool inputs from the same user: possible abuse or jailbreak attempts."
+      severity     = "Medium"
+      frequency    = "PT15M"
+      period       = "PT1H"
+      tactics      = ["Execution"]
+      query        = <<-KQL
+        ${local.kql_security_events}
+        | where EventType == "content_blocked"
+        | where tostring(Properties.direction) != "output"
+        | summarize Blocks = count(), Categories = make_set(tostring(Properties.categories), 5), ClientIp = take_any(ClientIp) by CallerOid
+        | where Blocks >= 3
+      KQL
+    }
+    rate_limit_abuse = {
+      display_name = "IGM: Sustained rate limiting of a user"
+      description  = "A user hit the per-user rate limit many times: scripted use or denial of wallet."
+      severity     = "Low"
+      frequency    = "PT15M"
+      period       = "PT1H"
+      tactics      = ["Impact"]
+      query        = <<-KQL
+        ${local.kql_security_events}
+        | where EventType == "rate_limited"
+        | summarize Hits = count(), ClientIp = take_any(ClientIp) by CallerOid
+        | where Hits > 20
+      KQL
+    }
+    secret_access_denied = {
+      display_name = "IGM: Repeated Key Vault secret access denials"
+      description  = "A user repeatedly asks the MCP key_vault tool for secrets their groups may not read: probing for credentials."
+      severity     = "Medium"
+      frequency    = "PT15M"
+      period       = "PT1H"
+      tactics      = ["CredentialAccess", "Discovery"]
+      query        = <<-KQL
+        ${local.kql_security_events}
+        | where EventType == "secret_access_denied"
+        | summarize Denials = count(), Secrets = make_set(tostring(Properties.secret_name), 10), ClientIp = take_any(ClientIp) by CallerOid
+        | where Denials >= 3
+      KQL
+    }
+    openai_unauthorized = {
+      display_name = "IGM: Unauthorized Azure OpenAI callers"
+      description  = "APIM rejected many /openai calls with 403: a valid tenant token without the Agent role or a user scope is trying to use the models."
+      severity     = "Medium"
+      frequency    = "PT5M"
+      period       = "PT15M"
+      tactics      = ["Impact", "CredentialAccess"]
+      query        = <<-KQL
+        AppRequests
+        | where AppRoleName contains "${local.apim_role}"
+        | where Url has "/openai/" and ResultCode == "403"
+        | summarize Rejections = count() by bin(TimeGenerated, 5m)
+        | where Rejections > 10
+        | extend CallerOid = "", ClientIp = ""
+      KQL
+    }
+  }
+}
+
+resource "azurerm_sentinel_alert_rule_scheduled" "app" {
+  for_each = local.sentinel_app_rules
+
+  name                       = "${var.name_prefix}-${replace(each.key, "_", "-")}"
+  log_analytics_workspace_id = var.log_analytics_id
+  display_name               = each.value.display_name
+  description                = each.value.description
+  severity                   = each.value.severity
+  enabled                    = true
+  query_frequency            = each.value.frequency
+  query_period               = each.value.period
+  trigger_operator           = "GreaterThan"
+  trigger_threshold          = 0
+  tactics                    = each.value.tactics
+  query                      = each.value.query
+  depends_on                 = [azurerm_sentinel_log_analytics_workspace_onboarding.sentinel]
+
+  entity_mapping {
+    entity_type = "Account"
+    field_mapping {
+      identifier  = "AadUserId"
+      column_name = "CallerOid"
+    }
+  }
+
+  entity_mapping {
+    entity_type = "IP"
+    field_mapping {
+      identifier  = "Address"
+      column_name = "ClientIp"
+    }
+  }
+}
+
+# --- Shared KQL ---
+# The Python apps report as AppRoleName "igm-pilot.<service>" (service.namespace
+# + service.name in igm_shared/telemetry.py); APIM as "apim-<prefix> <region>".
+# Security events are AppTraces written by igm_shared.telemetry.security_event().
+
+locals {
+  app_role_prefix = "igm-pilot."
+  apim_role       = "apim-${var.name_prefix}"
+
+  kql_security_events = <<-KQL
+    AppTraces
+    | where AppRoleName startswith "${local.app_role_prefix}"
+    | where tostring(Properties.event_category) == "security"
+    | extend EventType = tostring(Properties.event_type),
+             Reason = tostring(Properties.reason),
+             CallerOid = tostring(Properties.caller_oid),
+             ClientIp = tostring(Properties.client_ip),
+             Agent = tostring(Properties.agent)
+  KQL
+}
+
 # --- Saved Searches ---
 
 resource "azurerm_log_analytics_saved_search" "agent_traces" {
   name                       = "${var.name_prefix}-agent-traces"
   log_analytics_workspace_id = var.log_analytics_id
   category                   = "IGM Pilot"
-  display_name               = "Agent Conversation Traces"
+  display_name               = "Agent Logs"
   query                      = <<-QUERY
     AppTraces
-    | where AppRoleName startswith "ca-${var.name_prefix}"
-    | where Message contains "agent" or Message contains "conversation"
-    | project TimeGenerated, AppRoleName, Message, SeverityLevel
+    | where AppRoleName startswith "${local.app_role_prefix}"
+    | project TimeGenerated, AppRoleName, SeverityLevel, Message, OperationId, Properties
+    | order by TimeGenerated desc
+  QUERY
+}
+
+resource "azurerm_log_analytics_saved_search" "conversations" {
+  name                       = "${var.name_prefix}-conversations"
+  log_analytics_workspace_id = var.log_analytics_id
+  category                   = "IGM Pilot"
+  display_name               = "Agent Conversations (redacted)"
+  query                      = <<-QUERY
+    AppTraces
+    | where AppRoleName startswith "${local.app_role_prefix}"
+    | where tostring(Properties.event_category) == "conversation"
+    | project TimeGenerated, AppRoleName, OperationId,
+              TaskId = tostring(Properties.task_id),
+              CallerOid = tostring(Properties.caller_oid),
+              Prompt = tostring(Properties.prompt_redacted),
+              Answer = tostring(Properties.answer_redacted)
+    | order by TimeGenerated desc
+  QUERY
+}
+
+resource "azurerm_log_analytics_saved_search" "security_events" {
+  name                       = "${var.name_prefix}-security-events"
+  log_analytics_workspace_id = var.log_analytics_id
+  category                   = "IGM Pilot"
+  display_name               = "Application Security Events"
+  query                      = <<-QUERY
+    ${local.kql_security_events}
+    | project TimeGenerated, EventType, Reason, CallerOid, ClientIp, Agent, SeverityLevel, Properties
     | order by TimeGenerated desc
   QUERY
 }
@@ -465,9 +842,10 @@ resource "azurerm_log_analytics_saved_search" "token_usage" {
   display_name               = "Token Consumption by Agent"
   query                      = <<-QUERY
     AppMetrics
-    | where AppRoleName startswith "ca-${var.name_prefix}"
     | where Name == "llm.tokens.total"
-    | summarize TotalTokens = sum(Value) by AppRoleName, bin(TimeGenerated, 1h)
+    | summarize TotalTokens = sum(Sum)
+        by Agent = tostring(Properties.agent), Deployment = tostring(Properties.deployment),
+           bin(TimeGenerated, 1h)
     | order by TimeGenerated desc
   QUERY
 }
@@ -480,7 +858,7 @@ resource "azurerm_log_analytics_saved_search" "waf_activity" {
   query                      = <<-QUERY
     AzureDiagnostics
     | where Category == "FrontDoorWebApplicationFirewallLog"
-    | project TimeGenerated, ClientIP = clientIP_s, Action = action_s, RuleName = ruleName_s, PolicyName = policyName_s, Details = details_msg_s
+    | project TimeGenerated, ClientIP = column_ifexists("clientIP_s", ""), Action = column_ifexists("action_s", ""), RuleName = column_ifexists("ruleName_s", ""), PolicyName = column_ifexists("policyName_s", ""), Details = column_ifexists("details_msg_s", "")
     | order by TimeGenerated desc
   QUERY
 }
@@ -493,10 +871,10 @@ resource "azurerm_log_analytics_saved_search" "frontdoor_traffic" {
   query                      = <<-QUERY
     AzureDiagnostics
     | where Category == "FrontDoorAccessLog"
-    | project TimeGenerated, ClientIP = clientIP_s, Method = httpMethod_s,
-              Protocol = protocol_s, StatusCode = httpStatusCode_d,
-              Url = requestUri_s, OriginResponse = originResponseStatusCode_d,
-              WAFAction = wafAction_s
+    | project TimeGenerated, ClientIP = column_ifexists("clientIP_s", ""), Method = column_ifexists("httpMethod_s", ""),
+              Protocol = column_ifexists("protocol_s", ""), StatusCode = column_ifexists("httpStatusCode_d", real(null)),
+              Url = column_ifexists("requestUri_s", ""), OriginResponse = column_ifexists("originResponseStatusCode_d", real(null)),
+              WAFAction = column_ifexists("wafAction_s", "")
     | order by TimeGenerated desc
   QUERY
 }
@@ -508,7 +886,7 @@ resource "azurerm_log_analytics_saved_search" "apim_errors" {
   display_name               = "APIM Errors (4xx & 5xx)"
   query                      = <<-QUERY
     AppRequests
-    | where AppRoleName contains "apim-${var.name_prefix}"
+    | where AppRoleName contains "${local.apim_role}"
     | where Success == false
     | project TimeGenerated, Name, ResultCode, Url, DurationMs, Id
     | order by TimeGenerated desc
@@ -522,7 +900,7 @@ resource "azurerm_log_analytics_saved_search" "apim_latency" {
   display_name               = "APIM Slow Requests (>3s)"
   query                      = <<-QUERY
     AppRequests
-    | where AppRoleName contains "apim-${var.name_prefix}"
+    | where AppRoleName contains "${local.apim_role}"
     | where DurationMs > 3000
     | project TimeGenerated, Name, ResultCode, DurationMs, Url
     | order by DurationMs desc
@@ -536,7 +914,7 @@ resource "azurerm_log_analytics_saved_search" "apim_traffic" {
   display_name               = "APIM Traffic by API"
   query                      = <<-QUERY
     AppRequests
-    | where AppRoleName contains "apim-${var.name_prefix}"
+    | where AppRoleName contains "${local.apim_role}"
     | summarize RequestCount = count(), AvgDuration = avg(DurationMs), ErrorCount = countif(Success == false) by Name, bin(TimeGenerated, 1h)
     | order by TimeGenerated desc
   QUERY
@@ -549,31 +927,109 @@ resource "azurerm_log_analytics_saved_search" "apim_auth_failures" {
   display_name               = "APIM Auth Failures (401/403)"
   query                      = <<-QUERY
     AppRequests
-    | where AppRoleName contains "apim-${var.name_prefix}"
+    | where AppRoleName contains "${local.apim_role}"
     | where ResultCode in ("401", "403")
-    | project TimeGenerated, Name, ResultCode, Url, IpAddress = clientIP
+    | project TimeGenerated, Name, ResultCode, Url, IpAddress = ClientIP
     | order by TimeGenerated desc
   QUERY
 }
 
 # --- Workbook ---
+# Every panel queries the Log Analytics workspace (App Insights is
+# workspace-based, so app telemetry, APIM, WAF and Sentinel data are all there).
+
+locals {
+  workbook_panels = [
+    { title = "Requests by app", viz = "timechart", query = <<-KQL
+        AppRequests
+        | where AppRoleName startswith "${local.app_role_prefix}" or AppRoleName contains "${local.apim_role}"
+        | summarize Requests = count() by AppRoleName, bin(TimeGenerated, 15m)
+      KQL
+    },
+    { title = "Failed requests by app", viz = "timechart", query = <<-KQL
+        AppRequests
+        | where AppRoleName startswith "${local.app_role_prefix}" or AppRoleName contains "${local.apim_role}"
+        | where Success == false
+        | summarize Failures = count() by AppRoleName, bin(TimeGenerated, 15m)
+      KQL
+    },
+    { title = "LLM tokens by agent", viz = "timechart", query = <<-KQL
+        AppMetrics
+        | where Name == "llm.tokens.total"
+        | summarize Tokens = sum(Sum) by Agent = tostring(Properties.agent), bin(TimeGenerated, 1h)
+      KQL
+    },
+    { title = "LLM average latency (ms) by agent", viz = "timechart", query = <<-KQL
+        AppMetrics
+        | where Name == "llm.request.duration"
+        | summarize AvgMs = sum(Sum) / sum(ItemCount) by Agent = tostring(Properties.agent), bin(TimeGenerated, 15m)
+      KQL
+    },
+    { title = "Specialist task outcomes", viz = "barchart", query = <<-KQL
+        AppMetrics
+        | where Name == "agent.tasks"
+        | summarize Tasks = sum(Sum) by Subscription = tostring(Properties.subscription), Outcome = tostring(Properties.outcome)
+      KQL
+    },
+    { title = "Supervisor results per specialist", viz = "barchart", query = <<-KQL
+        AppMetrics
+        | where Name == "agent.fanout.results"
+        | summarize Results = sum(Sum) by Target = tostring(Properties.target), Outcome = tostring(Properties.outcome)
+      KQL
+    },
+    { title = "Security events by type", viz = "timechart", query = <<-KQL
+        ${local.kql_security_events}
+        | summarize Events = count() by EventType, bin(TimeGenerated, 15m)
+      KQL
+    },
+    { title = "Latest security events", viz = "table", query = <<-KQL
+        ${local.kql_security_events}
+        | project TimeGenerated, EventType, Reason, CallerOid, ClientIp, Agent
+        | top 50 by TimeGenerated desc
+      KQL
+    },
+    { title = "Sentinel incidents", viz = "table", query = <<-KQL
+        SecurityIncident
+        | summarize arg_max(TimeGenerated, *) by IncidentNumber
+        | project TimeGenerated, IncidentNumber, Title, Severity, Status
+        | top 50 by TimeGenerated desc
+      KQL
+    },
+  ]
+}
 
 resource "azurerm_application_insights_workbook" "igm_operations" {
-  name                = uuid()
+  # Stable GUID: uuid() would replace the workbook on every apply.
+  name                = uuidv5("url", "https://igm-pilot/${var.name_prefix}/workbook/operations")
   resource_group_name = var.resource_group_name
   location            = var.location
   display_name        = "IGM Pilot Operations Dashboard"
+  source_id           = lower(var.log_analytics_id)
   data_json = jsonencode({
     version = "Notebook/1.0"
-    items = [
-      {
+    items = concat(
+      [{
         type    = 1
-        content = { json = "## IGM Pilot Operations Dashboard\n\n### Overview\nThis workbook provides a consolidated view of all IGM Pilot services, including agent health, API performance, token consumption, and security events." }
         name    = "header"
-      }
-    ]
+        content = { json = "## IGM Pilot Operations\nAgent health, LLM usage, specialist outcomes and security events (app telemetry, APIM and Sentinel)." }
+      }],
+      [for i, p in local.workbook_panels : {
+        type = 3
+        name = "panel-${i}"
+        content = {
+          version                 = "KqlItem/1.0"
+          title                   = p.title
+          query                   = p.query
+          size                    = 0
+          visualization           = p.viz
+          timeContext             = { durationMs = 86400000 }
+          queryType               = 0
+          resourceType            = "microsoft.operationalinsights/workspaces"
+          crossComponentResources = [var.log_analytics_id]
+        }
+      }]
+    )
     fallbackResourceIds = [var.log_analytics_id]
-    fromTemplateId      = "sentinel-Workbook"
     "$schema"           = "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
   })
   tags = var.tags
@@ -641,84 +1097,125 @@ resource "azurerm_log_analytics_query_pack" "igm" {
   tags                = var.tags
 }
 
-resource "azurerm_log_analytics_query_pack_query" "agent_performance" {
-  name          = uuid()
-  query_pack_id = azurerm_log_analytics_query_pack.igm.id
-  display_name  = "Agent Performance Summary"
-  categories    = ["monitor"]
-  description   = "Shows request count, error rate, and average duration per agent"
-  body          = <<-QUERY
-    AppRequests
-    | where AppRoleName startswith "ca-${var.name_prefix}"
-    | summarize RequestCount = count(), ErrorCount = countif(Success == false), ErrorRate = (countif(Success == false) * 100.0) / count(), AvgDurationMs = avg(DurationMs), P95DurationMs = percentile(DurationMs, 95), MaxDurationMs = max(DurationMs) by AppRoleName, bin(TimeGenerated, 1h)
-    | order by TimeGenerated desc
-  QUERY
+# Query pack queries need GUID names; uuidv5 keeps them stable across applies.
+locals {
+  pack_queries = {
+    agent_performance = {
+      display_name = "Agent Performance Summary"
+      categories   = ["monitor"]
+      description  = "Request count, error rate and duration per agent"
+      body         = <<-KQL
+        AppRequests
+        | where AppRoleName startswith "${local.app_role_prefix}"
+        | summarize RequestCount = count(), ErrorCount = countif(Success == false),
+                    ErrorRate = (countif(Success == false) * 100.0) / count(),
+                    AvgDurationMs = avg(DurationMs), P95DurationMs = percentile(DurationMs, 95),
+                    MaxDurationMs = max(DurationMs)
+            by AppRoleName, bin(TimeGenerated, 1h)
+        | order by TimeGenerated desc
+      KQL
+    }
+    token_consumption = {
+      display_name = "Token Consumption by Agent"
+      categories   = ["monitor"]
+      description  = "LLM tokens (prompt, completion, total) per agent and deployment"
+      body         = <<-KQL
+        AppMetrics
+        | where Name in ("llm.tokens.total", "llm.tokens.prompt", "llm.tokens.completion")
+        | summarize Tokens = sum(Sum)
+            by Name, Agent = tostring(Properties.agent), Deployment = tostring(Properties.deployment),
+               bin(TimeGenerated, 1h)
+        | order by TimeGenerated desc
+      KQL
+    }
+    llm_latency = {
+      display_name = "LLM Latency and Failures"
+      categories   = ["monitor"]
+      description  = "Azure OpenAI call latency and failure count per agent"
+      body         = <<-KQL
+        AppMetrics
+        | where Name == "llm.request.duration"
+        | summarize Calls = sum(ItemCount), AvgMs = sum(Sum) / sum(ItemCount), MaxMs = max(Max),
+                    Failed = sumif(ItemCount, tostring(Properties.success) == "false")
+            by Agent = tostring(Properties.agent), Operation = tostring(Properties.operation),
+               bin(TimeGenerated, 1h)
+        | order by TimeGenerated desc
+      KQL
+    }
+    specialist_outcomes = {
+      display_name = "Specialist Task Outcomes"
+      categories   = ["monitor"]
+      description  = "Tasks per specialist by outcome (success, error, unauthorized, expired, crashed)"
+      body         = <<-KQL
+        AppMetrics
+        | where Name == "agent.tasks"
+        | summarize Tasks = sum(Sum)
+            by Subscription = tostring(Properties.subscription), Outcome = tostring(Properties.outcome),
+               bin(TimeGenerated, 1h)
+        | order by TimeGenerated desc
+      KQL
+    }
+    security_events = {
+      display_name = "Security Events Summary"
+      categories   = ["security"]
+      description  = "App security events, APIM auth failures and WAF blocks"
+      body         = <<-KQL
+        union (
+          ${local.kql_security_events}
+          | project TimeGenerated, Source = "App", EventType, Detail = Reason, CallerOid, IpAddress = ClientIp
+        ), (
+          AppRequests
+          | where AppRoleName contains "${local.apim_role}"
+          | where ResultCode in ("401", "403")
+          | project TimeGenerated, Source = "APIM", EventType = strcat("APIM_", ResultCode),
+                    Detail = Url, CallerOid = "", IpAddress = ClientIP
+        ), (
+          AzureDiagnostics
+          | where Category == "FrontDoorWebApplicationFirewallLog"
+          | project TimeGenerated, Source = "WAF", EventType = "WAF_Blocked",
+                    Detail = strcat(column_ifexists("action_s", ""), " - ", column_ifexists("ruleName_s", "")), CallerOid = "", IpAddress = column_ifexists("clientIP_s", "")
+        )
+        | order by TimeGenerated desc
+      KQL
+    }
+    content_safety = {
+      display_name = "Content Safety Moderation Events"
+      categories   = ["security"]
+      description  = "Inputs blocked and answers censored by Content Safety (text redacted)"
+      body         = <<-KQL
+        ${local.kql_security_events}
+        | where EventType == "content_blocked"
+        | project TimeGenerated, Agent, CallerOid,
+                  Direction = tostring(Properties.direction),
+                  Categories = tostring(Properties.categories),
+                  Severity = tostring(Properties.severity),
+                  Text = tostring(Properties.text_redacted)
+        | order by TimeGenerated desc
+      KQL
+    }
+    rate_limiting = {
+      display_name = "Rate Limiting Events"
+      categories   = ["monitor"]
+      description  = "Callers that hit the per-user rate limit"
+      body         = <<-KQL
+        ${local.kql_security_events}
+        | where EventType == "rate_limited"
+        | summarize Hits = count() by CallerOid, ClientIp, Agent, bin(TimeGenerated, 15m)
+        | order by TimeGenerated desc
+      KQL
+    }
+  }
 }
 
-resource "azurerm_log_analytics_query_pack_query" "token_consumption" {
-  name          = uuid()
-  query_pack_id = azurerm_log_analytics_query_pack.igm.id
-  display_name  = "Token Consumption by Agent"
-  categories    = ["monitor"]
-  description   = "Shows total token consumption per agent over time"
-  body          = <<-QUERY
-    AppMetrics
-    | where AppRoleName startswith "ca-${var.name_prefix}"
-    | where Name == "llm.tokens.total"
-    | summarize TotalTokens = sum(Value) by AppRoleName, bin(TimeGenerated, 1h)
-    | order by TimeGenerated desc
-  QUERY
-}
+resource "azurerm_log_analytics_query_pack_query" "igm" {
+  for_each = local.pack_queries
 
-resource "azurerm_log_analytics_query_pack_query" "security_events" {
-  name          = uuid()
+  name          = uuidv5("url", "https://igm-pilot/${var.name_prefix}/query/${each.key}")
   query_pack_id = azurerm_log_analytics_query_pack.igm.id
-  display_name  = "Security Events Summary"
-  categories    = ["security"]
-  description   = "Shows security-related events from APIM auth failures and WAF blocks"
-  body          = <<-QUERY
-    union (
-      AppRequests
-      | where AppRoleName contains "apim-${var.name_prefix}"
-      | where ResultCode in ("401", "403")
-      | project TimeGenerated, EventType = "APIM_AuthFailure", Detail = strcat(ResultCode, " - ", Url), IpAddress = clientIP
-    ), (
-      AzureDiagnostics
-      | where Category == "FrontDoorWebApplicationFirewallLog"
-      | project TimeGenerated, EventType = "WAF_Blocked", Detail = strcat(action_s, " - ", ruleName_s), IpAddress = clientIP_s
-    )
-    | order by TimeGenerated desc
-  QUERY
-}
-
-resource "azurerm_log_analytics_query_pack_query" "content_safety" {
-  name          = uuid()
-  query_pack_id = azurerm_log_analytics_query_pack.igm.id
-  display_name  = "Content Safety Moderation Events"
-  categories    = ["security"]
-  description   = "Shows content safety moderation results and blocked content"
-  body          = <<-QUERY
-    AppTraces
-    | where AppRoleName startswith "ca-${var.name_prefix}"
-    | where Message contains "content_safety" or Message contains "moderation"
-    | project TimeGenerated, AppRoleName, Message, SeverityLevel
-    | order by TimeGenerated desc
-  QUERY
-}
-
-resource "azurerm_log_analytics_query_pack_query" "rate_limiting" {
-  name          = uuid()
-  query_pack_id = azurerm_log_analytics_query_pack.igm.id
-  display_name  = "Rate Limiting Events"
-  categories    = ["monitor"]
-  description   = "Shows rate limiting events and throttled requests"
-  body          = <<-QUERY
-    AppTraces
-    | where AppRoleName startswith "ca-${var.name_prefix}"
-    | where Message contains "rate_limit" or Message contains "throttl"
-    | project TimeGenerated, AppRoleName, Message, SeverityLevel
-    | order by TimeGenerated desc
-  QUERY
+  display_name  = each.value.display_name
+  categories    = each.value.categories
+  description   = each.value.description
+  body          = each.value.body
 }
 
 # --- Availability Tests ---

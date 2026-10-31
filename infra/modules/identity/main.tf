@@ -229,23 +229,8 @@ resource "azuread_application_federated_identity_credential" "agent_obo" {
 }
 
 # --- GitHub Actions Authentication ---
-# This project uses Azure CLI device code login in GitHub Actions.
-# Each team member authenticates with their own Azure AD user account,
-# so Azure RBAC is evaluated per-user.
-#
-# Workflow step:
-#   - uses: azure/login@v2
-#     with:
-#       auth-type: DEVICE_CODE
-#       tenant-id: <tenant-id>
-#
-# The workflow prints a device code. The user opens
-# https://microsoft.com/devicelogin, enters the code, and
-# authenticates with their own Azure identity.
-#
-# Azure AD groups (defined below) are used to assign RBAC roles
-# to users. Add users to the appropriate group to grant them
-# the permissions they need.
+# OIDC (workload identity federation) deploy identity: see github.tf.
+# Azure AD groups (defined below) grant RBAC roles to people.
 
 # --- RBAC: Managed identities → Azure resources ---
 # All agents use the same managed identity for Azure resource access.
@@ -350,10 +335,25 @@ resource "azurerm_role_assignment" "specialist_task_token" {
   principal_id         = var.agent_principal_ids[each.key]
 }
 
-# Ingestion identity (uses current user) -> Storage Blob Data Reader
+# Ingestion runs as the current user (`make ingest`): it uploads the sample
+# documents to the docs container, so it needs write access, not just read.
 resource "azurerm_role_assignment" "ingestion_storage" {
   scope                = var.storage_docs_id
-  role_definition_name = "Storage Blob Data Reader"
+  role_definition_name = "Storage Blob Data Contributor"
+  principal_id         = data.azurerm_client_config.current.object_id
+}
+
+# Ingestion with Entra auth (no SEARCH_API_KEY): create/update the index...
+resource "azurerm_role_assignment" "ingestion_search_service" {
+  scope                = var.search_service_id
+  role_definition_name = "Search Service Contributor"
+  principal_id         = data.azurerm_client_config.current.object_id
+}
+
+# ...and upload documents to it (Phase 6.10 reads the document count).
+resource "azurerm_role_assignment" "ingestion_search_data" {
+  scope                = var.search_service_id
+  role_definition_name = "Search Index Data Contributor"
   principal_id         = data.azurerm_client_config.current.object_id
 }
 

@@ -1,8 +1,9 @@
 """Integration tests for KeyVaultClient (Phase 3.3).
 
-Tests get_secret() and list_secrets() with mocked httpx to verify correct
-URL construction, MSI token acquisition, and error handling — without
-requiring actual Azure Key Vault deployments.
+Tests get_secret() and list_secrets() with mocked httpx and a mocked token
+source to verify URL construction, token handling and error handling, without
+an actual Azure Key Vault. Tokens come from DefaultAzureCredential (not IMDS,
+which Container Apps does not provide).
 """
 
 from __future__ import annotations
@@ -25,79 +26,62 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     get_settings.cache_clear()
 
 
+def _vault(*responses: MagicMock) -> tuple[MagicMock, AsyncMock]:
+    """Patch httpx.AsyncClient; its get() returns `responses` in order."""
+    patcher = patch("httpx.AsyncClient")
+    client_cls = patcher.start()
+    instance = AsyncMock()
+    instance.get = AsyncMock(side_effect=list(responses))
+    client_cls.return_value.__aenter__.return_value = instance
+    return patcher, instance.get
+
+
+def _response(status: int, body: dict | None = None) -> MagicMock:
+    response = MagicMock(status_code=status)
+    response.json.return_value = body or {}
+    return response
+
+
 class TestKeyVaultClientGetSecret:
     """KeyVaultClient.get_secret() should retrieve a secret value."""
 
     @pytest.mark.asyncio
     async def test_get_secret_returns_value(self) -> None:
-        """get_secret should return the secret value on success."""
-        # Mock MSI token endpoint
-        msi_response = MagicMock()
-        msi_response.status_code = 200
-        msi_response.json.return_value = {"access_token": "msi-token-abc"}
-
-        # Mock Key Vault secret endpoint
-        secret_response = MagicMock()
-        secret_response.status_code = 200
-        secret_response.json.return_value = {"value": "my-secret-value"}
-
-        mock_get = AsyncMock()
-        mock_get.side_effect = [msi_response, secret_response]
-
-        with patch("httpx.AsyncClient") as mock_client:
-            mock_instance = AsyncMock()
-            mock_client.return_value.__aenter__.return_value = mock_instance
-            mock_instance.get = mock_get
-
-            client = KeyVaultClient()
-            result = await client.get_secret("web-search-api-key")
+        """get_secret should call the vault with the credential's token."""
+        patcher, get = _vault(_response(200, {"value": "my-secret-value"}))
+        try:
+            with patch("igm_shared.key_vault._vault_token", AsyncMock(return_value="tok-abc")):
+                result = await KeyVaultClient().get_secret("web-search-api-key")
+        finally:
+            patcher.stop()
 
         assert result == "my-secret-value"
-
-        # First call should be MSI endpoint
-        assert "169.254.169.254" in mock_get.call_args_list[0][0][0]
-        # Second call should be Key Vault
-        assert "test-vault.vault.azure.net" in mock_get.call_args_list[1][0][0]
-        assert "secrets/web-search-api-key" in mock_get.call_args_list[1][0][0]
+        url = get.call_args.args[0]
+        assert url.startswith("https://test-vault.vault.azure.net/secrets/web-search-api-key")
+        assert get.call_args.kwargs["headers"]["Authorization"] == "Bearer tok-abc"
 
     @pytest.mark.asyncio
-    async def test_get_secret_returns_none_when_msi_fails(self) -> None:
-        """get_secret should return None if MSI token acquisition fails."""
-        msi_response = MagicMock()
-        msi_response.status_code = 400
-
-        mock_get = AsyncMock(return_value=msi_response)
-
-        with patch("httpx.AsyncClient") as mock_client:
-            mock_instance = AsyncMock()
-            mock_client.return_value.__aenter__.return_value = mock_instance
-            mock_instance.get = mock_get
-
-            client = KeyVaultClient()
-            result = await client.get_secret("web-search-api-key")
+    async def test_get_secret_returns_none_when_token_unavailable(self) -> None:
+        """get_secret should return None (and not call the vault) without a token."""
+        patcher, get = _vault()
+        try:
+            with patch("igm_shared.key_vault._vault_token", AsyncMock(return_value=None)):
+                result = await KeyVaultClient().get_secret("web-search-api-key")
+        finally:
+            patcher.stop()
 
         assert result is None
+        get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_get_secret_returns_none_when_secret_not_found(self) -> None:
         """get_secret should return None if the secret doesn't exist."""
-        msi_response = MagicMock()
-        msi_response.status_code = 200
-        msi_response.json.return_value = {"access_token": "msi-token-abc"}
-
-        secret_response = MagicMock()
-        secret_response.status_code = 404
-
-        mock_get = AsyncMock()
-        mock_get.side_effect = [msi_response, secret_response]
-
-        with patch("httpx.AsyncClient") as mock_client:
-            mock_instance = AsyncMock()
-            mock_client.return_value.__aenter__.return_value = mock_instance
-            mock_instance.get = mock_get
-
-            client = KeyVaultClient()
-            result = await client.get_secret("nonexistent-secret")
+        patcher, _ = _vault(_response(404))
+        try:
+            with patch("igm_shared.key_vault._vault_token", AsyncMock(return_value="tok-abc")):
+                result = await KeyVaultClient().get_secret("nonexistent-secret")
+        finally:
+            patcher.stop()
 
         assert result is None
 
@@ -111,8 +95,7 @@ class TestKeyVaultClientGetSecret:
 
         get_settings.cache_clear()
 
-        client = KeyVaultClient()
-        result = await client.get_secret("any-secret")
+        result = await KeyVaultClient().get_secret("any-secret")
         assert result is None
 
 
@@ -122,35 +105,27 @@ class TestKeyVaultClientListSecrets:
     @pytest.mark.asyncio
     async def test_list_secrets_returns_metadata(self) -> None:
         """list_secrets should return secret metadata."""
-        msi_response = MagicMock()
-        msi_response.status_code = 200
-        msi_response.json.return_value = {"access_token": "msi-token-abc"}
-
-        list_response = MagicMock()
-        list_response.status_code = 200
-        list_response.json.return_value = {
-            "value": [
-                {
-                    "id": "https://test-vault.vault.azure.net/secrets/web-search-api-key",
-                    "attributes": {"contentType": "application/json", "enabled": True},
-                },
-                {
-                    "id": "https://test-vault.vault.azure.net/secrets/db-password",
-                    "attributes": {"contentType": "text/plain", "enabled": True},
-                },
-            ]
-        }
-
-        mock_get = AsyncMock()
-        mock_get.side_effect = [msi_response, list_response]
-
-        with patch("httpx.AsyncClient") as mock_client:
-            mock_instance = AsyncMock()
-            mock_client.return_value.__aenter__.return_value = mock_instance
-            mock_instance.get = mock_get
-
-            client = KeyVaultClient()
-            secrets = await client.list_secrets()
+        listing = _response(
+            200,
+            {
+                "value": [
+                    {
+                        "id": "https://test-vault.vault.azure.net/secrets/web-search-api-key",
+                        "attributes": {"contentType": "application/json", "enabled": True},
+                    },
+                    {
+                        "id": "https://test-vault.vault.azure.net/secrets/db-password",
+                        "attributes": {"contentType": "text/plain", "enabled": True},
+                    },
+                ]
+            },
+        )
+        patcher, _ = _vault(listing)
+        try:
+            with patch("igm_shared.key_vault._vault_token", AsyncMock(return_value="tok-abc")):
+                secrets = await KeyVaultClient().list_secrets()
+        finally:
+            patcher.stop()
 
         assert len(secrets) == 2
         assert secrets[0]["name"] == "web-search-api-key"
@@ -167,6 +142,5 @@ class TestKeyVaultClientListSecrets:
 
         get_settings.cache_clear()
 
-        client = KeyVaultClient()
-        result = await client.list_secrets()
+        result = await KeyVaultClient().list_secrets()
         assert result == []

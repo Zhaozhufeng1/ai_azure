@@ -418,3 +418,38 @@ class TestErrorLogging:
         assert "Specialist hr failed" in caplog.text
         assert "caller user-1" in caplog.text
         assert "AADSTS50013" in caplog.text
+
+
+class TestWorkerObservability:
+    """Task outcomes are metrics; refused tasks are security events (Sentinel)."""
+
+    @pytest.mark.asyncio
+    async def test_tampered_task_token_is_a_security_event(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        handler = AsyncMock(return_value={"content": "should not run"})
+        tampered = {"alg": "RSA-OAEP-256+A256GCM", "wrapped_key": "x", "nonce": "x"}
+
+        with (
+            caplog.at_level(logging.WARNING, logger="igm.security"),
+            patch("igm_shared.message_bus.record_task") as record_task,
+        ):
+            await _run_worker(handler, _request({"prompt": "hi", "mcp_token": tampered}))
+
+        events = [r for r in caplog.records if getattr(r, "event_type", "")]
+        assert [r.event_type for r in events] == ["task_token_invalid"]
+        assert events[0].levelno == logging.ERROR
+        assert record_task.call_args.args[0] == "unauthorized"
+
+    @pytest.mark.asyncio
+    async def test_successful_task_records_outcome(self) -> None:
+        handler = AsyncMock(return_value={"content": "ok"})
+
+        with patch("igm_shared.message_bus.record_task") as record_task:
+            await _run_worker(
+                handler, _request({"prompt": "hi", "mcp_token": {"plain": _dev_token()}})
+            )
+
+        outcome, duration_ms, subscription = record_task.call_args.args
+        assert (outcome, subscription) == ("success", "hr")
+        assert duration_ms >= 0

@@ -44,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -70,8 +71,15 @@ from .auth import TokenValidationError, verify_token
 from .config import get_settings
 from .delegation import DelegationDenied, authorize_delegation
 from .obo import OboError, exchange_token
+from .redaction import redact
 from .task_token import TaskTokenError, open_sealed, seal
-from .telemetry import add_span_attributes, get_tracer
+from .telemetry import (
+    add_span_attributes,
+    get_tracer,
+    record_fanout,
+    record_task,
+    security_event,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +89,32 @@ SESSION_LOCK_RENEWAL_SECONDS = 300
 # How long a worker waits for the next session. Also bounds connecting and
 # authenticating when the session receiver opens, so it must not be tiny.
 WORKER_SESSION_WAIT_SECONDS = 30.0
+
+
+# Security event type for each reason a worker refuses a task.
+_UNAUTHORIZED_EVENTS: dict[type[Exception], str] = {
+    TaskTokenError: "task_token_invalid",
+    TokenValidationError: "task_token_rejected",
+    DelegationDenied: "delegation_denied",
+}
+
+
+def _elapsed_ms(started: float) -> float:
+    return (time.perf_counter() - started) * 1000
+
+
+def message_text(sb_msg: Any) -> str:
+    """Body of a received message as text.
+
+    The SDK's `body` is an iterable of byte chunks (str() of it is the
+    generator's repr, not the payload); str and bytes are accepted as well.
+    """
+    body = sb_msg.body
+    if isinstance(body, str):
+        return body
+    if isinstance(body, bytes | bytearray):
+        return bytes(body).decode("utf-8")
+    return b"".join(body).decode("utf-8")
 
 
 def session_id_of(receiver: ServiceBusSessionReceiver) -> str:
@@ -436,11 +470,17 @@ class SessionConsumer:
             tasks: list[tuple[ServiceBusMessage, TaskMessage]] = []
             for sb_msg in sb_messages:
                 try:
-                    data = json.loads(str(sb_msg.body))
+                    data = json.loads(message_text(sb_msg))
                     task = TaskMessage.from_dict(data)
                     tasks.append((sb_msg, task))
-                except (json.JSONDecodeError, KeyError, TypeError) as exc:
+                except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError) as exc:
                     add_span_attributes({"session.parse_error": str(exc)})
+                    logger.warning(
+                        "%s: dead-lettering unparseable message in session %s: %s",
+                        self._subscription_name,
+                        session_id_of(session),
+                        exc,
+                    )
                     await session.dead_letter_message(sb_msg)
 
             span.set_attribute("messages.received", len(tasks))
@@ -538,7 +578,10 @@ class WorkflowOrchestrator:
         Every error is also logged: the supervisor's reply to the user is generic.
         """
         outcome = await self._fan_out(prompt, targets, caller_oid, caller_groups, bearer_token)
+        for target in outcome["results"]:
+            record_fanout(target, "success")
         for target, error in outcome["errors"].items():
+            record_fanout(target, "timeout" if "Timed out" in str(error) else "error")
             logger.warning(
                 "Specialist %s failed (session %s, caller %s): %s",
                 target,
@@ -580,6 +623,9 @@ class WorkflowOrchestrator:
                     allowed.append(target)
                 except DelegationDenied as exc:
                     errors[target] = f"Not authorized: {exc}"
+                    security_event(
+                        "delegation_denied", str(exc), caller_oid=caller_oid, target=target
+                    )
             span.set_attribute("targets.denied", ",".join(errors))
             if not allowed:
                 return {"results": results, "errors": errors, "session_id": session_id}
@@ -855,11 +901,17 @@ class AgentWorker:
             task_span.set_attribute("session.id", session_id)
             task_span.set_attribute("source", task.source)
             task_span.set_attribute("subscription", self._subscription_name)
+            started = time.perf_counter()
             logger.info(
                 "%s: received task %s (session %s)",
                 self._subscription_name,
                 task.task_id,
                 session_id,
+                extra={
+                    "event_category": "conversation",
+                    "task_id": task.task_id,
+                    "prompt_redacted": redact(str(task.payload.get("prompt", ""))),
+                },
             )
 
             if self._is_stale(sb_msg, task):
@@ -870,6 +922,7 @@ class AgentWorker:
                 )
                 await self._reply(task, session_id, {"error": "Task expired before processing"})
                 await consumer.complete_message(sb_msg, session)
+                record_task("expired", _elapsed_ms(started), self._subscription_name)
                 return
 
             try:
@@ -881,8 +934,18 @@ class AgentWorker:
                 logger.warning(
                     "%s: task %s unauthorized: %s", self._subscription_name, task.task_id, exc
                 )
+                security_event(
+                    _UNAUTHORIZED_EVENTS[type(exc)],
+                    str(exc),
+                    # The message body is untrusted: this is only what it claims.
+                    claimed_caller_oid=task.caller_oid,
+                    task_id=task.task_id,
+                    subscription=self._subscription_name,
+                    level=logging.ERROR if isinstance(exc, TaskTokenError) else logging.WARNING,
+                )
                 await self._reply(task, session_id, {"error": f"Unauthorized: {exc}"})
                 await consumer.dead_letter_message(sb_msg, session, reason="Unauthorized")
+                record_task("unauthorized", _elapsed_ms(started), self._subscription_name)
                 return
 
             try:
@@ -897,13 +960,28 @@ class AgentWorker:
                 await self._reply(task, session_id, result)
                 await consumer.complete_message(sb_msg, session)
                 task_span.set_attribute("processing.success", True)
-                logger.info("%s: replied to task %s", self._subscription_name, task.task_id)
+                logger.info(
+                    "%s: replied to task %s",
+                    self._subscription_name,
+                    task.task_id,
+                    extra={
+                        "event_category": "conversation",
+                        "task_id": task.task_id,
+                        "answer_redacted": redact(str(result.get("content", ""))),
+                    },
+                )
+                record_task(
+                    "error" if result.get("error") else "success",
+                    _elapsed_ms(started),
+                    self._subscription_name,
+                )
             except Exception as exc:
                 task_span.set_attribute("processing.error", str(exc))
                 logger.exception(
                     "%s: task %s crashed; dead-lettering", self._subscription_name, task.task_id
                 )
                 await consumer.dead_letter_message(sb_msg, session, reason=str(exc))
+                record_task("crashed", _elapsed_ms(started), self._subscription_name)
 
     async def stop(self) -> None:
         """Stop processing messages."""

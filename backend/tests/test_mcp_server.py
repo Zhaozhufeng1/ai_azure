@@ -6,7 +6,7 @@ content safety, rate limiter, and tool implementations.
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -70,13 +70,13 @@ class TestMcpServerCallTool:
     def _mock_deps(self) -> None:
         """Mock auth, content safety, rate limiter, and tool implementations.
 
-        Uses app.dependency_overrides for validate_token and check_rate_limit
+        Uses app.dependency_overrides for validate_user_token and check_rate_limit
         (used via Depends() in route signatures) because unittest.mock.patch
         on the importing module doesn't intercept FastAPI's Depends().
         Uses unittest.mock.patch for moderate_text (called directly in the
         handler body, not through Depends()).
         """
-        from igm_shared.auth import CallerContext, validate_token
+        from igm_shared.auth import CallerContext, validate_user_token
         from igm_shared.rate_limiter import check_rate_limit
 
         self._caller_context = CallerContext(
@@ -95,7 +95,7 @@ class TestMcpServerCallTool:
 
         self._override_validate_token = _override_validate_token
         self._override_check_rate_limit = _override_check_rate_limit
-        self._validate_token = validate_token
+        self._validate_token = validate_user_token
         self._check_rate_limit = check_rate_limit
 
         # moderate_text is called directly (not via Depends), so patch works.
@@ -310,3 +310,267 @@ class TestMcpServerCallTool:
         data = resp.json()
         assert "error" in data
         assert "Harmful content" in data["error"]
+
+
+class TestKeyVaultSecretPolicy:
+    """key_vault returns only secrets the caller's groups may read (deny by default)."""
+
+    POLICY = '{"hr-api-key": ["hr-admins"], "public-banner": []}'
+
+    def _vault(self) -> MagicMock:
+        """httpx client returning one list response and any secret value."""
+        listing = MagicMock(status_code=200)
+        listing.json.return_value = {
+            "value": [
+                {"id": "https://kv/secrets/hr-api-key", "attributes": {"enabled": True}},
+                {"id": "https://kv/secrets/public-banner", "attributes": {"enabled": True}},
+                {"id": "https://kv/secrets/db-password", "attributes": {"enabled": True}},
+            ]
+        }
+        secret = MagicMock(status_code=200)
+        secret.json.return_value = {"value": "s3cret"}
+        client = AsyncMock()
+        client.get.side_effect = lambda url, **_: (
+            listing if url.split("?")[0].endswith("/secrets") else secret
+        )
+        return client
+
+    async def _run(self, arguments: dict, groups: list[str], policy: str | None = None) -> tuple:
+        import os
+
+        from igm_shared.config import get_settings
+        from mcp_server.tools import key_vault
+
+        os.environ["KEY_VAULT_SECRET_POLICY"] = policy if policy is not None else self.POLICY
+        get_settings.cache_clear()
+        client = self._vault()
+        with patch("httpx.AsyncClient") as client_cls:
+            client_cls.return_value.__aenter__.return_value = client
+            result = await key_vault.run(arguments, caller_oid="user-1", caller_groups=groups)
+        return result, client
+
+    @pytest.mark.asyncio
+    async def test_member_of_allowed_group_reads_secret(self) -> None:
+        result, _ = await self._run(
+            {"action": "get_secret", "secret_name": "hr-api-key"}, ["hr-admins"]
+        )
+        assert result["value"] == "s3cret"
+
+    @pytest.mark.asyncio
+    async def test_other_caller_is_denied_without_calling_vault(self) -> None:
+        result, client = await self._run(
+            {"action": "get_secret", "secret_name": "hr-api-key"}, ["staff"]
+        )
+        assert "value" not in result
+        assert "not found or not accessible" in result["error"]
+        client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_unlisted_secret_is_denied(self) -> None:
+        result, client = await self._run(
+            {"action": "get_secret", "secret_name": "db-password"}, ["hr-admins"]
+        )
+        assert "value" not in result
+        client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_empty_group_list_allows_any_user(self) -> None:
+        result, _ = await self._run({"action": "get_secret", "secret_name": "public-banner"}, [])
+        assert result["value"] == "s3cret"
+
+    @pytest.mark.asyncio
+    async def test_list_shows_only_readable_secrets(self) -> None:
+        result, _ = await self._run({"action": "list_secrets"}, ["staff"])
+        assert [s["name"] for s in result["secrets"]] == ["public-banner"]
+
+    @pytest.mark.asyncio
+    async def test_default_policy_denies_everything(self) -> None:
+        result, _ = await self._run({"action": "list_secrets"}, ["hr-admins"], policy="{}")
+        assert result["secrets"] == []
+
+    @pytest.mark.asyncio
+    async def test_invalid_policy_fails_closed(self) -> None:
+        result, client = await self._run(
+            {"action": "get_secret", "secret_name": "public-banner"}, [], policy="not json"
+        )
+        assert "Invalid KEY_VAULT_SECRET_POLICY" in result["error"]
+        client.get.assert_not_called()
+
+
+class TestAiSearchAclFilter:
+    """ai_search's OData filter must be valid (Search returns 400 otherwise)."""
+
+    def test_groups_are_one_comma_separated_literal(self) -> None:
+        """search.in takes one string literal, no quotes around each value."""
+        from mcp_server.tools.ai_search import _acl_filter
+
+        assert (
+            _acl_filter(["grp-a", "grp-b"])
+            == "group_ids/any(g: search.in(g, 'grp-a,grp-b,public'))"
+        )
+
+    def test_no_groups_means_public_only(self) -> None:
+        from mcp_server.tools.ai_search import _acl_filter
+
+        assert _acl_filter([]) == "group_ids/any(g: g eq 'public')"
+
+    def test_quotes_escaped_and_commas_dropped(self) -> None:
+        """A quote cannot end the literal; a comma cannot split one ID in two."""
+        from mcp_server.tools.ai_search import _acl_filter
+
+        assert (
+            _acl_filter(["o'brien", "a,b"]) == "group_ids/any(g: search.in(g, 'o''brien,public'))"
+        )
+
+    @pytest.mark.asyncio
+    async def test_run_sends_filter_to_search(self) -> None:
+        """run() posts the caller's ACL filter and maps the results."""
+        from mcp_server.tools import ai_search
+
+        response = MagicMock(status_code=200)
+        response.json.return_value = {
+            "value": [{"id": "d1", "title": "T", "content": "C", "@search.score": 1.5}]
+        }
+        response.raise_for_status = MagicMock()
+        client = AsyncMock()
+        client.post.return_value = response
+        with patch("httpx.AsyncClient") as client_cls:
+            client_cls.return_value.__aenter__.return_value = client
+            result = await ai_search.run({"query": "pto"}, ["grp-a"])
+
+        body = client.post.call_args.kwargs["json"]
+        assert body["filter"] == "group_ids/any(g: search.in(g, 'grp-a,public'))"
+        assert result == {"results": [{"id": "d1", "title": "T", "content": "C", "score": 1.5}]}
+
+
+class _AsyncIter:
+    """Async iterator over a list (AsyncItemPaged stand-in)."""
+
+    def __init__(self, items: list) -> None:
+        self._items = list(items)
+
+    def __aiter__(self) -> _AsyncIter:
+        return self
+
+    async def __anext__(self) -> object:
+        if not self._items:
+            raise StopAsyncIteration
+        return self._items.pop(0)
+
+
+class TestWebSearchTool:
+    """web_search runs a Foundry agent with Grounding with Bing Search."""
+
+    CONNECTION = "/subscriptions/s/.../projects/web-search/connections/bing-grounding"
+
+    @pytest.fixture(autouse=True)
+    def _configure(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from igm_shared.config import get_settings
+        from mcp_server.tools import web_search
+
+        monkeypatch.setenv(
+            "FOUNDRY_PROJECT_ENDPOINT", "https://aif.services.ai.azure.com/api/projects/web-search"
+        )
+        monkeypatch.setenv("BING_CONNECTION_ID", self.CONNECTION)
+        monkeypatch.setenv("WEB_SEARCH_AGENT_MODEL", "gpt-4.1-mini")
+        get_settings.cache_clear()
+        web_search._agent_id = None
+        yield
+        web_search._agent_id = None
+        get_settings.cache_clear()
+
+    def _agent(
+        self, agent_id: str, model: str = "gpt-4.1-mini", connection: str | None = None
+    ) -> MagicMock:
+        agent = MagicMock(id=agent_id, model=model)
+        agent.name = "igm-pilot-web-search"
+        agent.as_dict.return_value = {
+            "tools": [{"bing_grounding": {"connection_id": connection or self.CONNECTION}}]
+        }
+        return agent
+
+    def _client(self, agents: list, status: str = "completed") -> AsyncMock:
+        client = AsyncMock()
+        client.list_agents = MagicMock(return_value=_AsyncIter(agents))
+        client.create_agent.return_value = MagicMock(id="new-agent")
+        client.create_thread_and_process_run.return_value = MagicMock(
+            status=status, thread_id="thread-1", last_error="boom"
+        )
+        text = MagicMock()
+        text.text.value = "JWST found the most distant galaxy."
+        citation = MagicMock()
+        citation.url_citation.title = "NASA"
+        citation.url_citation.url = "https://nasa.gov/jwst"
+        reply = MagicMock(
+            role="assistant", text_messages=[text], url_citation_annotations=[citation]
+        )
+        client.messages.list = MagicMock(return_value=_AsyncIter([reply]))
+        client.threads.delete = AsyncMock()
+        return client
+
+    async def _run(self, client: AsyncMock) -> dict:
+        from mcp_server.tools import web_search
+
+        client.__aenter__.return_value = client
+        credential = AsyncMock()
+        credential.__aenter__.return_value = credential
+        with (
+            patch.object(web_search, "AgentsClient", return_value=client),
+            patch.object(web_search, "DefaultAzureCredential", return_value=credential),
+        ):
+            return await web_search.run({"query": "latest JWST discoveries"})
+
+    @pytest.mark.asyncio
+    async def test_creates_agent_and_returns_cited_answer(self) -> None:
+        client = self._client(agents=[])
+        result = await self._run(client)
+
+        assert result == {
+            "answer": "JWST found the most distant galaxy.",
+            "sources": [{"name": "NASA", "url": "https://nasa.gov/jwst"}],
+        }
+        kwargs = client.create_agent.call_args.kwargs
+        assert kwargs["model"] == "gpt-4.1-mini"
+        assert (
+            kwargs["tools"][0]["bing_grounding"]["search_configurations"][0]["connection_id"]
+            == self.CONNECTION
+        )
+        assert client.create_thread_and_process_run.call_args.kwargs["agent_id"] == "new-agent"
+
+    @pytest.mark.asyncio
+    async def test_reuses_matching_agent(self) -> None:
+        client = self._client(agents=[self._agent("existing")])
+        await self._run(client)
+
+        client.create_agent.assert_not_called()
+        client.delete_agent.assert_not_called()
+        assert client.create_thread_and_process_run.call_args.kwargs["agent_id"] == "existing"
+
+    @pytest.mark.asyncio
+    async def test_replaces_stale_agent(self) -> None:
+        """A changed model or Bing connection replaces the old agent."""
+        client = self._client(agents=[self._agent("old", connection="/old/connection")])
+        await self._run(client)
+
+        client.delete_agent.assert_awaited_once_with("old")
+        assert client.create_thread_and_process_run.call_args.kwargs["agent_id"] == "new-agent"
+
+    @pytest.mark.asyncio
+    async def test_thread_deleted_even_when_run_fails(self) -> None:
+        """The thread holds the user's query: it is deleted on failure too."""
+        from mcp_server.tools.web_search import WebSearchError
+
+        client = self._client(agents=[], status="failed")
+        with pytest.raises(WebSearchError, match="failed"):
+            await self._run(client)
+        client.threads.delete.assert_awaited_once_with("thread-1")
+
+    @pytest.mark.asyncio
+    async def test_not_configured(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from igm_shared.config import get_settings
+        from mcp_server.tools import web_search
+
+        monkeypatch.setenv("BING_CONNECTION_ID", "")
+        get_settings.cache_clear()
+        with pytest.raises(web_search.WebSearchError, match="not configured"):
+            await web_search.run({"query": "x"})

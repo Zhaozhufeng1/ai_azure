@@ -14,7 +14,7 @@
       "name": "contentVector",
       "type": "Collection(Edm.Single)",
       "searchable": true,
-      "dimensions": 3072,
+      "dimensions": 1536,
       "vectorSearchProfile": "default-profile"
     }
   ],

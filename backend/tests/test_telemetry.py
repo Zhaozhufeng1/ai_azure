@@ -10,6 +10,7 @@ so they temporarily unset that variable.
 
 from __future__ import annotations
 
+import logging
 import os
 from unittest.mock import patch
 
@@ -69,20 +70,32 @@ class TestSetupTelemetry:
         assert resource.attributes["agent.type"] == "supervisor"
 
     def test_with_connection_string(self) -> None:
-        """With a connection string, the Azure Monitor exporter should be configured."""
+        """With a connection string, traces, logs and metrics all go to Azure Monitor."""
+        cs = "InstrumentationKey=abc-123;IngestionEndpoint=https://example.com/"
         with (
             patch("igm_shared.telemetry.FastAPIInstrumentor"),
             patch("igm_shared.telemetry.HTTPXClientInstrumentor"),
-            patch("igm_shared.telemetry.AzureMonitorTraceExporter") as mock_exporter,
-            patch("igm_shared.telemetry.BatchSpanProcessor") as mock_processor,
+            patch("igm_shared.telemetry.AzureMonitorTraceExporter") as trace_exporter,
+            patch("igm_shared.telemetry.AzureMonitorLogExporter") as log_exporter,
+            patch("igm_shared.telemetry.AzureMonitorMetricExporter") as metric_exporter,
+            patch("igm_shared.telemetry.BatchSpanProcessor") as span_processor,
+            patch("igm_shared.telemetry.BatchLogRecordProcessor"),
+            patch("igm_shared.telemetry.PeriodicExportingMetricReader"),
+            patch("igm_shared.telemetry.set_logger_provider") as set_logger_provider,
+            patch("igm_shared.telemetry.metrics.set_meter_provider") as set_meter_provider,
+            patch(
+                "igm_shared.telemetry.LoggingHandler",
+                side_effect=lambda **_: logging.NullHandler(),
+            ),
         ):
-            setup_telemetry(
-                service_name="test",
-                app_insights_connection_string="InstrumentationKey=abc-123;IngestionEndpoint=https://example.com/",
-            )
+            setup_telemetry(service_name="test", app_insights_connection_string=cs)
 
-        mock_exporter.from_connection_string.assert_called_once()
-        mock_processor.assert_called_once()
+        trace_exporter.from_connection_string.assert_called_once_with(cs)
+        log_exporter.from_connection_string.assert_called_once_with(cs)
+        metric_exporter.from_connection_string.assert_called_once_with(cs)
+        span_processor.assert_called_once()
+        set_logger_provider.assert_called_once()
+        set_meter_provider.assert_called_once()
 
 
 class TestGetTracer:

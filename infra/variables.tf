@@ -85,14 +85,38 @@ variable "aoai_rate_limit_period" {
   default     = 60
 }
 
+variable "agent_user_groups" {
+  type = map(object({
+    display_name = string
+    description  = string
+  }))
+  description = "One Entra user group per specialist (key = specialist). DELEGATION_POLICY is built from their IDs: only members may have work delegated to that specialist."
+  default = {
+    hr = {
+      display_name = "igm-pilot-hr-agent-users"
+      description  = "May use the HR specialist agent (HR policy questions). Which HR documents they see is decided by the document groups."
+    }
+    research = {
+      display_name = "igm-pilot-research-agent-users"
+      description  = "May use the research specialist agent (public web research)."
+    }
+  }
+}
+
+variable "agent_user_group_members" {
+  type        = map(list(string))
+  description = "Members of each agent user group: specialist -> user object IDs. Set in terraform.tfvars (see terraform.tfvars.example). Authoritative: members added outside Terraform are removed on apply."
+  default     = {}
+}
+
 variable "delegation_policy" {
   type        = string
-  description = "JSON map of specialist -> Entra group object IDs allowed to have work delegated to it. An empty list allows any authenticated caller; unlisted specialists are denied."
-  default     = "{\"hr\": [], \"research\": []}"
+  description = "Override for DELEGATION_POLICY (JSON map of specialist -> allowed Entra group object IDs; an empty list allows any authenticated caller, unlisted specialists are denied). Empty (default) builds it from agent_user_groups."
+  default     = ""
 
   validation {
-    condition     = can(tomap(jsondecode(var.delegation_policy)))
-    error_message = "delegation_policy must be a JSON object."
+    condition     = var.delegation_policy == "" || can(tomap(jsondecode(var.delegation_policy)))
+    error_message = "delegation_policy must be empty or a JSON object."
   }
 }
 
@@ -159,6 +183,30 @@ variable "azure_ad_groups" {
   }
 }
 
+variable "document_groups" {
+  type = map(object({
+    display_name = string
+    description  = string
+  }))
+  description = "Entra groups for HR document ACLs. Keys are the group names in backend/ingestion/sample_docs/manifest.json. Grants document access only (no Azure RBAC)."
+  default = {
+    "hr-admins" = {
+      display_name = "igm-pilot-hr-admins"
+      description  = "Read access to all HR documents, including confidential ones (compensation bands, termination process)"
+    }
+    "people-managers" = {
+      display_name = "igm-pilot-people-managers"
+      description  = "Read access to manager HR documents (termination process)"
+    }
+  }
+}
+
+variable "document_group_members" {
+  type        = map(list(string))
+  description = "Members of each document group: group key -> user object IDs (az ad user show --id <upn> --query id -o tsv). Authoritative: members added outside Terraform are removed on apply."
+  default     = {}
+}
+
 variable "search_index_name" {
   type        = string
   description = "Azure AI Search index name for HR documents."
@@ -171,17 +219,22 @@ variable "aoai_api_version" {
   default     = "2024-06-01"
 }
 
-variable "web_search_endpoint" {
+variable "web_search_model" {
   type        = string
-  description = "Web search API endpoint (e.g. Bing Search v7)."
-  default     = "https://api.bing.microsoft.com/v7.0/search"
+  description = "Chat model the web search agent (Grounding with Bing Search) runs on, deployed in the web search Foundry account."
+  default     = "gpt-4.1-mini"
 }
 
-variable "web_search_api_key" {
+variable "web_search_model_version" {
   type        = string
-  description = "Web search API subscription key."
-  default     = ""
-  sensitive   = true
+  description = "Version of web_search_model."
+  default     = "2025-04-14"
+}
+
+variable "web_search_model_capacity" {
+  type        = number
+  description = "GlobalStandard capacity (thousands of tokens per minute) of the web search model deployment."
+  default     = 10
 }
 
 variable "content_safety_endpoint" {
@@ -201,4 +254,21 @@ variable "preauthorize_azure_cli" {
   type        = bool
   description = "Pre-authorize the Azure CLI for the agents API scope, so `az account get-access-token --resource api://igm-pilot-agents` works (operators, Phase 6 smoke tests). Set false in production if not needed."
   default     = true
+}
+
+variable "llm_token_budget_per_hour" {
+  type        = number
+  description = "Hourly LLM token budget across all agents; the llm-token-budget alert fires above it."
+  default     = 500000
+}
+
+variable "key_vault_secret_policy" {
+  type        = string
+  description = "JSON map of Key Vault secret name -> Entra group object IDs allowed to read it through the MCP key_vault tool. Unlisted secrets are denied; an empty list allows any authenticated user. Default denies all."
+  default     = "{}"
+
+  validation {
+    condition     = can(tomap(jsondecode(var.key_vault_secret_policy)))
+    error_message = "key_vault_secret_policy must be a JSON object."
+  }
 }

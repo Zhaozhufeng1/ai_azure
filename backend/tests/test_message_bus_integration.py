@@ -225,6 +225,31 @@ class TestSessionConsumer:
         assert parsed.source == "supervisor"
 
     @pytest.mark.asyncio
+    async def test_receive_messages_reads_sdk_body(self) -> None:
+        """The SDK's body is an iterable of byte chunks, not a string."""
+        import json
+
+        from azure.servicebus import ServiceBusMessage
+
+        task = _make_task()
+        sb_msg = MagicMock()
+        sb_msg.body = ServiceBusMessage(json.dumps(task.to_dict())).body
+
+        mock_receiver = sb_receiver("test-session")
+        mock_receiver.receive_messages.return_value = [sb_msg]
+
+        mock_client = sb_consumer_client(mock_receiver)
+
+        with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
+            async with SessionConsumer("hr") as consumer:
+                session = await consumer.accept_session(session_id="test-session")
+                messages = await consumer.receive_messages(session)
+
+        assert len(messages) == 1
+        assert messages[0][1].task_id == task.task_id
+        mock_receiver.dead_letter_message.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_receive_messages_dead_letters_invalid(self) -> None:
         """receive_messages should dead-letter unparseable messages."""
         sb_msg = MagicMock()

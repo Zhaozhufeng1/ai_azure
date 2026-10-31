@@ -1,26 +1,51 @@
-"""Azure Key Vault client for secret retrieval.
+"""Azure Key Vault client for reading secrets directly (not through APIM).
 
-Uses managed identity (DefaultAzureCredential) when running in Azure,
-and falls back to environment variables for local development.
+Tokens come from DefaultAzureCredential: the app's user-assigned managed
+identity in Container Apps (AZURE_CLIENT_ID), your `az login` locally. The
+identity needs "Key Vault Secrets User" on the vault (Key Vault RBAC).
 
-The MCP server uses this to retrieve secrets on behalf of agents,
-with access control enforced by Key Vault RBAC.
+Not used by the services today (the MCP key_vault tool goes through APIM and
+applies KEY_VAULT_SECRET_POLICY); kept as a shared helper for direct reads.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 import httpx
 
 from .config import get_settings
 
+logger = logging.getLogger(__name__)
+
+_VAULT_SCOPE = "https://vault.azure.net/.default"
+_credential: Any = None
+
+
+async def _vault_token() -> str | None:
+    """Key Vault access token, or None if no credential is available."""
+    global _credential
+    try:
+        if _credential is None:
+            # Sync credential (the aio variant needs aiohttp); reused for its
+            # token cache. Picks up AZURE_CLIENT_ID for a user-assigned identity.
+            from azure.identity import DefaultAzureCredential
+
+            _credential = DefaultAzureCredential()
+        token = await asyncio.to_thread(_credential.get_token, _VAULT_SCOPE)
+        return token.token
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not get a Key Vault token: %s", exc)
+        return None
+
 
 class KeyVaultClient:
     """Client for reading secrets from Azure Key Vault.
 
-    Uses managed identity authentication when running in Azure.
-    Falls back to environment variables for local development.
+    Authenticates with `bearer_token` if given, else DefaultAzureCredential
+    (managed identity in Azure, `az login` locally).
     """
 
     def __init__(self, bearer_token: str | None = None) -> None:
@@ -28,31 +53,10 @@ class KeyVaultClient:
         self._token = bearer_token
 
     async def _get_access_token(self) -> str | None:
-        """Get an access token for Key Vault using managed identity."""
+        """Bearer token for Key Vault: the one passed in, else DefaultAzureCredential."""
         if not self._settings.key_vault_url:
             return None
-
-        # In Azure, use the managed identity endpoint
-        # The ACA runtime injects the MSI endpoint
-        msi_endpoint = "http://169.254.169.254/metadata/identity/oauth2/token"
-        msi_params = {
-            "api-version": "2018-02-01",
-            "resource": "https://vault.azure.net",
-        }
-        if self._settings.azure_client_id:
-            msi_params["client_id"] = self._settings.azure_client_id
-
-        async with httpx.AsyncClient(timeout=5) as client:
-            resp = await client.get(
-                msi_endpoint,
-                params=msi_params,
-                headers={"Metadata": "true"},
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                return data.get("access_token")
-
-        return None
+        return self._token or await _vault_token()
 
     async def get_secret(self, secret_name: str) -> str | None:
         """Retrieve a secret from Key Vault.

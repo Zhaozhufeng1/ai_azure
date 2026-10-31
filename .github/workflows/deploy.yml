@@ -1,5 +1,22 @@
 name: Deploy to ACA
 
+# Builds and deploys the app images, the SPA and the search index. Terraform
+# is applied by an operator (`terraform -chdir=infra apply`): state is local,
+# so CI cannot apply it safely.
+#
+# One-time setup:
+#   1. terraform apply with github_organization / github_repository set
+#      (infra/modules/identity/github.tf creates an OIDC deploy identity).
+#   2. GitHub variables (per environment, e.g. "dev"):
+#        AZURE_CLIENT_ID        terraform output github_deploy_client_id
+#        AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+#        VITE_AAD_TENANT_ID, VITE_AAD_CLIENT_ID (terraform output frontend_app_id)
+#        SEARCH_ENDPOINT        terraform output search_endpoint
+#        APIM_BASE_URL          terraform output apim_gateway_url
+#        STORAGE_DOCS_ENDPOINT  terraform output storage_docs_primary_blob_endpoint
+#        DOCUMENT_GROUP_IDS     terraform output -raw document_group_ids
+#      GitHub secret: APIM_SUBSCRIPTION_KEY (terraform output -raw apim_subscription_key)
+
 on:
   workflow_dispatch:
     inputs:
@@ -13,129 +30,135 @@ on:
           - staging
           - prod
 
+permissions:
+  id-token: write # OIDC token for azure/login
+  contents: read
+
 env:
-  AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-  AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
   ACR_NAME: crigmpilot
   RESOURCE_GROUP: rg-igm-architecture-design
+  NAME_PREFIX: igmpilot
 
 jobs:
-  terraform:
-    name: Terraform Apply
-    runs-on: ubuntu-latest
-    environment: ${{ github.event.inputs.environment || 'dev' }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: "1.9.0"
-      - name: Azure Login (Device Code)
-        uses: azure/login@v2
-        with:
-          auth-type: DEVICE_CODE
-          tenant-id: ${{ env.AZURE_TENANT_ID }}
-      - name: Terraform Apply
-        run: |
-          terraform -chdir=infra init
-          terraform -chdir=infra apply -auto-approve \
-            -var="subscription_id=${{ env.AZURE_SUBSCRIPTION_ID }}" \
-            -var="tenant_id=${{ env.AZURE_TENANT_ID }}"
-
   build-and-deploy:
-    needs: terraform
+    name: Build and deploy ${{ matrix.service.app }}
     runs-on: ubuntu-latest
     environment: ${{ github.event.inputs.environment || 'dev' }}
     strategy:
       matrix:
+        # Repository names match the image variables in infra/variables.tf.
         service:
-          - name: supervisor
+          - app: supervisor
+            repository: agents/supervisor
             dockerfile: backend/agents/supervisor/Dockerfile
-            context: backend
-            aca_name: ca-igmpilot-supervisor
-          - name: research
+          - app: research
+            repository: agents/research
             dockerfile: backend/agents/specialist_research/Dockerfile
-            context: backend
-            aca_name: ca-igmpilot-research
-          - name: hr
+          - app: hr
+            repository: agents/hr
             dockerfile: backend/agents/specialist_hr/Dockerfile
-            context: backend
-            aca_name: ca-igmpilot-hr
-          - name: mcp
+          - app: mcp
+            repository: mcp-server
             dockerfile: backend/mcp_server/Dockerfile
-            context: backend
-            aca_name: ca-igmpilot-mcp
-          - name: frontend
-            dockerfile: frontend/Dockerfile
-            context: frontend
-            aca_name: stigmpilotweb
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Azure Login (Device Code)
+      - name: Azure login (OIDC)
         uses: azure/login@v2
         with:
-          auth-type: DEVICE_CODE
-          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Build and Push to ACR
-        if: matrix.service.aca_name != 'stigmpilotweb'
+      - name: Build and push to ACR
         run: |
           az acr build \
-            --registry ${{ env.ACR_NAME }} \
-            --image ${{ matrix.service.name }}:${{ github.sha }} \
-            --file ${{ matrix.service.dockerfile }} \
-            ${{ matrix.service.context }}
+            --registry "${ACR_NAME}" \
+            --image "${{ matrix.service.repository }}:${{ github.sha }}" \
+            --image "${{ matrix.service.repository }}:latest" \
+            --file "${{ matrix.service.dockerfile }}" \
+            backend/
 
-      - name: Deploy to ACA
-        if: matrix.service.aca_name != 'stigmpilotweb'
+      # Deploy the immutable commit tag: a new image name always creates a new
+      # revision, and the revision runs exactly this build.
+      - name: Deploy to Container Apps
         run: |
           az containerapp update \
-            --name ${{ matrix.service.aca_name }} \
-            --resource-group ${{ env.RESOURCE_GROUP }} \
-            --image ${{ env.ACR_NAME }}.azurecr.io/${{ matrix.service.name }}:${{ github.sha }}
+            --name "ca-${NAME_PREFIX}-${{ matrix.service.app }}" \
+            --resource-group "${RESOURCE_GROUP}" \
+            --image "${ACR_NAME}.azurecr.io/${{ matrix.service.repository }}:${{ github.sha }}"
 
-      - name: Build Frontend
-        if: matrix.service.aca_name == 'stigmpilotweb'
+  frontend:
+    name: Build and deploy SPA
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # VITE_* values are baked into the bundle at build time.
+      - name: Build
+        working-directory: frontend
+        env:
+          VITE_AAD_TENANT_ID: ${{ vars.VITE_AAD_TENANT_ID }}
+          VITE_AAD_CLIENT_ID: ${{ vars.VITE_AAD_CLIENT_ID }}
+          VITE_API_SCOPE: api://igm-pilot-agents/agent_access
+          VITE_API_BASE_URL: /supervisor
         run: |
-          cd frontend
           npm install
           npm run build
 
-      - name: Deploy Frontend to Static Website
-        if: matrix.service.aca_name == 'stigmpilotweb'
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Upload to the static website
         run: |
           az storage blob upload-batch \
-            --account-name ${{ matrix.service.aca_name }} \
+            --account-name "st${NAME_PREFIX}web" \
             --auth-mode login \
             --destination '$web' \
-            --source frontend/dist
+            --source frontend/dist \
+            --overwrite
 
   ingest:
-    name: Run Ingestion Pipeline
+    name: Run ingestion pipeline
     needs: build-and-deploy
     runs-on: ubuntu-latest
     environment: ${{ github.event.inputs.environment || 'dev' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Azure Login (Device Code)
+
+      - name: Azure login (OIDC)
         uses: azure/login@v2
         with:
-          auth-type: DEVICE_CODE
-          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - name: Install dependencies
         run: |
           pip install -e backend/shared
           pip install -r backend/ingestion/requirements.txt
+
+      # Runs as the deploy identity (Azure CLI credential): Search and Storage
+      # roles plus the Agent app role for embeddings through APIM /openai.
       - name: Run ingestion
-        run: python backend/ingestion/ingest.py --all
+        working-directory: backend/ingestion
+        run: python ingest.py --all
         env:
           SEARCH_ENDPOINT: ${{ vars.SEARCH_ENDPOINT }}
           SEARCH_INDEX_NAME: ${{ vars.SEARCH_INDEX_NAME || 'hr-docs' }}
-          SEARCH_API_KEY: ${{ secrets.SEARCH_API_KEY }}
           APIM_BASE_URL: ${{ vars.APIM_BASE_URL }}
           APIM_SUBSCRIPTION_KEY: ${{ secrets.APIM_SUBSCRIPTION_KEY }}
+          STORAGE_DOCS_ENDPOINT: ${{ vars.STORAGE_DOCS_ENDPOINT }}
+          DOCUMENT_GROUP_IDS: ${{ vars.DOCUMENT_GROUP_IDS }}

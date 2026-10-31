@@ -1,8 +1,10 @@
 """AI Search ingestion pipeline for the HR sample corpus.
 
 Steps:
-  1. Read the document manifest (path + ACL group_ids).
-  2. Chunk + embed each document (embeddings via APIM → AI Foundry).
+  1. Read the document manifest (path + ACL group names), and map each group
+     name to its Entra group object ID (DOCUMENT_GROUP_IDS).
+  2. Embed each document (whole document, no chunking; embeddings via APIM →
+     AI Foundry, authenticated with your Entra user token for the agents API).
   3. Create/update the index from index_schema.json.
   4. Upload documents with their security-trimming `group_ids`.
   5. Upload documents to Azure Blob Storage (for MCP server document retrieval).
@@ -12,6 +14,11 @@ Usage:
   python ingest.py            # upload documents
   python ingest.py --all      # create index + upload documents
   python ingest.py --verify   # read-only: check the index has documents
+
+DOCUMENT_GROUP_IDS is a JSON map of manifest group name -> Entra group object
+ID (`terraform output -raw document_group_ids`; `make ingest` sets it). Tokens
+carry object IDs, so an unmapped name would match no user: ingestion stops
+unless --allow-unmapped-groups.
 """
 
 from __future__ import annotations
@@ -19,8 +26,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -31,6 +40,73 @@ from igm_shared.config import get_settings  # noqa: E402
 
 HERE = Path(__file__).parent
 API_VERSION = "2024-07-01"
+MANIFEST = HERE / "sample_docs" / "manifest.json"
+# ACL value for documents every signed-in user may read (not an Entra group).
+PUBLIC_GROUP = "public"
+
+
+class GroupMappingError(ValueError):
+    """A manifest group name has no Entra group object ID."""
+
+
+def document_group_ids() -> dict[str, str]:
+    """DOCUMENT_GROUP_IDS: manifest group name -> Entra group object ID."""
+    raw = os.environ.get("DOCUMENT_GROUP_IDS", "").strip()
+    if not raw:
+        return {}
+    mapping = json.loads(raw)
+    if not isinstance(mapping, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and v for k, v in mapping.items()
+    ):
+        raise GroupMappingError("DOCUMENT_GROUP_IDS must be a JSON object of name -> object ID")
+    return mapping
+
+
+def resolve_group_ids(
+    names: list[str], mapping: dict[str, str], allow_unmapped: bool = False
+) -> list[str]:
+    """Map manifest group names to object IDs (`public` stays as is)."""
+    resolved: list[str] = []
+    for name in names:
+        if name == PUBLIC_GROUP:
+            resolved.append(name)
+        elif name in mapping:
+            resolved.append(mapping[name])
+        elif allow_unmapped:
+            resolved.append(name)
+        else:
+            raise GroupMappingError(
+                f"group '{name}' is not in DOCUMENT_GROUP_IDS (terraform output document_group_ids)"
+            )
+    return resolved
+
+
+def load_manifest(allow_unmapped_groups: bool = False) -> list[dict]:
+    """The manifest with each entry's group_ids resolved to object IDs.
+
+    Exits non-zero if the manifest is missing or a group cannot be resolved.
+    """
+    if not MANIFEST.exists():
+        print(f"Error: Manifest not found at {MANIFEST}")
+        sys.exit(1)
+    manifest = json.loads(MANIFEST.read_text())
+    try:
+        mapping = document_group_ids()
+        for entry in manifest:
+            entry["group_ids"] = resolve_group_ids(
+                entry["group_ids"], mapping, allow_unmapped=allow_unmapped_groups
+            )
+    except (GroupMappingError, json.JSONDecodeError) as exc:
+        print(f"Error: {exc}. Use --allow-unmapped-groups to upload group names as is.")
+        sys.exit(1)
+    return manifest
+
+
+def _vector_dimensions() -> int:
+    """Dimensions of `contentVector` in index_schema.json (must match the embedding model)."""
+    schema = json.loads((HERE / "index_schema.json").read_text())
+    field = next(f for f in schema["fields"] if f["name"] == "contentVector")
+    return int(field["dimensions"])
 
 
 def _headers() -> dict[str, str]:
@@ -71,7 +147,7 @@ async def create_index() -> None:
             resp.raise_for_status()
 
 
-async def upload_to_blob_storage() -> None:
+async def upload_to_blob_storage(allow_unmapped_groups: bool = False) -> None:
     """Upload sample documents to Azure Blob Storage for MCP server access.
 
     The MCP server reads documents from blob storage for the document
@@ -83,13 +159,7 @@ async def upload_to_blob_storage() -> None:
         print("  Skipping blob upload: STORAGE_DOCS_ENDPOINT not configured.")
         return
 
-    manifest_path = HERE / "sample_docs" / "manifest.json"
-    if not manifest_path.exists():
-        print(f"  Error: Manifest not found at {manifest_path}")
-        return
-
-    manifest = json.loads(manifest_path.read_text())
-    f"{s.storage_docs_endpoint.rstrip('/')}/hr-docs"
+    manifest = load_manifest(allow_unmapped_groups)
 
     # Use managed identity via DefaultAzureCredential
     from azure.identity import DefaultAzureCredential
@@ -114,10 +184,11 @@ async def upload_to_blob_storage() -> None:
         blob_name = entry["path"]
         content = doc_path.read_bytes()
 
-        # Set metadata for ACL enforcement
+        # Set metadata for ACL enforcement. Metadata travels as HTTP headers
+        # (ASCII only), so the title is percent-encoded; storage_docs decodes it.
         metadata = {
             "document_id": entry["id"],
-            "title": entry["title"],
+            "title": quote(entry["title"]),
             "group_ids": ",".join(entry["group_ids"]),
         }
 
@@ -129,32 +200,39 @@ async def upload_to_blob_storage() -> None:
 
 
 async def _get_apim_token() -> str:
-    """Get an access token for APIM calls using managed identity."""
+    """Get a token for the agents API (APIM /openai) with DefaultAzureCredential.
+
+    Locally this is your `az login` user token (the Azure CLI is pre-authorized
+    for the agents API); APIM's /openai policy accepts user tokens.
+    DefaultAzureCredential is synchronous, so it runs in a worker thread.
+    """
     from azure.identity import DefaultAzureCredential
 
     s = get_settings()
     credential = DefaultAzureCredential()
-    scope = s.api_audience + "/.default"
-    token = await credential.get_token(scope)
+    token = await asyncio.to_thread(credential.get_token, s.api_audience + "/.default")
     return token.token
 
 
-async def upload_documents() -> None:
-    """Upload documents from the manifest to AI Search with embeddings."""
-    s = get_settings()
-    manifest_path = HERE / "sample_docs" / "manifest.json"
-    if not manifest_path.exists():
-        print(f"Error: Manifest not found at {manifest_path}")
-        sys.exit(1)
+async def upload_documents(
+    allow_missing_embeddings: bool = False, allow_unmapped_groups: bool = False
+) -> None:
+    """Upload documents from the manifest to AI Search with embeddings.
 
-    manifest = json.loads(manifest_path.read_text())
+    Exits non-zero if any document could not be embedded (or its vector does
+    not match the index's dimensions), unless `allow_missing_embeddings`.
+    """
+    s = get_settings()
+    manifest = load_manifest(allow_unmapped_groups)
     # Get a token for APIM calls (managed identity in Azure, or fallback)
     try:
         token = await _get_apim_token()
-    except Exception:
+    except Exception as exc:
         token = ""
-        print("  Warning: Could not acquire APIM token. Embeddings may fail without APIM auth.")
+        print(f"  Warning: could not get a token for APIM ({exc}); embeddings will fail.")
     llm = AoaiClient(bearer_token=token)
+    dimensions = _vector_dimensions()
+    missing: list[str] = []
 
     docs = []
     for i, entry in enumerate(manifest):
@@ -171,8 +249,16 @@ async def upload_documents() -> None:
             vector = await llm.embed(content)
             print(f"    Embedding generated ({len(vector)} dimensions).")
         except Exception as exc:
-            print(f"    Embedding skipped: {exc}")
+            print(f"    Embedding failed: {exc}")
             vector = None
+        if vector is not None and len(vector) != dimensions:
+            print(
+                f"    Embedding has {len(vector)} dimensions but the index expects {dimensions}: "
+                f"check AOAI_EMBEDDING_DEPLOYMENT and index_schema.json."
+            )
+            vector = None
+        if vector is None:
+            missing.append(entry["id"])
 
         doc = {
             "@search.action": "mergeOrUpload",
@@ -208,6 +294,11 @@ async def upload_documents() -> None:
                     print(f"    Error: {err.get('errorMessage', 'unknown')}")
 
     print(f"Done. {len(docs)} documents uploaded to '{s.search_index}'.")
+    if missing:
+        print(f"  {len(missing)} of {len(docs)} documents have no embedding: {', '.join(missing)}")
+        if not allow_missing_embeddings:
+            print("  Failing (vector search needs them); use --allow-missing-embeddings to accept.")
+            sys.exit(1)
 
 
 async def verify_index() -> bool:
@@ -237,6 +328,16 @@ async def main() -> None:
     )
     parser.add_argument("--verify", action="store_true", help="Verify index status.")
     parser.add_argument("--skip-blob", action="store_true", help="Skip blob storage upload.")
+    parser.add_argument(
+        "--allow-missing-embeddings",
+        action="store_true",
+        help="Upload documents even if embeddings fail (keyword search only).",
+    )
+    parser.add_argument(
+        "--allow-unmapped-groups",
+        action="store_true",
+        help="Upload manifest group names that DOCUMENT_GROUP_IDS does not map (local dev).",
+    )
     args = parser.parse_args()
 
     if args.all or args.create_index:
@@ -246,11 +347,14 @@ async def main() -> None:
     # --verify on its own is read-only; plain `ingest.py` uploads documents.
     if args.all or not (args.create_index or args.verify):
         print("Uploading documents to AI Search...")
-        await upload_documents()
+        await upload_documents(
+            allow_missing_embeddings=args.allow_missing_embeddings,
+            allow_unmapped_groups=args.allow_unmapped_groups,
+        )
 
         if not args.skip_blob:
             print("Uploading documents to blob storage...")
-            await upload_to_blob_storage()
+            await upload_to_blob_storage(allow_unmapped_groups=args.allow_unmapped_groups)
 
     if args.verify or args.all:
         print("Verifying index...")

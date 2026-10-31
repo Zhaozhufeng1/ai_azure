@@ -1,0 +1,17 @@
+# Copy to terraform.tfvars (gitignored) and adjust.
+
+# Who may read restricted HR documents. Keys are the document groups
+# (variable "document_groups"); values are user object IDs:
+#   az ad user show --id <upn> --query id -o tsv
+# Authoritative: members added in the portal are removed on the next apply.
+document_group_members = {
+  "hr-admins"       = ["00000000-0000-0000-0000-000000000000"]
+  "people-managers" = []
+}
+
+# Who may use each specialist (DELEGATION_POLICY is built from these groups).
+# Users in neither group can sign in, but get no specialist answers.
+agent_user_group_members = {
+  "hr"       = ["00000000-0000-0000-0000-000000000000"]
+  "research" = ["00000000-0000-0000-0000-000000000000"]
+}

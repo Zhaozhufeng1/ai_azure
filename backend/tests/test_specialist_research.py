@@ -159,6 +159,33 @@ class TestSpecialistResearchA2ATasks:
             {"query": "What is the average PTO?", "count": 5},
         )
 
+    def test_a2a_tasks_uses_grounded_answer_and_sources(self) -> None:
+        """web_search's Bing-grounded answer and cited sources reach the LLM."""
+        self._mock_mcp.call_tool.return_value = {
+            "answer": "Industry average PTO is 15 days per year.",
+            "sources": [{"name": "SHRM", "url": "https://example.com/shrm"}],
+        }
+        self._mock_aoai.chat.return_value = "About 15 days."
+
+        from agents.specialist_research.app import app
+
+        self._apply_overrides(app)
+
+        with TestClient(app) as client:
+            resp = client.post(
+                "/a2a/tasks",
+                json={
+                    "message": {"role": "user", "content": "What is the average PTO?"},
+                    "task_id": "task-124",
+                },
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert resp.status_code == 200
+        prompt = self._mock_aoai.chat.call_args.args[0][1]["content"]
+        assert "Industry average PTO is 15 days per year." in prompt
+        assert "SHRM (https://example.com/shrm)" in prompt
+
     def test_a2a_tasks_handles_empty_web_results(self) -> None:
         """When web search returns no results, should answer based on empty context."""
         self._mock_mcp.call_tool.return_value = {"results": []}

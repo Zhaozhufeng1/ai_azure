@@ -110,6 +110,128 @@ expect_answer() {
 }
 
 # ---------------------------------------------------------------------------
+# Helpers: supervisor answers by content (Phase 6.26–6.31)
+# ---------------------------------------------------------------------------
+# ask_supervisor <apim-url> <token> <task-id> <question>
+#   POSTs one task; prints "<http code>\n<body>".
+# expect_answer_matches <apim-url> <token> <task-id> <question> <regex>
+#   A real answer (not the fallback) whose text matches the ERE.
+# expect_answer_lacks <apim-url> <token> <task-id> <question> <regex>
+#   A real answer (not the fallback, so the pipeline did run for this user)
+#   that does not match the ERE.
+# expect_delegation_denied <apim-url> <token> <law-guid>
+#   The supervisor's fallback (no specialist was allowed to answer) and, when
+#   the workspace is readable, a delegation_denied event for the caller.
+# jwt_claim <token> <claim>
+#   One claim of a JWT (no signature check; tests only).
+# ---------------------------------------------------------------------------
+
+FALLBACK_ANSWER="I encountered an issue while processing"
+
+ask_supervisor() {
+    local apim_url="$1" token="$2" task_id="$3" question="$4" payload
+    payload=$(python3 -c 'import json, sys; print(json.dumps({"task_id": sys.argv[1], "message": {"role": "user", "content": sys.argv[2]}}))' \
+        "$task_id" "$question")
+    curl -s -m 180 -w "\n%{http_code}" \
+        -X POST "$apim_url/supervisor/a2a/tasks" \
+        -H "Content-Type: application/json" \
+        -H "Authorization: Bearer $token" \
+        -d "$payload" || true
+}
+
+expect_answer_matches() {
+    local regex="$5" out code body
+    out=$(ask_supervisor "$1" "$2" "$3" "$4")
+    code="${out##*$'\n'}"
+    body="${out%$'\n'*}"
+    echo "  -> $code: ${body:0:300}"
+    [ "$code" = "200" ] \
+        && ! grep -q "$FALLBACK_ANSWER" <<<"$body" \
+        && grep -Eq "$regex" <<<"$body"
+}
+
+expect_answer_lacks() {
+    local regex="$5" out code body
+    out=$(ask_supervisor "$1" "$2" "$3" "$4")
+    code="${out##*$'\n'}"
+    body="${out%$'\n'*}"
+    echo "  -> $code: ${body:0:300}"
+    if [ "$code" != "200" ] || grep -q "$FALLBACK_ANSWER" <<<"$body"; then
+        echo "  no real answer: the check proves nothing (is the user in the agent user group?)"
+        return 1
+    fi
+    if grep -Eq "$regex" <<<"$body"; then
+        echo "  answer contains restricted content (/$regex/)"
+        return 1
+    fi
+}
+
+jwt_claim() {
+    python3 - "$1" "$2" <<'PY'
+import base64, json, sys
+part = sys.argv[1].split(".")[1]
+part += "=" * (-len(part) % 4)
+print(json.loads(base64.urlsafe_b64decode(part)).get(sys.argv[2], ""))
+PY
+}
+
+expect_delegation_denied() {
+    local apim_url="$1" token="$2" law_guid="$3" out code body oid
+    out=$(ask_supervisor "$apim_url" "$token" "smoke-outsider-$(date +%s)" \
+        "What is the company annual leave policy?")
+    code="${out##*$'\n'}"
+    body="${out%$'\n'*}"
+    echo "  -> $code: ${body:0:300}"
+    if [ "$code" != "200" ] || ! grep -q "$FALLBACK_ANSWER" <<<"$body"; then
+        echo "  expected the fallback answer: a specialist answered a non-member"
+        return 1
+    fi
+    [ -n "$law_guid" ] || return 0
+    oid=$(jwt_claim "$token" oid)
+    expect_la_rows "$law_guid" \
+        "AppTraces | where TimeGenerated > ago(30m) | where tostring(Properties.event_type) == 'delegation_denied' | where tostring(Properties.caller_oid) == '$oid' | count"
+}
+
+# expect_delegation_policy_groups <rg> <name-prefix> <group-prefix>
+#   DELEGATION_POLICY on the supervisor and both specialists maps each
+#   specialist to exactly its Terraform user group (<group-prefix>-<agent>-agent-users).
+expect_delegation_policy_groups() {
+    local rg="$1" prefix="$2" group_prefix="$3" agent app gid policy
+    local groups="{" sep=""
+    for agent in hr research; do
+        gid=$(az ad group list \
+            --filter "displayName eq '${group_prefix}-${agent}-agent-users'" \
+            --query "[0].id" -o tsv 2>/dev/null || true)
+        if [ -z "$gid" ]; then
+            echo "  group ${group_prefix}-${agent}-agent-users not found (terraform apply?)"
+            return 1
+        fi
+        echo "  ${group_prefix}-${agent}-agent-users: $gid"
+        groups="${groups}${sep}\"${agent}\": \"${gid}\""
+        sep=", "
+    done
+    groups="${groups}}"
+    for app in supervisor hr research; do
+        policy=$(az containerapp show \
+            -n "ca-$prefix-$app" -g "$rg" \
+            --query "properties.template.containers[0].env[?name=='DELEGATION_POLICY'].value | [0]" \
+            -o tsv 2>/dev/null || true)
+        python3 - "$app" "$groups" "$policy" <<'PY' || return 1
+import json, sys
+app, groups, raw = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+try:
+    policy = json.loads(raw)
+except json.JSONDecodeError:
+    sys.exit(f"  {app}: DELEGATION_POLICY is not JSON: {raw!r}")
+bad = {a: policy.get(a) for a, gid in groups.items() if policy.get(a) != [gid]}
+if bad:
+    sys.exit(f"  {app}: not restricted to the agent user groups: {bad}")
+print(f"  {app}: DELEGATION_POLICY restricts each specialist to its group")
+PY
+    done
+}
+
+# ---------------------------------------------------------------------------
 # Helpers: Log Analytics and Sentinel (Phase 6.15–6.21)
 # ---------------------------------------------------------------------------
 # la_count <workspace-guid> <kql> [timespan]
@@ -161,6 +283,11 @@ expect_kql_runs() {
 # is needed. <ws-id> is the workspace's ARM resource ID.
 SENTINEL_API="api-version=2024-03-01"
 
+# Rules and alerts defined in infra/modules/monitoring (names without the
+# "<prefix>-" prefix). Keep in sync with that module.
+SENTINEL_RULES="apim-brute-force waf-blocked-spike task-token-tampering gateway-bypass token-rejections delegation-denials harmful-content rate-limit-abuse secret-access-denied openai-unauthorized"
+LOG_ALERTS="specialist-failures specialist-timeouts llm-failures llm-token-budget app-exceptions security-event-spike"
+
 expect_sentinel_onboarded() {
     local ws_id="$1" state
     state=$(az rest --method get \
@@ -170,10 +297,11 @@ expect_sentinel_onboarded() {
     [ "$state" = "default" ]
 }
 
-# Both scheduled rules from infra/modules/monitoring must exist and be enabled.
+# Every scheduled rule from infra/modules/monitoring must exist and be enabled.
 expect_sentinel_rules_enabled() {
-    local ws_id="$1" prefix="$2" rule enabled ok=0
-    for rule in "$prefix-apim-brute-force" "$prefix-waf-blocked-spike"; do
+    local ws_id="$1" prefix="$2" name rule enabled ok=0
+    for name in $SENTINEL_RULES; do
+        rule="$prefix-$name"
         enabled=$(az rest --method get \
             --url "https://management.azure.com${ws_id}/providers/Microsoft.SecurityInsights/alertRules/${rule}?${SENTINEL_API}" \
             --query "properties.enabled" -o tsv 2>/dev/null || true)
@@ -186,8 +314,9 @@ expect_sentinel_rules_enabled() {
 # Runs each rule's own KQL. Sentinel does not flag a rule whose table does not
 # exist (it just never fires), so this is the only place that would show it.
 expect_sentinel_rule_queries_run() {
-    local ws_id="$1" ws_guid="$2" prefix="$3" rule query ok=0
-    for rule in "$prefix-apim-brute-force" "$prefix-waf-blocked-spike"; do
+    local ws_id="$1" ws_guid="$2" prefix="$3" name rule query ok=0
+    for name in $SENTINEL_RULES; do
+        rule="$prefix-$name"
         query=$(az rest --method get \
             --url "https://management.azure.com${ws_id}/providers/Microsoft.SecurityInsights/alertRules/${rule}?${SENTINEL_API}" \
             --query "properties.query" -o tsv 2>/dev/null || true)
@@ -216,6 +345,29 @@ sentinel_brute_force_drill() {
     expect_la_rows "$ws_guid" \
         "SecurityAlert | where TimeGenerated > datetime($start) | where AlertName == 'APIM Brute Force Detection' | count" \
         1200
+}
+
+# Azure Monitor log search alerts (scheduledQueryRules): each must exist, be
+# enabled, and its query must run. <rg-id> is the resource group's ARM ID.
+expect_log_alerts_live() {
+    local rg_id="$1" ws_guid="$2" prefix="$3" name url enabled query ok=0
+    for name in $LOG_ALERTS; do
+        url="https://management.azure.com${rg_id}/providers/Microsoft.Insights/scheduledQueryRules/${prefix}-${name}?api-version=2023-03-15-preview"
+        enabled=$(az rest --method get --url "$url" \
+            --query "properties.enabled" -o tsv 2>/dev/null || true)
+        query=$(az rest --method get --url "$url" \
+            --query "properties.criteria.allOf[0].query" -o tsv 2>/dev/null || true)
+        if [ "$enabled" != "true" ]; then
+            echo "  $prefix-$name: enabled=${enabled:-missing}"
+            ok=1
+        elif expect_kql_runs "$ws_guid" "$query" 2>/dev/null; then
+            echo "  $prefix-$name: enabled, query runs"
+        else
+            echo "  $prefix-$name: query FAILED"
+            ok=1
+        fi
+    done
+    return $ok
 }
 
 # ---------------------------------------------------------------------------
@@ -381,6 +533,9 @@ phase2() {
 #                                   (AES-GCM + Key Vault wrap): round
 #                                   trip, cross-specialist and tampering
 #                                   rejected, fail-closed in Azure
+#   test_observability.py         — prompt/answer redaction, security
+#                                   event fields (Sentinel/alert contract),
+#                                   LLM token metrics, auth events
 # ---------------------------------------------------------------------------
 
 phase3() {
@@ -391,20 +546,26 @@ phase3() {
     check "3.1 AoaiClient (8 tests)" \
         python3 -m pytest backend/tests/test_aoai_client.py -v --tb=short
 
-    check "3.2 McpClient (7 tests)" \
+    check "3.2 McpClient (9 tests)" \
         python3 -m pytest backend/tests/test_mcp_client.py -v --tb=short
 
     check "3.3 KeyVaultClient (6 tests)" \
         python3 -m pytest backend/tests/test_key_vault.py -v --tb=short
 
-    check "3.4-3.7 Message bus integration (15 tests)" \
+    check "3.4-3.7 Message bus integration (17 tests)" \
         python3 -m pytest backend/tests/test_message_bus_integration.py -v --tb=short
 
-    check "3.8 Message bus tracing, token verification, delegation policy & error logging (18 tests)" \
+    check "3.8 Message bus tracing, token verification, delegation policy & error logging (20 tests)" \
         python3 -m pytest backend/tests/test_message_bus_security.py -v --tb=short
 
     check "3.9 Task token sealing (10 tests)" \
         python3 -m pytest backend/tests/test_task_token.py -v --tb=short
+
+    check "3.10 Observability: redaction, security events, metrics, user-token auth (20 tests)" \
+        python3 -m pytest backend/tests/test_observability.py -v --tb=short
+
+    check "3.11 Ingestion: document group names -> Entra object IDs (9 tests)" \
+        python3 -m pytest backend/tests/test_ingestion.py -v --tb=short
 
     summary "Phase 3"
 }
@@ -513,6 +674,41 @@ phase6() {
     local embedding="${EMBEDDING_DEPLOYMENT:-text-embedding-3-small}"
     local sub_key="${APIM_SUBSCRIPTION_KEY:-$(terraform -chdir=infra output -raw apim_subscription_key 2>/dev/null || true)}"
     export SEARCH_ENDPOINT="${SEARCH_ENDPOINT:-https://srch-igmpilot.search.windows.net}"
+
+    # AGENT_TOKEN defaults to an Azure CLI token for the agents API (the CLI is
+    # pre-authorized on it). Without a token the authenticated checks skip, and
+    # so do the telemetry checks that wait for the traffic they generate.
+    if [ -z "${AGENT_TOKEN:-}" ]; then
+        AGENT_TOKEN=$(az account get-access-token \
+            --resource api://igm-pilot-agents \
+            --query accessToken -o tsv 2>/dev/null || true)
+        if [ -n "$AGENT_TOKEN" ]; then
+            echo "  AGENT_TOKEN not set; using an Azure CLI token for api://igm-pilot-agents"
+        else
+            echo "  AGENT_TOKEN not set and az could not get one; authenticated checks will skip"
+        fi
+    fi
+
+    # A token issued before the user joined the agent user groups has no
+    # group claim for them: every specialist then refuses (delegation_denied)
+    # and 6.14/6.26-6.28 fail for a reason that is not a bug. Warn up front.
+    if [ -n "${AGENT_TOKEN:-}" ]; then
+        local token_groups agent gid missing=""
+        token_groups=$(jwt_claim "$AGENT_TOKEN" groups)
+        for agent in hr research; do
+            gid=$(az ad group list \
+                --filter "displayName eq '${AGENT_GROUP_PREFIX:-igm-pilot}-${agent}-agent-users'" \
+                --query "[0].id" -o tsv 2>/dev/null || true)
+            if [ -n "$gid" ] && ! grep -q "$gid" <<<"$token_groups"; then
+                missing="$missing ${AGENT_GROUP_PREFIX:-igm-pilot}-${agent}-agent-users"
+            fi
+        done
+        if [ -n "$missing" ]; then
+            echo -e "  ${YELLOW}WARNING${NC}: AGENT_TOKEN has no claim for:$missing"
+            echo "  Its specialists will refuse every task. If you were added after this token"
+            echo "  was issued: unset AGENT_TOKEN (test.sh then gets a fresh one) and rerun."
+        fi
+    fi
 
     # 6.1 Frontend loads (static website)
     # Requires the SPA to be uploaded to the $web container (make deploy-frontend).
@@ -654,9 +850,15 @@ phase6() {
         # 6.15 App traces reach Application Insights (workspace-based, so the
         # AppRequests table). The Azure Monitor exporter names the role
         # "<namespace>.<service>", e.g. "igm-pilot.supervisor".
-        check "6.15 App traces reach Application Insights" \
-            expect_la_rows "$law_guid" \
-            "AppRequests | where TimeGenerated > ago(30m) | where AppRoleName endswith 'supervisor' | count"
+        # Needs supervisor traffic, which only the authenticated checks send.
+        if [ -n "${AGENT_TOKEN:-}" ]; then
+            check "6.15 App traces reach Application Insights" \
+                expect_la_rows "$law_guid" \
+                "AppRequests | where TimeGenerated > ago(30m) | where AppRoleName endswith 'supervisor' | count"
+        else
+            echo -e "  ${SKIP} — 6.15 App traces reach Application Insights (AGENT_TOKEN not set: no supervisor traffic)"
+            skip_count=$((skip_count + 1))
+        fi
 
         # 6.16 Container console logs reach Log Analytics.
         check "6.16 Container logs reach Log Analytics" \
@@ -689,6 +891,36 @@ phase6() {
             echo -e "  ${SKIP} — 6.21 Sentinel brute-force rule fires (set SENTINEL_DRILL=1 to run)"
             skip_count=$((skip_count + 1))
         fi
+
+        # 6.22–6.24 The app's own logs, metrics and security events arrive
+        # (igm_shared/telemetry.py). 6.14 drives LLM calls (tokens) and 6.11
+        # produces a gateway_bypass security event; both need AGENT_TOKEN.
+        if [ -n "${AGENT_TOKEN:-}" ]; then
+            check "6.22 App logs reach Application Insights (AppTraces)" \
+                expect_la_rows "$law_guid" \
+                "AppTraces | where TimeGenerated > ago(30m) | where AppRoleName startswith 'igm-pilot.' | count"
+            check "6.23 LLM token metrics arrive (AppMetrics)" \
+                expect_la_rows "$law_guid" \
+                "AppMetrics | where TimeGenerated > ago(30m) | where Name == 'llm.tokens.total' | count"
+            check "6.24 Security events arrive (gateway_bypass from 6.11)" \
+                expect_la_rows "$law_guid" \
+                "AppTraces | where TimeGenerated > ago(30m) | where tostring(Properties.event_type) == 'gateway_bypass' | count"
+        else
+            local n
+            for n in \
+                "6.22 App logs reach Application Insights (AppTraces)" \
+                "6.23 LLM token metrics arrive (AppMetrics)" \
+                "6.24 Security events arrive (gateway_bypass from 6.11)"; do
+                echo -e "  ${SKIP} — $n (AGENT_TOKEN not set: 6.11/6.14 sent no traffic)"
+                skip_count=$((skip_count + 1))
+            done
+        fi
+
+        # 6.25 Azure Monitor log search alerts on app telemetry are live.
+        local rg_id
+        rg_id=$(az group show -n "$rg" --query id -o tsv 2>/dev/null || true)
+        check "6.25 Azure Monitor log alerts enabled and queries run" \
+            expect_log_alerts_live "$rg_id" "$law_guid" "$prefix"
     else
         local n
         for n in \
@@ -698,10 +930,98 @@ phase6() {
             "6.18 Sentinel onboarded on the workspace" \
             "6.19 Sentinel analytics rules enabled" \
             "6.20 Sentinel rule queries run" \
-            "6.21 Sentinel brute-force rule fires"; do
+            "6.21 Sentinel brute-force rule fires" \
+            "6.22 App logs reach Application Insights (AppTraces)" \
+            "6.23 LLM token metrics arrive (AppMetrics)" \
+            "6.24 Security events arrive (gateway_bypass from 6.11)" \
+            "6.25 Azure Monitor log alerts enabled and queries run"; do
             echo -e "  ${SKIP} — $n (workspace $law_name not readable or log-analytics extension missing)"
             skip_count=$((skip_count + 1))
         done
+    fi
+
+    # 6.26–6.31 Routing, research, document ACLs and agent user groups.
+    # Compensation figures appear only in confidential/compensation-bands.md
+    # (ACL: hr-admins), so they show whether that document reached the answer.
+    local comp_question="What is the salary range for Level 3 (Senior) in the compensation bands?"
+    local comp_regex='(60|80|110|150|200),000|\b(60|80|110|150|200)[kK]\b'
+    local group_prefix="${AGENT_GROUP_PREFIX:-igm-pilot}"
+
+    if [ -n "${AGENT_TOKEN:-}" ]; then
+        # 6.26 / 6.27 One web-style question. The supervisor must route it to
+        # research (not the hr fallback), and research must answer it. Both
+        # read the supervisor's telemetry for this task (same OperationId),
+        # because the reply alone does not say which specialist answered.
+        # 6.26 reads the routing decision (span `supervisor.route`, attribute
+        # `targets`), which is made before the delegation check, so routing is
+        # tested even when the caller may not use research.
+        local research_task="smoke-research-$(date +%s)"
+        echo -e "\n${CYAN}[SEND]${NC} research question ($research_task)"
+        ask_supervisor "$apim_url" "$AGENT_TOKEN" "$research_task" \
+            "Search the public web: what are the latest discoveries of the James Webb Space Telescope?" \
+            | head -c 300
+        echo
+        if [ -n "$law_guid" ]; then
+            local task_logs="AppTraces | where TimeGenerated > ago(30m) | where AppRoleName == 'igm-pilot.supervisor' | where Message startswith 'Task $research_task ' | project OperationId | join kind=inner (AppTraces | where TimeGenerated > ago(30m) | project OperationId, Message) on OperationId"
+            check "6.26 Supervisor routes a web question to research" \
+                expect_la_rows "$law_guid" \
+                "AppTraces | where TimeGenerated > ago(30m) | where AppRoleName == 'igm-pilot.supervisor' | where Message startswith 'Task $research_task ' | project OperationId | join kind=inner (AppDependencies | where TimeGenerated > ago(30m) | where Name == 'supervisor.route' | project OperationId, targets = tostring(Properties.targets)) on OperationId | where targets has 'research' | count"
+            # research among the specialists that returned a result
+            check "6.27 Research question answered end to end (web_search)" \
+                expect_la_rows "$law_guid" \
+                "$task_logs | where Message startswith 'Session ' | extend answered = extract(@'results from \[([^\]]*)\]', 1, Message) | where answered has 'research' | count" \
+                120
+        else
+            for n in "6.26 Supervisor routes a web question to research" \
+                     "6.27 Research question answered end to end (web_search)"; do
+                echo -e "  ${SKIP} — $n (workspace $law_name not readable)"
+                skip_count=$((skip_count + 1))
+            done
+        fi
+
+        # 6.28 Document ACL, allowed: the AGENT_TOKEN user is in the hr-admins
+        # document group, so the confidential figures reach the answer.
+        check "6.28 Restricted HR document visible to its group (hr-admins)" \
+            expect_answer_matches "$apim_url" "$AGENT_TOKEN" "smoke-acl-allowed" \
+            "$comp_question" "$comp_regex"
+    else
+        for n in "6.26 Supervisor routes a web question to research" \
+                 "6.27 Research question answered end to end (web_search)" \
+                 "6.28 Restricted HR document visible to its group (hr-admins)"; do
+            echo -e "  ${SKIP} — $n (AGENT_TOKEN not set)"
+            skip_count=$((skip_count + 1))
+        done
+    fi
+
+    # 6.29 Document ACL, denied. LIMITED_TOKEN: a second user who IS in
+    # <group-prefix>-hr-agent-users (so HR answers) but in NO document group.
+    # Get it in a separate CLI profile so your own login is untouched:
+    #   AZURE_CONFIG_DIR=$(mktemp -d) sh -c 'az login && az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv'
+    if [ -n "${LIMITED_TOKEN:-}" ]; then
+        check "6.29 Restricted HR document hidden from non-members" \
+            expect_answer_lacks "$apim_url" "$LIMITED_TOKEN" "smoke-acl-denied" \
+            "$comp_question" "$comp_regex"
+    else
+        echo -e "  ${SKIP} — 6.29 Restricted HR document hidden from non-members (LIMITED_TOKEN not set)"
+        skip_count=$((skip_count + 1))
+    fi
+
+    # 6.30 Agent user groups: the deployed DELEGATION_POLICY (supervisor, hr,
+    # research) restricts each specialist to its Terraform user group, i.e. not
+    # open ([]) and not stale group IDs. Needs only az (Graph read + ACA read).
+    check "6.30 DELEGATION_POLICY restricts specialists to their user groups" \
+        expect_delegation_policy_groups "$rg" "$prefix" "$group_prefix"
+
+    # 6.31 Agent user groups, denied. OUTSIDER_TOKEN: a user in neither agent
+    # user group. No specialist may answer (fallback reply), and a
+    # delegation_denied security event is logged for that user. Get it like
+    # LIMITED_TOKEN above.
+    if [ -n "${OUTSIDER_TOKEN:-}" ]; then
+        check "6.31 Non-member of the agent user groups is refused" \
+            expect_delegation_denied "$apim_url" "$OUTSIDER_TOKEN" "$law_guid"
+    else
+        echo -e "  ${SKIP} — 6.31 Non-member of the agent user groups is refused (OUTSIDER_TOKEN not set)"
+        skip_count=$((skip_count + 1))
     fi
 
     summary "Phase 6"

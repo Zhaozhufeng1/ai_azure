@@ -67,10 +67,14 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      # Baked into the bundle at build time (Vite); rebuild after changing.
+      args:
+        VITE_AAD_TENANT_ID: ${VITE_AAD_TENANT_ID:-}
+        VITE_AAD_CLIENT_ID: ${VITE_AAD_CLIENT_ID:-}
+        VITE_API_SCOPE: ${VITE_API_SCOPE:-api://igm-pilot-agents/agent_access}
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/supervisor}
     ports:
       - "5173:80"
-    environment:
-      - VITE_AAD_TENANT_ID=${VITE_AAD_TENANT_ID:-}
-      - VITE_AAD_CLIENT_ID=${VITE_AAD_CLIENT_ID:-}
-      - VITE_API_SCOPE=${VITE_API_SCOPE:-api://igm-pilot-agents/.default}
-      - VITE_API_BASE_URL=${VITE_API_BASE_URL:-/api}
+    # nginx proxies /supervisor/ to this service (frontend/nginx.conf).
+    depends_on:
+      - supervisor

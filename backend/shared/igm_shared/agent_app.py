@@ -9,18 +9,29 @@ content safety moderation, and rate limiting.
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 
 from .a2a import A2ATaskRequest, A2ATaskResponse, AgentCard
 from .auth import CallerContext, require_gateway, validate_token
 from .config import get_settings
-from .content_safety import moderate_text
+from .content_safety import format_categories, moderate_text
 from .rate_limiter import check_rate_limit
-from .telemetry import add_span_attributes, get_tracer, setup_telemetry
+from .redaction import redact
+from .telemetry import (
+    add_span_attributes,
+    client_ip_of,
+    get_tracer,
+    security_event,
+    setup_telemetry,
+)
+
+logger = logging.getLogger(__name__)
+
 
 # A handler takes the incoming task and returns response text.
 TaskHandler = Callable[[A2ATaskRequest, CallerContext], Awaitable[str]]
@@ -57,6 +68,7 @@ def create_agent_app(
     @app.post("/a2a/tasks", response_model=A2ATaskResponse)
     async def handle_task(
         request: A2ATaskRequest,
+        http_request: Request,
         _gateway: None = Depends(require_gateway),
         caller: CallerContext = Depends(validate_token),
         _: None = Depends(check_rate_limit),
@@ -76,9 +88,34 @@ def create_agent_app(
             }
         )
 
+        task_id = request.task_id or ""
+        client_ip = client_ip_of(http_request)
+        # Prompt text only after redaction (secrets, emails, phone numbers, ...).
+        logger.info(
+            "Task %s from %s",
+            task_id,
+            caller.oid,
+            extra={
+                "event_category": "conversation",
+                "task_id": task_id,
+                "caller_oid": caller.oid,
+                "prompt_redacted": redact(request.message.content),
+            },
+        )
+
         # Content safety moderation on the user's message
         moderation = await moderate_text(request.message.content)
         if not moderation.approved:
+            security_event(
+                "content_blocked",
+                moderation.reason or "Input blocked by Content Safety",
+                caller_oid=caller.oid,
+                client_ip=client_ip,
+                direction="input",
+                categories=format_categories(moderation.categories),
+                severity=moderation.severity.name,
+                text_redacted=redact(request.message.content, max_chars=300),
+            )
             raise HTTPException(
                 status_code=400,
                 detail={
@@ -97,11 +134,30 @@ def create_agent_app(
         # Content safety moderation on the agent's response
         response_moderation = await moderate_text(content)
         if not response_moderation.approved:
+            security_event(
+                "content_blocked",
+                response_moderation.reason or "Answer censored by Content Safety",
+                caller_oid=caller.oid,
+                client_ip=client_ip,
+                direction="output",
+                categories=format_categories(response_moderation.categories),
+                severity=response_moderation.severity.name,
+            )
             content = (
                 "I'm unable to provide a response to that query at this time. "
                 "Please rephrase your question or contact your administrator."
             )
 
+        logger.info(
+            "Task %s answered",
+            task_id,
+            extra={
+                "event_category": "conversation",
+                "task_id": task_id,
+                "caller_oid": caller.oid,
+                "answer_redacted": redact(content),
+            },
+        )
         return A2ATaskResponse(
             task_id=request.task_id or str(uuid.uuid4()),
             status="completed",

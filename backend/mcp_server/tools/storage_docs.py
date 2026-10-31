@@ -14,6 +14,7 @@ private endpoint and injects the managed identity token.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 from igm_shared.config import get_settings
@@ -87,7 +88,9 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
                     blobs.append(
                         {
                             "name": name.text if name is not None else "",
-                            "title": metadata.get("title", name.text if name is not None else ""),
+                            "title": unquote(
+                                metadata.get("title", name.text if name is not None else "")
+                            ),
                             "document_id": metadata.get("document_id", ""),
                             "group_ids": metadata.get("group_ids", ""),
                         }
@@ -125,7 +128,7 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
 
             return {
                 "document_path": document_path,
-                "title": metadata.get("title", document_path),
+                "title": unquote(metadata.get("title", document_path)),
                 "document_id": metadata.get("document_id", ""),
                 "content": content,
                 "group_ids": metadata.get("group_ids", ""),

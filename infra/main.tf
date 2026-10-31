@@ -8,6 +8,11 @@ data "azurerm_resource_group" "rg" {
 
 locals {
   name_prefix = var.name_prefix
+  # Who may use each specialist: its Terraform-managed user group, unless
+  # var.delegation_policy overrides it.
+  delegation_policy = var.delegation_policy != "" ? var.delegation_policy : jsonencode({
+    for agent, group_id in module.identity.agent_user_group_ids : agent => [group_id]
+  })
   agents = {
     supervisor = { port = 8080 }
     research   = { port = 8080 }
@@ -99,8 +104,9 @@ module "container_apps" {
   chat_deployment                      = var.aoai_chat_model
   embedding_deployment                 = var.aoai_embedding_model
   aoai_api_version                     = var.aoai_api_version
-  web_search_endpoint                  = var.web_search_endpoint
-  web_search_api_key                   = var.web_search_api_key
+  foundry_project_endpoint             = module.web_search.project_endpoint
+  bing_connection_id                   = module.web_search.bing_connection_id
+  web_search_agent_model               = module.web_search.model_deployment
   app_insights_connection_string       = module.core.app_insights_connection_string
   key_vault_url                        = module.core.key_vault_url
   content_safety_endpoint              = module.core.content_safety_endpoint
@@ -112,7 +118,8 @@ module "container_apps" {
   gateway_app_role                     = module.identity.gateway_app_role
   servicebus_fully_qualified_namespace = module.messaging.servicebus_fully_qualified_namespace
   servicebus_topic_name                = module.messaging.servicebus_topic_name
-  delegation_policy                    = var.delegation_policy
+  delegation_policy                    = local.delegation_policy
+  key_vault_secret_policy              = var.key_vault_secret_policy
   task_token_keys                      = module.identity.task_token_keys
   apim_subscription_key                = module.apim.subscription_key
   vnet_id                              = module.network.vnet_id
@@ -192,6 +199,21 @@ resource "azurerm_api_management_api_release" "agent_facade" {
   api_id = azurerm_api_management_api.agent_facade[each.key].id
 }
 
+# Web search for the MCP web_search tool: a Foundry agent with Grounding with
+# Bing Search (the Bing Search v7 API it replaces was retired in 2025).
+module "web_search" {
+  source            = "./modules/web_search"
+  name_prefix       = local.name_prefix
+  location          = var.location
+  subscription_id   = var.subscription_id
+  resource_group_id = data.azurerm_resource_group.rg.id
+  mcp_principal_id  = module.container_apps.mcp_identity_principal_id
+  model_name        = var.web_search_model
+  model_version     = var.web_search_model_version
+  model_capacity    = var.web_search_model_capacity
+  tags              = var.tags
+}
+
 module "identity" {
   source                      = "./modules/identity"
   name_prefix                 = local.name_prefix
@@ -215,9 +237,16 @@ module "identity" {
     module.waf.frontdoor_endpoint,
     trimsuffix(module.core.frontend_storage_primary_web_endpoint, "/"),
   ]
-  content_safety_id      = module.core.content_safety_id
-  azure_ad_groups        = var.azure_ad_groups
-  preauthorize_azure_cli = var.preauthorize_azure_cli
+  content_safety_id           = module.core.content_safety_id
+  azure_ad_groups             = var.azure_ad_groups
+  document_groups             = var.document_groups
+  document_group_members      = var.document_group_members
+  agent_user_groups           = var.agent_user_groups
+  agent_user_group_members    = var.agent_user_group_members
+  github_organization         = var.github_organization
+  github_repository           = var.github_repository
+  github_federated_identities = var.github_federated_identities
+  preauthorize_azure_cli      = var.preauthorize_azure_cli
 }
 
 module "cost" {
@@ -249,8 +278,11 @@ module "monitoring" {
   frontend_storage_id                   = module.core.frontend_storage_id
   frontdoor_profile_id                  = module.waf.frontdoor_profile_id
   frontend_storage_primary_web_endpoint = module.core.frontend_storage_primary_web_endpoint
-  apim_gateway_health_url               = "${module.apim.gateway_url}/healthz"
-  contact_emails                        = var.cost_alert_emails
+  # APIM's built-in gateway status endpoint (no API is mounted at /healthz).
+  apim_gateway_health_url   = "${module.apim.gateway_url}/internal-status-0123456789abcdef"
+  contact_emails            = var.cost_alert_emails
+  servicebus_namespace_id   = module.messaging.servicebus_namespace_id
+  llm_token_budget_per_hour = var.llm_token_budget_per_hour
 }
 
 module "waf" {

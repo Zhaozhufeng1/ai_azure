@@ -7,6 +7,7 @@ auth, content safety, and rate limiting dependencies.
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -160,7 +161,7 @@ class TestAgentAppA2ATasks:
         assert data["status"] == "completed"
         assert data["content"] == "Echo: hello"
 
-    def test_a2a_tasks_rejects_moderated_input(self) -> None:
+    def test_a2a_tasks_rejects_moderated_input(self, caplog: pytest.LogCaptureFixture) -> None:
         """POST /a2a/tasks should reject content that fails moderation."""
         self._mock_moderate.return_value = ModerationResult(
             approved=False,
@@ -175,11 +176,11 @@ class TestAgentAppA2ATasks:
         app = create_agent_app(TEST_CARD, handler)
         self._apply_overrides(app)
 
-        with TestClient(app) as client:
+        with caplog.at_level(logging.INFO), TestClient(app) as client:
             resp = client.post(
                 "/a2a/tasks",
                 json={
-                    "message": {"role": "user", "content": "bad content"},
+                    "message": {"role": "user", "content": "bad content, mail me at a@b.com"},
                     "task_id": "task-456",
                 },
                 headers={"Authorization": "Bearer test-token"},
@@ -189,7 +190,17 @@ class TestAgentAppA2ATasks:
         data = resp.json()
         assert data["detail"]["error"] == "content_safety"
 
-    def test_a2a_tasks_censors_response(self) -> None:
+        # A security event for Sentinel, with the text redacted.
+        blocked = [r for r in caplog.records if getattr(r, "event_type", "") == "content_blocked"]
+        assert len(blocked) == 1
+        assert blocked[0].direction == "input"
+        assert blocked[0].categories == "hate"
+        assert "a@b.com" not in blocked[0].text_redacted
+        # The prompt is logged for the conversation, redacted too.
+        prompts = [r for r in caplog.records if hasattr(r, "prompt_redacted")]
+        assert prompts and "[EMAIL]" in prompts[0].prompt_redacted
+
+    def test_a2a_tasks_censors_response(self, caplog: pytest.LogCaptureFixture) -> None:
         """POST /a2a/tasks should censor the response if it fails moderation."""
         # First call (input moderation) approves, second call (response moderation) rejects
         self._mock_moderate.side_effect = [
@@ -210,7 +221,7 @@ class TestAgentAppA2ATasks:
         app = create_agent_app(TEST_CARD, handler)
         self._apply_overrides(app)
 
-        with TestClient(app) as client:
+        with caplog.at_level(logging.INFO), TestClient(app) as client:
             resp = client.post(
                 "/a2a/tasks",
                 json={
@@ -223,3 +234,5 @@ class TestAgentAppA2ATasks:
         assert resp.status_code == 200
         data = resp.json()
         assert "unable to provide a response" in data["content"]
+        blocked = [r for r in caplog.records if getattr(r, "event_type", "") == "content_blocked"]
+        assert [r.direction for r in blocked] == ["output"]

@@ -14,6 +14,8 @@ session ID for correlation.
 
 from __future__ import annotations
 
+import logging
+
 from igm_shared.a2a import A2ATaskRequest, AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
@@ -23,6 +25,7 @@ from igm_shared.message_bus import WorkflowOrchestrator
 from igm_shared.telemetry import add_span_attributes, get_tracer
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 tracer = get_tracer("supervisor")
 
 CARD = AgentCard(
@@ -47,20 +50,24 @@ ROUTER_SYSTEM = (
 async def _route(prompt: str, token: str) -> list[str]:
     llm = AoaiClient(bearer_token=token)
     try:
+        # No temperature/max_tokens: GPT-5-family (reasoning) models reject
+        # max_tokens and any non-default temperature with a 400, and
+        # max_completion_tokens also caps hidden reasoning tokens, so a small
+        # cap can return an empty answer.
         decision = await llm.chat(
             [
                 {"role": "system", "content": ROUTER_SYSTEM},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0,
-            max_tokens=50,
         )
         chosen = [p.strip().lower() for p in decision.split(",")]
         result = [c for c in chosen if c in {"hr", "research"}]
         return result or ["hr"]  # Default to HR if no clear match
     except Exception as exc:
-        # If routing fails, default to HR specialist
+        # If routing fails, default to HR specialist; log it, since every
+        # request would otherwise silently go to HR.
         add_span_attributes({"routing.error": str(exc)})
+        logger.warning("Routing failed, defaulting to hr: %s", exc)
         return ["hr"]
 
 

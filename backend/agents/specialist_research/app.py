@@ -33,6 +33,22 @@ CARD = AgentCard(
 SYSTEM = "You are a research assistant. Use the web results to answer, and cite source URLs."
 
 
+def _web_context(result: dict) -> str:
+    """Prompt context from a web_search result.
+
+    web_search returns a Bing-grounded `answer` with cited `sources`; the older
+    `results` list (name/snippet/url) is still accepted.
+    """
+    if result.get("answer"):
+        sources = "\n".join(
+            f"- {s.get('name')} ({s.get('url')})" for s in result.get("sources", [])
+        )
+        return f"{result['answer']}\n\nSources:\n{sources}" if sources else result["answer"]
+    return "\n".join(
+        f"- {r.get('name')}: {r.get('snippet')} ({r.get('url')})" for r in result.get("results", [])
+    )
+
+
 async def handle_message_bus_task(task: TaskMessage) -> dict:
     """Process a task from the message bus."""
     prompt = task.payload.get("prompt", "")
@@ -49,10 +65,7 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
             # Already an MCP token (the supervisor did the OBO exchange).
             mcp = McpClient(settings.mcp_server_url, bearer_token=mcp_token)
             result = await mcp.call_tool("web_search", {"query": prompt, "count": 5})
-            snippets = "\n".join(
-                f"- {r.get('name')}: {r.get('snippet')} ({r.get('url')})"
-                for r in result.get("results", [])
-            )
+            snippets = _web_context(result)
 
             # The specialist's own managed identity (Agent app role) for APIM.
             llm = AoaiClient(managed_identity=True)
@@ -79,9 +92,7 @@ async def handle(request, caller: CallerContext) -> str:
 
     mcp = McpClient(settings.mcp_server_url, bearer_token=token, target_agent="mcp")
     result = await mcp.call_tool("web_search", {"query": prompt, "count": 5})
-    snippets = "\n".join(
-        f"- {r.get('name')}: {r.get('snippet')} ({r.get('url')})" for r in result.get("results", [])
-    )
+    snippets = _web_context(result)
 
     llm = AoaiClient(bearer_token=token)
     return await llm.chat(

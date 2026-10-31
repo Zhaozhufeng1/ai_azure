@@ -152,6 +152,25 @@ async def validate_token(request: Request) -> CallerContext:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
 
+async def validate_user_token(request: Request) -> CallerContext:
+    """FastAPI dependency: like validate_token, but the token must be a user's.
+
+    Used by the MCP server: every legitimate caller (a specialist acting for a
+    user) presents the user's MCP token, so an app-only token (no `scp`) is
+    rejected rather than treated as a caller with no groups.
+    """
+    caller = await validate_token(request)
+    if not caller.raw_token or "scp" not in jwt.get_unverified_claims(caller.raw_token):
+        security_event(
+            "app_token_as_user",
+            "App-only token on an endpoint that requires a user token",
+            caller_oid=caller.oid,
+            client_ip=client_ip_of(request),
+        )
+        raise HTTPException(status_code=401, detail="A delegated user token is required")
+    return caller
+
+
 async def verify_gateway_token(token: str) -> None:
     """Check that `token` is APIM's managed identity token for this API.
 
@@ -176,7 +195,9 @@ async def require_gateway(request: Request) -> None:
     header = request.headers.get("X-Gateway-Authorization", "")
     if not header.startswith("Bearer "):
         security_event(
-            "gateway_bypass", "No gateway token: called around APIM", client_ip=client_ip_of(request)
+            "gateway_bypass",
+            "No gateway token: called around APIM",
+            client_ip=client_ip_of(request),
         )
         raise HTTPException(status_code=401, detail="Request must come through the API gateway")
     try:

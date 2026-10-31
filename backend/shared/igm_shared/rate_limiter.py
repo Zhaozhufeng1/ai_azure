@@ -10,12 +10,14 @@ sufficient since ACA single-replica mode is used.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections import defaultdict
 
 from fastapi import HTTPException, Request
 
 from .config import get_settings
+from .telemetry import client_ip_of, security_event
 
 
 class TokenBucket:
@@ -76,6 +78,13 @@ async def check_rate_limit(request: Request) -> None:
     key = user_id or client_host
 
     if not limiter.consume(key):
+        security_event(
+            "rate_limited",
+            "Per-user rate limit exceeded",
+            caller_oid=user_id,
+            client_ip=client_ip_of(request),
+            level=logging.INFO,
+        )
         raise HTTPException(
             status_code=429,
             detail="Rate limit exceeded. Please try again later.",

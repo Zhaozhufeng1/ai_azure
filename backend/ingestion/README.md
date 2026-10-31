@@ -1,40 +1,173 @@
 # AI Search Ingestion
 
-Builds the Azure AI Search index and loads the HR sample corpus with per-document access control.
+Builds the Azure AI Search index `hr-docs` and loads the sample HR corpus with per-document access
+control (`group_ids`). It also uploads the same documents to Blob Storage for the MCP
+`storage_docs` tool. The HR specialist answers only from this index (through the MCP `ai_search`
+tool), so **until ingestion has run, HR questions fail** (Phase 6 checks 6.10 and 6.14).
 
 ## Contents
 
 | File | Purpose |
 | --- | --- |
-| `index_schema.json` | Index definition: `id`, `title`, `content`, `group_ids` (ACL), `contentVector` (hybrid search). |
-| `sample_docs/manifest.json` | Maps each doc to its file path and `group_ids`. |
-| `sample_docs/**` | Example HR documents (public + confidential). |
-| `ingest.py` | Creates the index and uploads documents (embeddings via APIM → AI Foundry). |
+| [`ingest.py`](ingest.py) | The pipeline (CLI, below). |
+| [`index_schema.json`](index_schema.json) | Index definition (the `name` is replaced by `SEARCH_INDEX_NAME`). |
+| [`sample_docs/manifest.json`](sample_docs/manifest.json) | One entry per document: `id`, `title`, `path`, `group_ids`. |
+| `sample_docs/handbook/`, `policies/`, `confidential/` | Four short Markdown HR documents. |
+| [`requirements.txt`](requirements.txt) | `httpx`, `pydantic`, `azure-identity`, `azure-search-documents`, `azure-storage-blob`. `ingest.py` also imports `igm_shared` (it adds `../shared` to `sys.path`), so the shared library's dependencies must be installed too. |
+
+## What `ingest.py` does
+
+Steps 2 and 3 first load the manifest and resolve its group names to Entra object IDs
+(`load_manifest`, see [ACL model](#acl-model)); an unmapped name exits 1 before any document is
+uploaded.
+
+1. **Create/update the index** (`create_index`): `PUT {SEARCH_ENDPOINT}/indexes/{SEARCH_INDEX_NAME}?api-version=2024-07-01`
+   with `index_schema.json`. Prints `created` (201) or `updated` (204).
+2. **Upload documents** (`upload_documents`): for each manifest entry, read the file, request an
+   embedding through APIM (`AoaiClient.embed`, deployment `AOAI_EMBEDDING_DEPLOYMENT`), and upload
+   `{"@search.action": "mergeOrUpload", "id", "title", "content", "group_ids", "contentVector"}`
+   in batches of 100 to `/indexes/{index}/docs/index`. Documents are not chunked: each file is
+   one search document.
+   - The APIM token comes from `DefaultAzureCredential` for `{API_AUDIENCE}/.default`, run in a
+     worker thread (the credential is synchronous). Locally that is your `az login` user token
+     (the Azure CLI is pre-authorized for the agents API, and APIM `/openai` accepts user
+     tokens); in the GitHub deploy workflow it is the deploy identity, which has the `Agent` role.
+   - Each vector must have as many dimensions as `contentVector` in `index_schema.json` (1536);
+     a mismatch is reported (check `AOAI_EMBEDDING_DEPLOYMENT`) and treated as a missing embedding.
+   - Documents without an embedding are still uploaded (keyword search works), but the run then
+     **exits 1** listing them, unless `--allow-missing-embeddings` is given.
+3. **Upload blobs** (`upload_to_blob_storage`): to container `hr-docs` at `STORAGE_DOCS_ENDPOINT`
+   (created if missing), blob name = manifest `path`, metadata `document_id`, `title`
+   (percent-encoded: metadata travels as ASCII-only HTTP headers; `storage_docs` decodes it),
+   `group_ids` (comma-separated object IDs). Authenticates with `DefaultAzureCredential`. Skipped
+   if `STORAGE_DOCS_ENDPOINT` is not set.
+4. **Verify** (`verify_index`): `GET /indexes/{index}/docs/$count`; prints the count and succeeds
+   if it is above 0, otherwise exits 1 (also on an HTTP error or without `SEARCH_ENDPOINT`).
+
+Search authentication: `api-key: SEARCH_API_KEY` if set, otherwise an Entra token from
+`DefaultAzureCredential` (`az login` locally) for `https://search.azure.com/.default`. Ingestion
+talks to AI Search **directly**, not through APIM; embeddings go through APIM.
+
+## CLI
+
+Run from `backend/ingestion` (the Makefile does `cd backend/ingestion`):
+
+| Command | Index | Search upload | Blob upload | Verify |
+| --- | --- | --- | --- | --- |
+| `python ingest.py` | — | yes | yes | — |
+| `python ingest.py --skip-blob` | — | yes | — | — |
+| `python ingest.py --create-index` | yes | — | — | — |
+| `python ingest.py --all` | yes | yes | yes | yes |
+| `python ingest.py --all --skip-blob` | yes | yes | — | yes |
+| `python ingest.py --verify` | — | — | — | yes (read-only) |
+
+Add `--allow-missing-embeddings` to accept documents without vectors (keyword search only)
+instead of failing. Add `--allow-unmapped-groups` to upload manifest group names that
+`DOCUMENT_GROUP_IDS` does not map (local dev only: a name matches no real user).
+
+`make ingest` installs `requirements.txt`, then runs `python ingest.py --all` with
+`SEARCH_ENDPOINT`, `APIM_BASE_URL`, `APIM_SUBSCRIPTION_KEY`, `STORAGE_DOCS_ENDPOINT` and
+`DOCUMENT_GROUP_IDS` taken from the Terraform outputs (`search_endpoint`, `apim_gateway_url`,
+`apim_subscription_key`, `storage_docs_primary_blob_endpoint`, `document_group_ids`) unless
+already set in the environment. `--verify` alone is
+read-only and is what `scripts/test.sh` check 6.10 runs.
+
+## Index schema
+
+| Field | Type | Attributes |
+| --- | --- | --- |
+| `id` | `Edm.String` | key, filterable |
+| `title` | `Edm.String` | searchable |
+| `content` | `Edm.String` | searchable |
+| `group_ids` | `Collection(Edm.String)` | filterable, retrievable (ACL) |
+| `contentVector` | `Collection(Edm.Single)` | searchable, 1536 dimensions (`text-embedding-3-small`), profile `default-profile` (HNSW `hnsw-algo`) |
+
+The vector size of an existing index field cannot be changed: if an index was created with a
+different size, delete it (or use a new `SEARCH_INDEX_NAME`) before `--create-index`.
+
+Semantic configuration `default-semantic` (title `title`, content `content`). The MCP
+`ai_search` tool currently runs a simple keyword query (`queryType: simple`) with the ACL filter;
+it does not use the vector or semantic configuration.
 
 ## ACL model
 
-Each document carries a `group_ids` collection. At query time the `ai_search` MCP tool builds an
-OData filter from the caller's Entra group object IDs (plus `public`). Example classifications in
-the sample corpus:
+Each document carries `group_ids`. At query time the MCP `ai_search` tool adds
+`group_ids/any(g: search.in(g, '<caller groups>,public'))`, using groups from the caller's
+verified token only (no groups → `public` documents only). `storage_docs` applies the same rule
+to the blob metadata.
 
-| Document | `group_ids` |
+| Document | `id` | `group_ids` |
+| --- | --- | --- |
+| Employee Handbook — Code of Conduct | `hr-handbook-001` | `public` |
+| Paid Time Off (PTO) Policy | `hr-leave-policy-001` | `public` |
+| Compensation Bands (Confidential) | `hr-comp-bands-001` | `hr-admins` |
+| Termination Process (Managers Only) | `hr-term-process-001` | `people-managers`, `hr-admins` |
+
+The manifest names groups; tokens carry group **object IDs**. Terraform creates one Entra
+security group per name (`document_groups` in `infra/variables.tf`: `igm-pilot-hr-admins`,
+`igm-pilot-people-managers`) and outputs `document_group_ids`, a JSON map of name → object ID.
+Ingestion reads it as `DOCUMENT_GROUP_IDS` and stores the **object IDs** in Search and in the blob
+metadata; `public` is kept as is. A group name with no mapping stops ingestion (exit 1), because
+an ACL holding a name would silently match nobody.
+
+Membership is managed in Terraform (`document_group_members` in `infra/terraform.tfvars`, see
+`infra/terraform.tfvars.example`) and is authoritative: members added in the portal are removed on
+the next apply. A user's token picks up a new group at their next sign-in (new token). To add an
+ACL group: add it to `document_groups`, `terraform apply`, use its key in the manifest, then
+`make ingest`. These groups grant document access only, unlike `azure_ad_groups` (Contributor).
+
+## Prerequisites
+
+Environment (exported, or filled from Terraform outputs by `make ingest`; see
+[`../../.env.example`](../../.env.example)):
+
+| Variable | Needed for |
 | --- | --- |
-| Code of Conduct, PTO Policy | `public` |
-| Compensation Bands | `hr-admins` |
-| Termination Process | `people-managers`, `hr-admins` |
+| `SEARCH_ENDPOINT` | Required (e.g. `https://srch-igmpilot.search.windows.net`). |
+| `SEARCH_INDEX_NAME` | Optional, default `hr-docs`. |
+| `SEARCH_API_KEY` | Optional: admin key instead of Entra auth (the service allows both). |
+| `APIM_BASE_URL`, `APIM_SUBSCRIPTION_KEY`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Embeddings through APIM. |
+| `API_AUDIENCE` | Scope of the token requested for APIM (`{API_AUDIENCE}/.default`). |
+| `STORAGE_DOCS_ENDPOINT` | Blob upload (e.g. `https://stigmpilotdocs.blob.core.windows.net/`). |
+| `DOCUMENT_GROUP_IDS` | Required for the sample manifest: JSON map of group name → Entra object ID (Terraform output `document_group_ids`). Read from the environment directly, not through `Settings`. |
 
-> Replace the placeholder group names with real Entra **group object IDs** before deploying.
+Permissions for the identity running it (`az login`):
+
+- AI Search: **Search Service Contributor** (create the index) and **Search Index Data
+  Contributor** (upload). Terraform grants both to the deployer
+  (`ingestion_search_service`, `ingestion_search_data` in `infra/modules/identity`). Alternatively
+  set `SEARCH_API_KEY`
+  (`az search admin-key show --service-name srch-igmpilot -g rg-igm-architecture-design`).
+- Storage: **Storage Blob Data Contributor** on the docs account (`ingestion_storage`).
+- APIM `/openai`: a user token (`az login`) or an app token with the `Agent` role.
+- New role assignments can take a few minutes to apply after `terraform apply`.
+- `--verify` needs read access only (Search Index Data Reader or the key).
 
 ## Run
 
+From the repository root (settings from the Terraform outputs):
+
 ```bash
-pip install -r requirements.txt
-# Requires SEARCH_ENDPOINT (+ key or MI) and APIM/embeddings reachable (see ../../.env.example)
-python ingest.py --create-index   # create/update index + upload
-python ingest.py                  # upload only
-python ingest.py --all            # create index + upload documents + blob storage
-python ingest.py --skip-blob      # skip blob storage upload
+make ingest
 ```
 
-The ingestion pipeline also uploads documents to **Azure Blob Storage** (container `hr-docs`)
-with `group_ids` stored as blob metadata for ACL enforcement by the MCP `storage_docs` tool.
+Or by hand:
+
+```bash
+cd backend/ingestion
+pip install -e ../shared
+pip install -r requirements.txt
+
+export SEARCH_ENDPOINT="$(terraform -chdir=../../infra output -raw search_endpoint)"
+export APIM_BASE_URL="$(terraform -chdir=../../infra output -raw apim_gateway_url)"
+export APIM_SUBSCRIPTION_KEY="$(terraform -chdir=../../infra output -raw apim_subscription_key)"
+export STORAGE_DOCS_ENDPOINT="$(terraform -chdir=../../infra output -raw storage_docs_primary_blob_endpoint)"
+export DOCUMENT_GROUP_IDS="$(terraform -chdir=../../infra output -raw document_group_ids)"
+python ingest.py --all
+```
+
+## Notes
+
+- Documents are not chunked: each file is one search document.
+- The MCP `ai_search` tool uses keyword search with the ACL filter; vectors are stored for future
+  vector or hybrid queries.

@@ -15,10 +15,11 @@ from __future__ import annotations
 import os
 
 from fastapi import Depends, FastAPI
-from igm_shared.auth import CallerContext, validate_token
-from igm_shared.content_safety import moderate_text
+from igm_shared.auth import CallerContext, validate_user_token
+from igm_shared.content_safety import format_categories, moderate_text
 from igm_shared.rate_limiter import check_rate_limit
-from igm_shared.telemetry import add_span_attributes, get_tracer, setup_telemetry
+from igm_shared.redaction import redact
+from igm_shared.telemetry import add_span_attributes, get_tracer, security_event, setup_telemetry
 from pydantic import BaseModel
 
 from .tools import ai_search, key_vault, storage_docs, web_search
@@ -56,7 +57,8 @@ async def list_tools() -> dict:
 @app.post("/tools/call")
 async def call_tool(
     call: ToolCall,
-    caller: CallerContext = Depends(validate_token),
+    # A user's (delegated) MCP token: app-only tokens are rejected.
+    caller: CallerContext = Depends(validate_user_token),
     _: None = Depends(check_rate_limit),
 ) -> dict:
     # Only groups from the validated token are trusted. `call.caller_groups` is
@@ -67,6 +69,16 @@ async def call_tool(
     # Content safety moderation on tool arguments
     moderation = await moderate_text(str(call.arguments))
     if not moderation.approved:
+        security_event(
+            "content_blocked",
+            moderation.reason or "Tool arguments blocked by Content Safety",
+            caller_oid=caller.oid,
+            direction="tool_input",
+            tool=call.name,
+            categories=format_categories(moderation.categories),
+            severity=moderation.severity.name,
+            text_redacted=redact(str(call.arguments), max_chars=300),
+        )
         return {"error": moderation.reason}
 
     # Add trace attributes for monitoring
@@ -88,7 +100,9 @@ async def call_tool(
         elif call.name == "web_search":
             result = await web_search.run(call.arguments)
         elif call.name == "key_vault":
-            result = await key_vault.run(call.arguments, caller_oid=caller.oid)
+            result = await key_vault.run(
+                call.arguments, caller_oid=caller.oid, caller_groups=groups
+            )
         elif call.name == "storage_docs":
             result = await storage_docs.run(call.arguments, caller_groups=groups)
         else:

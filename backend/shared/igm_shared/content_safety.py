@@ -40,6 +40,13 @@ async def _auth_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {token.token}"}
 
 
+def format_categories(categories: Any) -> str:
+    """Flagged categories for logs: "Hate:4,Violence:2" (dict) or "Hate,Violence" (list)."""
+    if isinstance(categories, dict):
+        return ",".join(f"{name}:{severity}" for name, severity in categories.items())
+    return ",".join(str(name) for name in categories or [])
+
+
 class ModerationSeverity(Enum):
     SAFE = 0
     LOW = 1
