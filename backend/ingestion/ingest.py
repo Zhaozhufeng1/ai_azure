@@ -4,7 +4,9 @@ Steps:
   1. Read the document manifest (path + ACL group names), and map each group
      name to its Entra group object ID (DOCUMENT_GROUP_IDS).
   2. Embed each document (whole document, no chunking; embeddings via APIM →
-     AI Foundry, authenticated with your Entra user token for the agents API).
+     AI Foundry, authenticated with an Entra token for the agents API that
+     carries the Agent app role: yours via `az login` if you are listed in
+     the Terraform `ingestion_user_ids`, or the GitHub deploy identity's).
   3. Create/update the index from index_schema.json.
   4. Upload documents with their security-trimming `group_ids`.
   5. Upload documents to Azure Blob Storage (for MCP server document retrieval).
@@ -203,7 +205,9 @@ async def _get_apim_token() -> str:
     """Get a token for the agents API (APIM /openai) with DefaultAzureCredential.
 
     Locally this is your `az login` user token (the Azure CLI is pre-authorized
-    for the agents API); APIM's /openai policy accepts user tokens.
+    for the agents API). APIM's /openai policy admits it only with the Agent app
+    role, which Terraform assigns to `ingestion_user_ids` (sign in again after
+    the assignment so the token carries it); in CI, the deploy identity's.
     DefaultAzureCredential is synchronous, so it runs in a worker thread.
     """
     from azure.identity import DefaultAzureCredential

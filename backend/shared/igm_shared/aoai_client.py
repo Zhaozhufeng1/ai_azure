@@ -1,7 +1,7 @@
 """Client for calling Azure AI Foundry (OpenAI) models *through APIM*.
 
-Every LLM call is routed via the APIM gateway so it is authenticated,
-rate-limited, logged, and metered centrally.
+Every LLM call is routed via the APIM gateway so it is authenticated
+(Agent app role) and logged centrally.
 
 Includes OpenTelemetry tracing and token/latency metrics (AppMetrics
 llm.tokens.* and llm.request.duration) for cost and performance monitoring.
@@ -9,16 +9,14 @@ llm.tokens.* and llm.request.duration) for cost and performance monitoring.
 
 from __future__ import annotations
 
-import asyncio
 import time
 from typing import Any
 
 import httpx
 
+from .azure_auth import azure_token
 from .config import get_settings
 from .telemetry import get_tracer, record_llm_usage
-
-_credential: Any = None
 
 
 def _elapsed_ms(started: float) -> float:
@@ -26,23 +24,16 @@ def _elapsed_ms(started: float) -> float:
 
 
 async def _managed_identity_token(scope: str) -> str:
-    global _credential
-    if _credential is None:
-        # Sync credential (the aio variant needs aiohttp); reused for its token cache.
-        from azure.identity import DefaultAzureCredential
-
-        _credential = DefaultAzureCredential()
-    token = await asyncio.to_thread(_credential.get_token, scope)
-    return token.token
+    return await azure_token(scope)
 
 
 class AoaiClient:
     """Minimal chat-completions client that targets the APIM gateway.
 
-    Authenticates to APIM with either the user's token (supervisor, ingestion)
-    or, with `managed_identity=True`, the agent's own managed identity token for
-    the agents API (specialists, which never receive the user's agents token).
-    APIM accepts the latter only with the `Agent` app role.
+    APIM /openai accepts only tokens for the agents API that carry the `Agent`
+    app role (no subscription key). Agents use `managed_identity=True`: their own
+    managed identity token. Ingestion passes `bearer_token`: a token for an
+    identity assigned the role (the GitHub deploy identity, or an operator).
     """
 
     def __init__(self, bearer_token: str | None = None, managed_identity: bool = False) -> None:
@@ -53,8 +44,6 @@ class AoaiClient:
 
     async def _headers(self) -> dict[str, str]:
         headers: dict[str, str] = {"Content-Type": "application/json"}
-        if self._settings.apim_subscription_key:
-            headers["Ocp-Apim-Subscription-Key"] = self._settings.apim_subscription_key
         token = self._token
         # No tenant means local dev, where no managed identity exists.
         if self._managed_identity and self._settings.tenant_id:

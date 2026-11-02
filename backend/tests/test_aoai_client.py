@@ -19,7 +19,6 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     import os
 
     os.environ["APIM_BASE_URL"] = "https://apim-test.azure-api.net"
-    os.environ["APIM_SUBSCRIPTION_KEY"] = "test-sub-key"
     os.environ["AOAI_CHAT_DEPLOYMENT"] = "gpt-4o"
     os.environ["AOAI_EMBEDDING_DEPLOYMENT"] = "text-embedding-3-small"
     os.environ["AOAI_API_VERSION"] = "2024-06-01"
@@ -58,7 +57,8 @@ class TestAoaiClientChat:
         assert "apim-test.azure-api.net" in mock_post.call_args[0][0]
         assert "gpt-4o" in mock_post.call_args[0][0]
         assert call_kwargs["headers"]["Authorization"] == "Bearer test-token"
-        assert call_kwargs["headers"]["Ocp-Apim-Subscription-Key"] == "test-sub-key"
+        # No APIM subscription key: the Entra token is the only credential.
+        assert "Ocp-Apim-Subscription-Key" not in call_kwargs["headers"]
         assert call_kwargs["json"]["messages"] == [{"role": "user", "content": "Hi"}]
 
     @pytest.mark.asyncio

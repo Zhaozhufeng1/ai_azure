@@ -4,8 +4,8 @@ Tokens come from DefaultAzureCredential: the app's user-assigned managed
 identity in Container Apps (AZURE_CLIENT_ID), your `az login` locally. The
 identity needs "Key Vault Secrets User" on the vault (Key Vault RBAC).
 
-Not used by the services today (the MCP key_vault tool goes through APIM and
-applies KEY_VAULT_SECRET_POLICY); kept as a shared helper for direct reads.
+Not used by the services today (the MCP key_vault tool has its own client,
+which applies KEY_VAULT_SECRET_POLICY); kept as a shared helper for direct reads.
 """
 
 from __future__ import annotations

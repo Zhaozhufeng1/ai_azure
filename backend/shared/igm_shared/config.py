@@ -56,11 +56,11 @@ class Settings(BaseModel):
     )
     gateway_app_role: str = Field(default_factory=lambda: _env("GATEWAY_APP_ROLE", "Gateway"))
 
-    # APIM gateway — all LLM/tool calls route through here
+    # APIM gateway: all LLM calls route through here (Entra token, no key). The
+    # MCP tools call Search, Key Vault and Storage directly with their identity.
     apim_base_url: str = Field(
         default_factory=lambda: _env("APIM_BASE_URL", "http://localhost:9000")
     )
-    apim_subscription_key: str = Field(default_factory=lambda: _env("APIM_SUBSCRIPTION_KEY"))
 
     # Azure AI Foundry (behind APIM)
     chat_deployment: str = Field(default_factory=lambda: _env("AOAI_CHAT_DEPLOYMENT", "gpt-5-mini"))
@@ -95,7 +95,7 @@ class Settings(BaseModel):
     # Managed identity client id (user-assigned) on Azure
     azure_client_id: str = Field(default_factory=lambda: _env("AZURE_CLIENT_ID"))
 
-    # Key Vault (for secret retrieval by MCP server)
+    # Key Vault (MCP key_vault tool, direct with the MCP identity)
     key_vault_url: str = Field(default_factory=lambda: _env("KEY_VAULT_URL"))
 
     # Content Safety (via APIM)

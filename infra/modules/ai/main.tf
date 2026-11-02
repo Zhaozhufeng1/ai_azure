@@ -13,7 +13,10 @@ resource "azurerm_cognitive_account" "openai" {
   kind                  = "OpenAI"
   sku_name              = "S0"
   custom_subdomain_name = "aoai-${var.name_prefix}"
-  tags                  = var.tags
+  # Entra ID only: no API keys. APIM's managed identity is the only principal
+  # with an OpenAI role (identity module), so APIM /openai is the only way in.
+  local_auth_enabled = false
+  tags               = var.tags
 }
 
 resource "azurerm_cognitive_deployment" "chat" {

@@ -55,14 +55,7 @@ module "apim" {
   app_insights_id                  = module.core.app_insights_id
   app_insights_instrumentation_key = module.core.app_insights_instrumentation_key
   tenant_id                        = var.tenant_id
-  content_safety_endpoint          = module.core.content_safety_endpoint
-  content_safety_key               = module.core.content_safety_key
-  search_endpoint                  = module.search.search_endpoint
-  key_vault_url                    = module.core.key_vault_url
-  storage_docs_endpoint            = module.core.storage_docs_primary_blob_endpoint
   agents_app_client_id             = module.identity.agents_app_id
-  aoai_rate_limit_calls            = var.aoai_rate_limit_calls
-  aoai_rate_limit_period           = var.aoai_rate_limit_period
   tags                             = var.tags
 }
 
@@ -121,7 +114,6 @@ module "container_apps" {
   delegation_policy                    = local.delegation_policy
   key_vault_secret_policy              = var.key_vault_secret_policy
   task_token_keys                      = module.identity.task_token_keys
-  apim_subscription_key                = module.apim.subscription_key
   vnet_id                              = module.network.vnet_id
   subnet_container_apps_id             = module.network.subnet_container_apps_id
   tags                                 = var.tags
@@ -224,7 +216,9 @@ module "identity" {
   mcp_principal_id            = module.container_apps.mcp_identity_principal_id
   openai_account_id           = module.ai.openai_account_id
   search_service_id           = module.search.search_service_id
+  search_index_name           = var.search_index_name
   key_vault_id                = module.core.key_vault_id
+  key_vault_secret_names      = keys(jsondecode(var.key_vault_secret_policy))
   storage_docs_id             = module.core.storage_docs_id
   frontend_storage_id         = module.core.frontend_storage_id
   acr_id                      = module.core.acr_id
@@ -243,6 +237,7 @@ module "identity" {
   document_group_members      = var.document_group_members
   agent_user_groups           = var.agent_user_groups
   agent_user_group_members    = var.agent_user_group_members
+  ingestion_user_ids          = var.ingestion_user_ids
   github_organization         = var.github_organization
   github_repository           = var.github_repository
   github_federated_identities = var.github_federated_identities

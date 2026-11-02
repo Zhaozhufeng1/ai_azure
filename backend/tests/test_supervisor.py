@@ -24,7 +24,6 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
 
     os.environ["AZURE_TENANT_ID"] = ""
     os.environ["APIM_BASE_URL"] = "http://test-apim:9000"
-    os.environ["APIM_SUBSCRIPTION_KEY"] = "test-key"
     os.environ["AOAI_CHAT_DEPLOYMENT"] = "gpt-4o"
     os.environ["AOAI_API_VERSION"] = "2024-06-01"
     from igm_shared.config import get_settings
@@ -169,6 +168,11 @@ class TestSupervisorA2ATasks:
         fan_out_kwargs = self._mock_orchestrator.fan_out.call_args[1]
         assert fan_out_kwargs["targets"] == ["hr", "research"]
         assert fan_out_kwargs["caller_oid"] == "test-oid"
+
+        # Routing and aggregation call /openai as the supervisor's own identity
+        # (Agent app role), never with the user's token.
+        for call in self._mocks[1].call_args_list:
+            assert call.kwargs == {"managed_identity": True}
 
     def test_a2a_tasks_defaults_to_hr_on_routing_failure(self) -> None:
         """When routing LLM fails, should default to HR specialist."""

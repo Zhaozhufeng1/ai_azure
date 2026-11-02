@@ -83,7 +83,6 @@ class TestSettingsFromEnv:
                 "AZURE_CLIENT_ID": "client-1",
                 "API_AUDIENCE": "api://custom",
                 "APIM_BASE_URL": "https://apim.example.com",
-                "APIM_SUBSCRIPTION_KEY": "sk-123",
                 "AOAI_CHAT_DEPLOYMENT": "gpt-4o",
                 "SEARCH_ENDPOINT": "https://search.example.com",
                 "SEARCH_INDEX_NAME": "custom-index",
@@ -102,7 +101,6 @@ class TestSettingsFromEnv:
         assert s.client_id == "client-1"
         assert s.api_audience == "api://custom"
         assert s.apim_base_url == "https://apim.example.com"
-        assert s.apim_subscription_key == "sk-123"
         assert s.chat_deployment == "gpt-4o"
         assert s.search_endpoint == "https://search.example.com"
         assert s.search_index == "custom-index"

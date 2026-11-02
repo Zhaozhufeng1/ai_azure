@@ -24,7 +24,6 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
 
     os.environ["AZURE_TENANT_ID"] = ""
     os.environ["APIM_BASE_URL"] = "http://test-apim:9000"
-    os.environ["APIM_SUBSCRIPTION_KEY"] = "test-key"
     os.environ["AOAI_CHAT_DEPLOYMENT"] = "gpt-4o"
     os.environ["AOAI_API_VERSION"] = "2024-06-01"
     os.environ["MCP_SERVER_URL"] = "http://test-mcp:8200"

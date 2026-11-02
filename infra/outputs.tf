@@ -14,12 +14,6 @@ output "apim_gateway_url" {
   value = module.apim.gateway_url
 }
 
-# Shared subscription key, read by scripts/test.sh Phase 6 (/openai checks).
-output "apim_subscription_key" {
-  value     = module.apim.subscription_key
-  sensitive = true
-}
-
 output "agent_urls" {
   value = module.container_apps.agent_fqdns
 }

@@ -15,7 +15,8 @@ name: Deploy to ACA
 #        APIM_BASE_URL          terraform output apim_gateway_url
 #        STORAGE_DOCS_ENDPOINT  terraform output storage_docs_primary_blob_endpoint
 #        DOCUMENT_GROUP_IDS     terraform output -raw document_group_ids
-#      GitHub secret: APIM_SUBSCRIPTION_KEY (terraform output -raw apim_subscription_key)
+#      No secrets: Azure login is OIDC, and APIM /openai accepts the deploy
+#      identity's token (Agent app role) without a subscription key.
 
 on:
   workflow_dispatch:
@@ -159,6 +160,5 @@ jobs:
           SEARCH_ENDPOINT: ${{ vars.SEARCH_ENDPOINT }}
           SEARCH_INDEX_NAME: ${{ vars.SEARCH_INDEX_NAME || 'hr-docs' }}
           APIM_BASE_URL: ${{ vars.APIM_BASE_URL }}
-          APIM_SUBSCRIPTION_KEY: ${{ secrets.APIM_SUBSCRIPTION_KEY }}
           STORAGE_DOCS_ENDPOINT: ${{ vars.STORAGE_DOCS_ENDPOINT }}
           DOCUMENT_GROUP_IDS: ${{ vars.DOCUMENT_GROUP_IDS }}

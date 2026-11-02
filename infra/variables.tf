@@ -73,16 +73,10 @@ variable "mcp_image" {
   default     = "crigmpilot.azurecr.io/mcp-server:latest"
 }
 
-variable "aoai_rate_limit_calls" {
-  type        = number
-  description = "Max Azure OpenAI calls through APIM per renewal period. All agents share one subscription key, so this is a system-wide ceiling."
-  default     = 600
-}
-
-variable "aoai_rate_limit_period" {
-  type        = number
-  description = "Renewal period for aoai_rate_limit_calls, in seconds."
-  default     = 60
+variable "ingestion_user_ids" {
+  type        = list(string)
+  description = "Entra user object IDs that may call APIM /openai directly (the Agent app role), e.g. to run `make ingest` locally. Everyone else reaches the LLM only through the agents. Sign in again after a change."
+  default     = []
 }
 
 variable "agent_user_groups" {

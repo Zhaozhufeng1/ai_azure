@@ -94,7 +94,7 @@ async def handle(request, caller: CallerContext) -> str:
     result = await mcp.call_tool("web_search", {"query": prompt, "count": 5})
     snippets = _web_context(result)
 
-    llm = AoaiClient(bearer_token=token)
+    llm = AoaiClient(managed_identity=True)
     return await llm.chat(
         [
             {"role": "system", "content": SYSTEM},

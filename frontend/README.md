@@ -111,7 +111,10 @@ Flow:
 
 1. **Sign in**: `instance.loginRedirect({ scopes: [api://igm-pilot-agents/agent_access] })`.
    No consent prompt: `agent_access` is an admin-consent scope, but Terraform pre-authorizes the
-   frontend app for it (`azuread_application_pre_authorized.frontend_obo`).
+   frontend app for it (`azuread_application_pre_authorized.frontend_obo`). The agents app
+   requires assignment, so only users assigned to it get a token: Terraform assigns the members
+   of the agent user groups (`agent_user_group_members`). Anyone else in the tenant is refused by
+   Entra (`AADSTS50105`).
 2. **Token per request**: `useChatApi().getToken()` calls `acquireTokenSilent({ scopes, account:
    accounts[0] })`. MSAL returns the cached token or refreshes it silently.
 3. **Call**: the token goes in `Authorization: Bearer <token>`. It is a delegated (user) token
@@ -333,6 +336,7 @@ production uses the static website.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `AADSTS50011` redirect URI mismatch on sign-in | Page origin not registered | Add it to `frontend_redirect_uris` and `terraform apply` |
+| `AADSTS50105` on sign-in (user not assigned to the application) | The agents app requires assignment and the user is in no agent user group | Add the user to `agent_user_group_members` in `infra/terraform.tfvars` and `terraform apply`, then sign in again |
 | `AADSTS65001` consent error | Frontend app not pre-authorized for `agent_access` (the scope needs admin consent otherwise) | Check `azuread_application_pre_authorized.frontend_obo` was applied |
 | Every chat request fails with `Request failed: 404` | Opened the static website URL, or `npm run preview`, which have no `/supervisor` route | Use the Front Door URL (or `npm run dev` / `docker compose` locally) |
 | `Request failed: 401` | Token missing, expired, or for the wrong audience; or a stale build with old `VITE_*` values | Sign out and in; check `VITE_API_SCOPE` and rebuild |

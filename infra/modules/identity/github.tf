@@ -68,7 +68,7 @@ resource "azurerm_role_assignment" "github_deploy" {
 }
 
 # Ingestion embeds documents through APIM /openai, which admits app tokens only
-# with the Agent role (aoai.xml.tpl caller rule).
+# with the Agent role (policies/aoai.xml).
 resource "azuread_app_role_assignment" "github_deploy_agent" {
   count = local.github_enabled ? 1 : 0
 

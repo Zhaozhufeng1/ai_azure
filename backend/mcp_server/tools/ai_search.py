@@ -3,9 +3,8 @@
 The caller's Entra group object IDs are combined into an OData filter against
 the document `group_ids` field so that only authorized documents are returned.
 
-All requests are routed through APIM for centralized governance, logging,
-and managed identity authentication. APIM proxies the request to the AI Search
-private endpoint and injects the managed identity token.
+Calls AI Search directly with the MCP managed identity (no key, no APIM hop).
+Terraform gives that identity "Search Index Data Reader" on this index only.
 """
 
 from __future__ import annotations
@@ -13,7 +12,10 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+from igm_shared import azure_auth
 from igm_shared.config import get_settings
+
+SEARCH_SCOPE = "https://search.azure.com/.default"
 
 SCHEMA: dict[str, Any] = {
     "name": "ai_search",
@@ -46,8 +48,8 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
     query = arguments["query"]
     top = int(arguments.get("top", 5))
 
-    # Route through APIM for centralized governance
-    url = f"{s.apim_base_url}/search/indexes/{s.search_index}/docs/search?api-version=2024-07-01"
+    endpoint = s.search_endpoint.rstrip("/")
+    url = f"{endpoint}/indexes/{s.search_index}/docs/search?api-version=2024-07-01"
     body: dict[str, Any] = {
         "search": query,
         "top": top,
@@ -60,7 +62,7 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
 
     headers = {
         "Content-Type": "application/json",
-        "Ocp-Apim-Subscription-Key": s.apim_subscription_key,
+        "Authorization": f"Bearer {await azure_auth.azure_token(SEARCH_SCOPE)}",
     }
 
     async with httpx.AsyncClient(timeout=30) as client:

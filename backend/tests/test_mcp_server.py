@@ -20,13 +20,22 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
 
     os.environ["AZURE_TENANT_ID"] = ""
     os.environ["APIM_BASE_URL"] = "http://test-apim:9000"
-    os.environ["APIM_SUBSCRIPTION_KEY"] = "test-key"
     os.environ["AOAI_CHAT_DEPLOYMENT"] = "gpt-4o"
     os.environ["AOAI_API_VERSION"] = "2024-06-01"
     os.environ["MCP_SERVER_URL"] = "http://test-mcp:8200"
+    os.environ["SEARCH_ENDPOINT"] = "https://srch-test.search.windows.net"
+    os.environ["KEY_VAULT_URL"] = "https://kv-test.vault.azure.net/"
+    os.environ["STORAGE_DOCS_ENDPOINT"] = "https://sttest.blob.core.windows.net/"
     from igm_shared.config import get_settings
 
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _mi_token():
+    """The tools authenticate with the MCP managed identity: fake its token."""
+    with patch("igm_shared.azure_auth.azure_token", AsyncMock(return_value="mi-token")) as tok:
+        yield tok
 
 
 class TestMcpServerHealthz:
@@ -318,21 +327,11 @@ class TestKeyVaultSecretPolicy:
     POLICY = '{"hr-api-key": ["hr-admins"], "public-banner": []}'
 
     def _vault(self) -> MagicMock:
-        """httpx client returning one list response and any secret value."""
-        listing = MagicMock(status_code=200)
-        listing.json.return_value = {
-            "value": [
-                {"id": "https://kv/secrets/hr-api-key", "attributes": {"enabled": True}},
-                {"id": "https://kv/secrets/public-banner", "attributes": {"enabled": True}},
-                {"id": "https://kv/secrets/db-password", "attributes": {"enabled": True}},
-            ]
-        }
+        """httpx client returning the same secret for any name."""
         secret = MagicMock(status_code=200)
-        secret.json.return_value = {"value": "s3cret"}
+        secret.json.return_value = {"value": "s3cret", "attributes": {"enabled": True}}
         client = AsyncMock()
-        client.get.side_effect = lambda url, **_: (
-            listing if url.split("?")[0].endswith("/secrets") else secret
-        )
+        client.get.return_value = secret
         return client
 
     async def _run(self, arguments: dict, groups: list[str], policy: str | None = None) -> tuple:
@@ -351,10 +350,14 @@ class TestKeyVaultSecretPolicy:
 
     @pytest.mark.asyncio
     async def test_member_of_allowed_group_reads_secret(self) -> None:
-        result, _ = await self._run(
+        result, client = await self._run(
             {"action": "get_secret", "secret_name": "hr-api-key"}, ["hr-admins"]
         )
         assert result["value"] == "s3cret"
+        # Directly from Key Vault with the MCP identity's token (no APIM, no key).
+        url = client.get.call_args.args[0]
+        assert url.startswith("https://kv-test.vault.azure.net/secrets/hr-api-key?")
+        assert client.get.call_args.kwargs["headers"] == {"Authorization": "Bearer mi-token"}
 
     @pytest.mark.asyncio
     async def test_other_caller_is_denied_without_calling_vault(self) -> None:
@@ -380,13 +383,56 @@ class TestKeyVaultSecretPolicy:
 
     @pytest.mark.asyncio
     async def test_list_shows_only_readable_secrets(self) -> None:
-        result, _ = await self._run({"action": "list_secrets"}, ["staff"])
-        assert [s["name"] for s in result["secrets"]] == ["public-banner"]
+        """Lists the policy's secrets this caller may read; never lists the vault."""
+        result, client = await self._run({"action": "list_secrets"}, ["staff"])
+        assert result["secrets"] == [{"name": "public-banner", "enabled": True}]
+        urls = [c.args[0].split("?")[0] for c in client.get.call_args_list]
+        assert urls == ["https://kv-test.vault.azure.net/secrets/public-banner"]
+
+    @pytest.mark.asyncio
+    async def test_list_skips_secrets_the_identity_cannot_read(self) -> None:
+        """A policy secret that is missing (or not granted to MCP) is not listed."""
+        import os
+
+        from igm_shared.config import get_settings
+        from mcp_server.tools import key_vault
+
+        os.environ["KEY_VAULT_SECRET_POLICY"] = self.POLICY
+        get_settings.cache_clear()
+        readable = MagicMock(status_code=200)
+        readable.json.return_value = {"value": "x", "attributes": {"enabled": True}}
+        client = AsyncMock()
+        client.get.side_effect = lambda url, **_: (
+            MagicMock(status_code=403) if "/secrets/hr-api-key" in url else readable
+        )
+        with patch("httpx.AsyncClient") as client_cls:
+            client_cls.return_value.__aenter__.return_value = client
+            result = await key_vault.run({"action": "list_secrets"}, caller_groups=["hr-admins"])
+        assert result == {"secrets": [{"name": "public-banner", "enabled": True}]}
+
+    @pytest.mark.asyncio
+    async def test_forbidden_secret_reads_as_not_found(self) -> None:
+        import os
+
+        from igm_shared.config import get_settings
+        from mcp_server.tools import key_vault
+
+        os.environ["KEY_VAULT_SECRET_POLICY"] = self.POLICY
+        get_settings.cache_clear()
+        client = AsyncMock()
+        client.get.return_value = MagicMock(status_code=403)
+        with patch("httpx.AsyncClient") as client_cls:
+            client_cls.return_value.__aenter__.return_value = client
+            result = await key_vault.run(
+                {"action": "get_secret", "secret_name": "public-banner"}, caller_groups=[]
+            )
+        assert result == {"error": "Secret 'public-banner' not found or not accessible."}
 
     @pytest.mark.asyncio
     async def test_default_policy_denies_everything(self) -> None:
-        result, _ = await self._run({"action": "list_secrets"}, ["hr-admins"], policy="{}")
+        result, client = await self._run({"action": "list_secrets"}, ["hr-admins"], policy="{}")
         assert result["secrets"] == []
+        client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_invalid_policy_fails_closed(self) -> None:
@@ -440,7 +486,100 @@ class TestAiSearchAclFilter:
 
         body = client.post.call_args.kwargs["json"]
         assert body["filter"] == "group_ids/any(g: search.in(g, 'grp-a,public'))"
+        # Directly to AI Search with the MCP identity's token (no APIM, no key).
+        url = client.post.call_args.args[0]
+        assert url.startswith("https://srch-test.search.windows.net/indexes/hr-docs/docs/search?")
+        headers = client.post.call_args.kwargs["headers"]
+        assert headers["Authorization"] == "Bearer mi-token"
+        assert "Ocp-Apim-Subscription-Key" not in headers
         assert result == {"results": [{"id": "d1", "title": "T", "content": "C", "score": 1.5}]}
+
+
+class TestStorageDocsTool:
+    """storage_docs reads Blob Storage directly and applies the group_ids ACL."""
+
+    LISTING = (
+        "<?xml version='1.0' encoding='utf-8'?><EnumerationResults><Blobs>"
+        "<Blob><Name>pto.md</Name><Metadata><group_ids>public</group_ids>"
+        "<title>PTO%20policy</title><document_id>d1</document_id></Metadata></Blob>"
+        "<Blob><Name>bands.md</Name><Metadata><group_ids>grp-hr</group_ids>"
+        "<title>Bands</title><document_id>d2</document_id></Metadata></Blob>"
+        "</Blobs></EnumerationResults>"
+    )
+
+    async def _run(self, client: AsyncMock, arguments: dict, groups: list[str]) -> dict:
+        from mcp_server.tools import storage_docs
+
+        with patch("httpx.AsyncClient") as client_cls:
+            client_cls.return_value.__aenter__.return_value = client
+            return await storage_docs.run(arguments, groups)
+
+    @pytest.mark.asyncio
+    async def test_list_requests_metadata_and_filters_by_group(self) -> None:
+        response = MagicMock(status_code=200, text=self.LISTING)
+        response.raise_for_status = MagicMock()
+        client = AsyncMock()
+        client.get.return_value = response
+
+        result = await self._run(client, {"action": "list_documents"}, ["grp-other"])
+
+        assert [d["name"] for d in result["documents"]] == ["pto.md"]
+        assert result["documents"][0]["title"] == "PTO policy"
+        url = client.get.call_args.args[0]
+        # Without include=metadata the listing has no group_ids: nothing passes the ACL.
+        assert url == (
+            "https://sttest.blob.core.windows.net/hr-docs"
+            "?restype=container&comp=list&include=metadata"
+        )
+        headers = client.get.call_args.kwargs["headers"]
+        assert headers["Authorization"] == "Bearer mi-token"
+        assert "x-ms-version" in headers
+
+    @pytest.mark.asyncio
+    async def test_get_document_checks_acl_before_download(self) -> None:
+        head = MagicMock(status_code=200, headers={"x-ms-meta-group_ids": "grp-hr"})
+        head.raise_for_status = MagicMock()
+        client = AsyncMock()
+        client.head.return_value = head
+
+        result = await self._run(
+            client, {"action": "get_document", "document_path": "bands.md"}, ["grp-other"]
+        )
+
+        assert result["error"].startswith("Access denied")
+        client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_get_document_quotes_the_path(self) -> None:
+        head = MagicMock(status_code=200, headers={"x-ms-meta-group_ids": "public"})
+        head.raise_for_status = MagicMock()
+        body = MagicMock(status_code=200, text="hello")
+        body.raise_for_status = MagicMock()
+        client = AsyncMock()
+        client.head.return_value = head
+        client.get.return_value = body
+
+        result = await self._run(client, {"action": "get_document", "document_path": "a b?.md"}, [])
+
+        assert result["content"] == "hello"
+        assert client.head.call_args.args[0] == (
+            "https://sttest.blob.core.windows.net/hr-docs/a%20b%3F.md"
+        )
+
+    @pytest.mark.asyncio
+    async def test_forbidden_head_is_an_error_not_an_acl_denial(self) -> None:
+        """A missing role (403) must not look like a document without access."""
+        import httpx
+
+        head = MagicMock(status_code=403)
+        head.raise_for_status = MagicMock(
+            side_effect=httpx.HTTPStatusError("403", request=MagicMock(), response=head)
+        )
+        client = AsyncMock()
+        client.head.return_value = head
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await self._run(client, {"action": "get_document", "document_path": "x.md"}, [])
 
 
 class _AsyncIter:

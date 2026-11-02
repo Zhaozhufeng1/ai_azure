@@ -3,7 +3,8 @@
 A reference implementation of a **multi-agent system** (A2A) with an **MCP tool server**, an
 **Azure AI Search** knowledge base with **document-level access control**, a **React/TypeScript**
 chatbot, and **Terraform** infrastructure. It runs on **Azure Container Apps (ACA)** behind
-**API Management (APIM)**, which fronts **Azure AI Foundry (Azure OpenAI)** and the tool backends;
+**API Management (APIM)**, which fronts the supervisor and **Azure AI Foundry (Azure OpenAI)**; the
+MCP tools reach AI Search, Key Vault and Blob Storage directly with their managed identity, and
 web search runs as an **Azure AI Foundry agent with Grounding with Bing Search**. Specialists receive work asynchronously over **Azure Service Bus**, and all telemetry flows to
 **Application Insights / Log Analytics**, with **Azure Monitor** alerts and **Microsoft Sentinel**
 analytics rules on top.
@@ -48,15 +49,16 @@ analytics rules on top.
                                        ▼
                        ┌───────────────────────────────────────┐
                        │   APIM (Consumption, TLS 1.2+)        │
-                       │   validate-jwt · rate limit · logging │
+                       │   token only: no subscription keys    │
+                       │   validate-jwt · logging              │
                        │   /supervisor/* → Supervisor (ACA)    │
                        │   /openai/*     → Azure OpenAI        │
-                       │   /search/*     → AI Search           │
-                       │   /secrets/*    → Key Vault           │
-                       │   /storage/*    → Blob Storage        │
+                       │     (Agent app role; APIM MI is the   │
+                       │      only identity Azure OpenAI       │
+                       │      trusts, local auth disabled)     │
                        └───────┬───────────────────────┬───────┘
-          user token +         │                       │  user token (scp) or
-          APIM gateway token   ▼                       ▼  specialist MI (Agent role)
+          user token +         │                       │  agent MI token
+          APIM gateway token   ▼                       ▼  (Agent app role)
               ┌────────────────────────┐    ┌─────────────────────┐
               │  Supervisor (ACA)      │    │  Azure OpenAI       │
               │  route · OBO · seal ·  │    │  chat + embeddings  │
@@ -80,11 +82,12 @@ analytics rules on top.
               │  ai_search · web_search  │
               │  key_vault · storage_docs│
               └────┬────────────────┬────┘
-                   ▼                ▼  web_search (MCP managed identity, no key)
-     AI Search · Key Vault ·    Foundry project web-search (aif-igmpilot)
-     Blob Storage (via APIM     agent igm-pilot-web-search (gpt-4.1-mini)
-     /search, /secrets,           → Grounding with Bing Search (bing-igmpilot)
-     /storage)                    → public web
+                   │                │
+  direct, MCP MI   ▼                ▼  web_search (MCP managed identity, no key)
+  (no APIM, no key):            Foundry project web-search (aif-igmpilot)
+     AI Search (index hr-docs)  agent igm-pilot-web-search (gpt-4.1-mini)
+     Key Vault (policy secrets)   → Grounding with Bing Search (bing-igmpilot)
+     Blob Storage (hr-docs)       → public web
 
   Supervisor, specialists, MCP → Content Safety (managed identity, fails closed)
   All apps → Application Insights (traces, logs, metrics) → Log Analytics
@@ -94,11 +97,11 @@ analytics rules on top.
 | Layer | Resource | Notes |
 |---|---|---|
 | Edge | Azure Front Door + WAF | Serves the SPA (`/*`) and forwards `/supervisor/*` to APIM, so the SPA and its API share one origin |
-| Gateway | APIM Consumption (`apim-igmpilot`) | All LLM, tool and user traffic. TLS 1.0/1.1 and SSL 3.0 disabled on both sides |
+| Gateway | APIM Consumption (`apim-igmpilot`) | User traffic (`/supervisor`) and all LLM calls (`/openai`); Entra tokens only, no subscription keys. TLS 1.0/1.1 and SSL 3.0 disabled on both sides |
 | Agents | ACA apps `ca-igmpilot-supervisor`, `ca-igmpilot-hr`, `ca-igmpilot-research` | Port 8080 in the container; one image each |
-| Tools | ACA app `ca-igmpilot-mcp` | Internal ingress only |
+| Tools | ACA app `ca-igmpilot-mcp` | Internal ingress only; calls Search, Key Vault and Blob Storage directly with its managed identity (narrowly scoped roles) |
 | Messaging | Service Bus namespace `sb-igmpilot`, topic `agent-tasks` | Subscriptions `hr`, `research`, `supervisor-replies` (sessions required, lock 1 min, TTL 5 min) |
-| AI | Azure OpenAI (`aoai-igmpilot`), Content Safety (`cs-igmpilot`) | Default deployments `gpt-5-mini` and `text-embedding-3-small` |
+| AI | Azure OpenAI (`aoai-igmpilot`), Content Safety (`cs-igmpilot`) | Default deployments `gpt-5-mini` and `text-embedding-3-small`. Azure OpenAI: API keys disabled, reachable only through APIM |
 | Web search | Foundry account `aif-igmpilot` (project `web-search`, deployment `gpt-4.1-mini`), Grounding with Bing Search `bing-igmpilot` | MCP `web_search` runs a Foundry agent with its managed identity (custom least-privilege role); replaces the retired Bing Search v7 API |
 | Data | AI Search (`srch-igmpilot`, index `hr-docs`), Storage, Key Vault | Document-level ACL by Entra group (Terraform-managed groups `igm-pilot-hr-admins`, `igm-pilot-people-managers`) |
 | Observability | Log Analytics `log-igmpilot`, Application Insights, Sentinel | See [Observability](#observability) |
@@ -118,6 +121,8 @@ in [`infra/variables.tf`](infra/variables.tf).
 3. **Supervisor.** Requires both tokens (`REQUIRE_GATEWAY_TOKEN=true`), so its public ingress can't
    be used to bypass APIM. It moderates the prompt with Content Safety, asks the LLM which
    specialists to use (`hr`, `research`), and checks the **delegation policy** for the user's groups.
+   Its LLM calls go to APIM `/openai` with its **own managed identity** (`Agent` app role), not
+   the user's token.
 4. **OBO and sealing.** The supervisor exchanges the user token (on-behalf-of, via a federated
    credential on its managed identity) for an **MCP-only token** (`api://igm-pilot-mcp/tool_access`).
    It encrypts that token per specialist (AES-256-GCM, content key wrapped with the specialist's
@@ -126,12 +131,13 @@ in [`infra/variables.tf`](infra/variables.tf).
 5. **Specialist.** Accepts the next Service Bus session, drops tasks older than
    `TASK_MAX_AGE_SECONDS` (240 s), unwraps the token with **its own** key only, verifies it is a
    delegated MCP token, re-checks delegation, then calls MCP with it. It calls `/openai` with its
-   **own managed identity**, which holds the `Agent` app role (APIM accepts user tokens or that role;
-   any other app-only token gets 403).
+   **own managed identity**, which holds the `Agent` app role (APIM admits only tokens with that
+   role; anything else, including a plain user token, gets 403).
 6. **MCP.** Validates the MCP token, takes the user's groups **only from the token**, moderates
-   tool input, and runs the tool. AI Search results are filtered by `group_ids`, blobs by metadata,
-   Key Vault secrets by `KEY_VAULT_SECRET_POLICY`. `web_search` runs a Foundry agent with Grounding
-   with Bing Search, authenticated with MCP's managed identity (not through APIM).
+   tool input, and runs the tool. Every tool calls its service **directly with MCP's managed
+   identity** (no APIM hop, no key). AI Search results are filtered by `group_ids`, blobs by
+   metadata, Key Vault secrets by `KEY_VAULT_SECRET_POLICY`. `web_search` runs a Foundry agent with
+   Grounding with Bing Search.
 7. **Reply.** The specialist replies to `supervisor-replies` in the request's session; the
    supervisor collects replies (up to about 2 minutes, session lock auto-renewed), aggregates them
    with the LLM, moderates the answer, and returns it.
@@ -143,13 +149,22 @@ Details: [`infra/README.md`](infra/README.md) (identities, roles, policies),
 
 ## Security model
 
-- **No static secrets in the services**, except the shared APIM subscription key
-  (`APIM_SUBSCRIPTION_KEY`, set by Terraform). ACA apps use user-assigned **managed identities** for
-  Service Bus, Content Safety, Key Vault, ACR and the web search Foundry project. OBO uses a
-  **federated identity credential** (no client secret). Secrets live in **Key Vault**; the Bing key
-  lives only in the Foundry project connection (and Terraform state).
+- **No static secrets in the services.** No APIM subscription keys exist; the apps get no keys or
+  connection strings. ACA apps use user-assigned **managed identities** for Service Bus, Content
+  Safety, Key Vault, ACR, AI Search, Blob Storage, APIM `/openai` and the web search Foundry
+  project. OBO uses a **federated identity credential** (no client secret). Keys still held in
+  configuration: the Bing key in the Foundry project connection (also in Terraform state, as are
+  the account keys of the resources below). AI Search, Storage and Content Safety
+  still have their account keys enabled, but no service uses them; `CONTENT_SAFETY_KEY` and
+  `SEARCH_API_KEY` are for local dev only. The deploy workflow has no secrets (OIDC).
 - **APIM can't be bypassed.** The supervisor's `/a2a/tasks` requires APIM's managed identity token
   (`Gateway` app role) as well as the user's token. Specialists and MCP have internal ingress only.
+  Azure OpenAI has API keys disabled and APIM's managed identity is the only principal with an
+  OpenAI role, so `/openai` is the only way in.
+- **Assigned users only.** The agents app requires assignment: only members of
+  `agent_user_group_members` (assigned per user by Terraform), `ingestion_user_ids` and identities
+  holding an app role can get a token for `api://igm-pilot-agents`. Anyone else in the tenant gets
+  `AADSTS50105` at sign-in.
 - **Identity only from tokens.** Every hop takes `oid`/`groups` from a validated Entra token,
   never from request bodies or message fields.
 - **Delegation policy** (`DELEGATION_POLICY` env var): which Entra groups may use which
@@ -161,12 +176,20 @@ Details: [`infra/README.md`](infra/README.md) (identities, roles, policies),
   app-only tokens get 401 (`validate_user_token`).
 - **Secrets per caller.** The MCP `key_vault` tool returns only secrets listed for the caller's
   groups in `KEY_VAULT_SECRET_POLICY` (Terraform `key_vault_secret_policy`); unlisted secrets are
-  denied and the default `{}` denies all.
+  denied and the default `{}` denies all. MCP's identity can read only the secrets named in that
+  policy (one role assignment per secret, none by default), so `list_secrets` lists the policy's
+  secrets the caller may read, not the vault.
+- **Narrow data roles.** MCP holds Search Index Data Reader on the `hr-docs` index only and Storage
+  Blob Data Reader on the `hr-docs` container only. The agents read no Key Vault secrets (only their
+  task-token keys).
 - **Sealed task tokens.** Bus messages carry only ciphertext; each specialist can unwrap only its
   own key. With a tenant configured, unsealed or unsealable tokens are rejected (fail closed).
 - **Short-lived tasks.** Message TTL 5 minutes; workers drop tasks older than 240 s.
-- **Least-privilege `/openai`.** User tokens (`scp`) or app tokens with the `Agent` role only;
-  APIM rate-limits per subscription (`aoai_rate_limit_calls` / `aoai_rate_limit_period`).
+- **Least-privilege `/openai`.** Only tokens with the `Agent` app role (the agents' managed
+  identities, the GitHub deploy identity, `ingestion_user_ids`); plain user tokens get 403, so users
+  reach the LLM only through the agents. No gateway rate limit (on Consumption `rate-limit` counts
+  per subscription key and `rate-limit-by-key` is unavailable); the limits are the per-user rate
+  limit in the supervisor and MCP, the Azure OpenAI deployment quota and the token budget alert.
 - **Document-level trimming.** The user's group claims drive the `group_ids` OData filter in
   AI Search and the blob metadata check in Storage.
 - **Content Safety fails closed.** Prompts, answers and MCP tool input are moderated; errors block
@@ -225,13 +248,13 @@ Alerts notify the action group built from `cost_alert_emails`.
 | Path | Purpose | Docs |
 |---|---|---|
 | `backend/` | All Python services (one shared library, three agents, MCP server, ingestion, tests) | [`backend/README.md`](backend/README.md) |
-| `backend/shared/igm_shared/` | Shared library: `config`, `auth`, `a2a`, `agent_app`, `aoai_client`, `mcp_client`, `message_bus`, `obo`, `task_token`, `delegation`, `content_safety`, `rate_limiter`, `telemetry`, `redaction`, `key_vault` | [`backend/README.md`](backend/README.md) |
+| `backend/shared/igm_shared/` | Shared library: `config`, `auth`, `azure_auth`, `a2a`, `agent_app`, `aoai_client`, `mcp_client`, `message_bus`, `obo`, `task_token`, `delegation`, `content_safety`, `rate_limiter`, `telemetry`, `redaction`, `key_vault` | [`backend/README.md`](backend/README.md) |
 | `backend/agents/supervisor/` | Routes, OBO-exchanges and seals tokens, fans out over Service Bus, aggregates | [`backend/README.md`](backend/README.md) |
 | `backend/agents/specialist_hr/` | Answers from AI Search (group-trimmed) via MCP `ai_search` | [`backend/README.md`](backend/README.md) |
 | `backend/agents/specialist_research/` | Answers from the web via MCP `web_search` (Grounding with Bing Search) | [`backend/README.md`](backend/README.md) |
 | `backend/mcp_server/` | MCP tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs` | [`backend/mcp_server/README.md`](backend/mcp_server/README.md) |
 | `backend/ingestion/` | AI Search index schema, HR sample corpus, `ingest.py` | [`backend/ingestion/README.md`](backend/ingestion/README.md) |
-| `backend/tests/` | Pytest suite (263 tests) run by `scripts/test.sh` phases 2–4 | [`test-plan.md`](test-plan.md) |
+| `backend/tests/` | Pytest suite (269 tests) run by `scripts/test.sh` phases 2–4 | [`test-plan.md`](test-plan.md) |
 | `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` serve it in Docker Compose only (Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
 | `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`; `terraform.tfvars.example` (group members) | [`infra/README.md`](infra/README.md) |
 | `scripts/test.sh` | Six-phase test runner (static checks → unit → integration → app → frontend → end-to-end) | [`test-plan.md`](test-plan.md) |
@@ -248,11 +271,11 @@ Alerts notify the action group built from `cost_alert_emails`.
 
 | Component | Tech | Description |
 | --- | --- | --- |
-| **Supervisor** | FastAPI (Python) | Moderates the prompt, routes with the LLM, enforces delegation, exchanges and seals the MCP token, fans out over Service Bus, aggregates replies. |
+| **Supervisor** | FastAPI (Python) | Moderates the prompt, routes with the LLM (its managed identity), enforces delegation, exchanges and seals the MCP token, fans out over Service Bus, aggregates replies. |
 | **HR specialist** | FastAPI + Service Bus worker | Pulls tasks from subscription `hr`; calls MCP `ai_search` with the user's MCP token; answers with the LLM using its managed identity. |
 | **Research specialist** | FastAPI + Service Bus worker | Pulls tasks from subscription `research`; calls MCP `web_search`. |
-| **MCP server** | FastAPI | Validates MCP tokens, trims by token groups, moderates tool input, runs `ai_search`, `key_vault` and `storage_docs` through APIM and `web_search` as a Foundry agent with Grounding with Bing Search. |
-| **Ingestion** | Python | Creates the `hr-docs` index and uploads HR documents with `group_ids` (manifest group names mapped to Entra object IDs via `DOCUMENT_GROUP_IDS`) and 1536-dimension embeddings (through APIM), and to Blob Storage. |
+| **MCP server** | FastAPI | Validates MCP tokens, trims by token groups, moderates tool input, runs `ai_search`, `key_vault` and `storage_docs` directly against AI Search, Key Vault and Blob Storage with its managed identity, and `web_search` as a Foundry agent with Grounding with Bing Search. |
+| **Ingestion** | Python | Creates the `hr-docs` index and uploads HR documents with `group_ids` (manifest group names mapped to Entra object IDs via `DOCUMENT_GROUP_IDS`) and 1536-dimension embeddings (through APIM `/openai`, which needs the `Agent` app role: `ingestion_user_ids` or the GitHub deploy identity), and to Blob Storage. |
 | **Frontend** | React + TS + MSAL | Chat UI calling `/supervisor` through Front Door → APIM. |
 | **Infra** | Terraform (azurerm 3.x, azuread 2.x, azapi 2.x) | Everything above plus identities, Entra groups, RBAC, private endpoints, monitoring, Sentinel and budget. |
 
@@ -297,8 +320,10 @@ rebuild it after changing them.
 With `AZURE_TENANT_ID` empty, tokens are accepted unverified, no OBO exchange happens, task tokens
 travel unsealed (`TASK_TOKEN_KEYS={}`), and Content Safety is skipped unless configured. Specialists
 still need a Service Bus namespace (`SERVICE_BUS_CONNECTION_STRING` or
-`SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`), and LLM/tool calls need a reachable APIM
-(`APIM_BASE_URL`, `APIM_SUBSCRIPTION_KEY`). `web_search` needs `FOUNDRY_PROJECT_ENDPOINT`,
+`SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`), LLM calls need a reachable APIM (`APIM_BASE_URL`; no
+key, an Entra token with the `Agent` app role), and the MCP tools need `SEARCH_ENDPOINT`,
+`KEY_VAULT_URL` and `STORAGE_DOCS_ENDPOINT` plus an Azure credential with data roles on them.
+`web_search` needs `FOUNDRY_PROJECT_ENDPOINT`,
 `BING_CONNECTION_ID` and an Azure credential allowed to run agents in the Foundry project.
 
 Key environment variables (full list with comments in [`.env.example`](.env.example)):
@@ -312,11 +337,11 @@ Key environment variables (full list with comments in [`.env.example`](.env.exam
 | `TASK_TOKEN_KEYS`, `TASK_MAX_AGE_SECONDS` | supervisor, specialists | Key Vault key per specialist; task age limit |
 | `DELEGATION_POLICY` | supervisor, specialists | Specialist → allowed Entra group IDs |
 | `CONTENT_SAFETY_ENDPOINT`, `CONTENT_SAFETY_KEY` | agents, MCP | Moderation (key for local dev only) |
-| `APIM_BASE_URL`, `APIM_SUBSCRIPTION_KEY` | agents, MCP | Gateway for LLM and tool calls |
+| `APIM_BASE_URL` | agents, ingestion | Gateway for LLM calls (`/openai`; Entra token with the `Agent` role, no key) |
 | `AOAI_CHAT_DEPLOYMENT`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | agents, ingestion | Model deployments behind APIM |
 | `SEARCH_ENDPOINT`, `SEARCH_INDEX_NAME`, `SEARCH_API_KEY` | MCP, ingestion | AI Search (key for local dev only) |
 | `FOUNDRY_PROJECT_ENDPOINT`, `BING_CONNECTION_ID`, `WEB_SEARCH_AGENT_MODEL` | MCP | Web search: Foundry agent with Grounding with Bing Search (no key) |
-| `KEY_VAULT_SECRET_POLICY` | MCP | Secret name → Entra group IDs allowed to read it (`{}` denies all) |
+| `KEY_VAULT_URL`, `KEY_VAULT_SECRET_POLICY` | MCP | Vault for the `key_vault` tool; secret name → Entra group IDs allowed to read it (`{}` denies all) |
 | `STORAGE_DOCS_ENDPOINT`, `DOCUMENT_GROUP_IDS` | MCP, ingestion | Docs blob endpoint; manifest group name → Entra group object ID (ingestion) |
 | `SERVICE_BUS_*` | agents | Connection string (local) or namespace (Azure, managed identity) |
 | `APP_INSIGHTS_CONNECTION_STRING` | all | Telemetry export (set by Terraform in Azure) |
@@ -331,7 +356,7 @@ Common `make` targets (`make help` lists all):
 | `make check` | `compile` + `frontend-build` + `tf-validate` |
 | `make up` / `make down` | Start / stop the local stack (backend + nginx SPA on `5173`) |
 | `make dev-frontend` | Vite dev server |
-| `make ingest` | `ingest.py --all`: create index, upload documents (with embeddings) and blobs; settings (including `DOCUMENT_GROUP_IDS`) from Terraform outputs unless set |
+| `make ingest` | `ingest.py --all`: create index, upload documents (with embeddings) and blobs; settings (including `DOCUMENT_GROUP_IDS`) from Terraform outputs unless set. You must be in `ingestion_user_ids` (`Agent` app role) |
 | `make fmt` / `make tf-validate` / `make tf-plan` / `make tf-apply` | Terraform format, validate, plan, apply |
 | `make frontend-build` | Type-check and build the SPA |
 | `make deploy-frontend` | Build the SPA and upload `frontend/dist` to the `$web` container of `stigmpilotweb` |
@@ -359,19 +384,31 @@ terraform apply \
 - Who may use what: copy `infra/terraform.tfvars.example` to `infra/terraform.tfvars` (gitignored)
   and set `agent_user_group_members` (who may use each specialist) and `document_group_members`
   (who may read restricted HR documents). Both are authoritative; members need a new token (sign
-  in again) before the group shows up in their claims.
+  in again) before the group shows up in their claims. The agents app requires assignment, so only
+  `agent_user_group_members` can sign in to the chatbot at all (Terraform assigns each of them).
+- To run `make ingest` yourself, add your object ID to `ingestion_user_ids` (gives you the `Agent`
+  app role for `/openai`), apply, then sign in again (`az login`) so your token carries the role.
 - The first apply may fail creating the Key Vault task-token keys with 403: the deployer's
   *Key Vault Crypto Officer* role takes a few minutes to propagate. Run `terraform apply` again.
 - Useful variables: `aoai_chat_model`, `aoai_embedding_model`, `delegation_policy`,
-  `key_vault_secret_policy`, `web_search_model` (default `gpt-4.1-mini`),
-  `aoai_rate_limit_calls`/`aoai_rate_limit_period`, `llm_token_budget_per_hour`,
+  `key_vault_secret_policy` (a secret must exist in Key Vault before it is listed: MCP gets a role
+  on each listed secret), `web_search_model` (default `gpt-4.1-mini`), `ingestion_user_ids`,
+  `llm_token_budget_per_hour`,
   `preauthorize_azure_cli` (default `true`: lets `az account get-access-token --resource
   api://igm-pilot-agents` return a user token for testing), `cost_alert_emails`,
   `frontend_redirect_uris`, `github_organization`/`github_repository` (GitHub OIDC deploy
   identity, see [CI/CD](#cicd)). See [`infra/README.md`](infra/README.md).
 - Terraform gives your account the roles `make ingest` needs (Storage Blob Data Contributor on
-  the docs account, Search Service Contributor and Search Index Data Contributor).
+  the docs account, Search Service Contributor and Search Index Data Contributor); the `Agent` app
+  role for its embeddings comes from `ingestion_user_ids`.
 - **Every apply resets the container apps' `min_replicas` to 0** (see step 4).
+- **After the apply that removes the APIM subscription key** (pending at the time of writing: the
+  plan shows 14 to add, 14 to change, 46 to destroy; the destroys are expected: the three APIM tool
+  APIs with their policies, releases and pass-through operations, the four subscriptions, five
+  named values (incl. the unused Content Safety key), and the OpenAI, Key Vault, Search and Storage role assignments no longer needed),
+  roll out new images (step 3: the old code calls the tools through APIM and the supervisor's LLM
+  with the user's token), and have every user sign in again: new tokens are needed for the app
+  assignment and the `Agent` role.
 
 ### 2. Build and push container images
 
@@ -511,12 +548,15 @@ group membership changes.
      deploy identity (`infra/modules/identity/github.tf`): an app registration with a federated
      credential per GitHub environment (default `dev`), Contributor on the resource group, Storage
      Blob Data Contributor on the frontend and docs accounts, Search Service Contributor and Search
-     Index Data Contributor, and the `Agent` app role (for embeddings through `/openai`).
+     Index Data Contributor, and the `Agent` app role (for embeddings through `/openai`). Not
+     created yet in the current deployment: the pending plan creates it, so `deploy.yml` cannot
+     sign in until that apply has run with both variables set.
   2. In the GitHub environment, set variables `AZURE_CLIENT_ID` (`terraform output
      github_deploy_client_id`), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `VITE_AAD_TENANT_ID`,
      `VITE_AAD_CLIENT_ID` (`frontend_app_id`), `SEARCH_ENDPOINT`, `APIM_BASE_URL`,
      `STORAGE_DOCS_ENDPOINT`, `DOCUMENT_GROUP_IDS` (`terraform output -raw document_group_ids`),
-     optionally `SEARCH_INDEX_NAME` (default `hr-docs`), and the secret `APIM_SUBSCRIPTION_KEY`.
+     optionally `SEARCH_INDEX_NAME` (default `hr-docs`). No secrets: Azure login is OIDC and
+     `/openai` accepts the deploy identity's token (`Agent` app role).
   3. After a deploy, the specialists still need `make min-replicas` if Terraform ran since.
 
 Registering the agents in **Agent 365 / AI Foundry** is still a manual, admin-level step
@@ -534,9 +574,9 @@ Registering the agents in **Agent 365 / AI Foundry** is still a manual, admin-le
 | 1 | `./scripts/test.sh phase1` | Python syntax, ruff lint/format, `tsc`, Vite build, `terraform validate`/`fmt` |
 | 2 | `./scripts/test.sh phase2` | Shared-library unit tests (109) + pytest warnings as errors |
 | 3 | `./scripts/test.sh phase3` | Mocked integration tests (99): AOAI, MCP, Key Vault, Service Bus, task tokens, observability, ingestion ACL group mapping |
-| 4 | `./scripts/test.sh phase4` | FastAPI app tests (55), including gateway enforcement, the MCP `key_vault` secret policy, the `ai_search` ACL filter and the `web_search` Foundry agent |
+| 4 | `./scripts/test.sh phase4` | FastAPI app tests (61), including gateway enforcement, the MCP `key_vault` secret policy, the `ai_search` ACL filter, direct (managed identity) tool calls and the `web_search` Foundry agent |
 | 5 | `./scripts/test.sh phase5` | Frontend tests with Vitest (26) |
-| 6 | `./scripts/test.sh phase6` | End-to-end against Azure (31 checks): routing and auth through APIM, `/openai` caller rules, an HR question end to end, telemetry arrival, Sentinel rules and log alerts, research routing and Grounding with Bing Search, document ACLs, delegation policy groups |
+| 6 | `./scripts/test.sh phase6` | End-to-end against Azure (34 checks): routing and auth through APIM, tool backends not exposed through APIM, `/openai` caller rule (`Agent` role only), an HR question end to end, telemetry arrival, Sentinel rules and log alerts, research routing and Grounding with Bing Search, document ACLs, delegation policy groups, app assignment required, Azure OpenAI reachable only through APIM, MCP data roles narrowly scoped |
 
 `./scripts/test.sh` with no argument runs all phases; `FAIL_FAST=true` stops at the first failure.
 
@@ -545,12 +585,15 @@ Phase 6 environment variables:
 | Variable | Needed for | How to get it |
 |---|---|---|
 | `AGENT_TOKEN` | 6.4 (authenticated), 6.11, 6.12, 6.14, 6.15, 6.22–6.24, 6.26–6.28 | `az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv`; `test.sh` gets this itself if unset, and warns if the token lacks the agent user group claims |
-| `APIM_SUBSCRIPTION_KEY` | 6.12, 6.13 | Optional; read from `terraform -chdir=infra output -raw apim_subscription_key` if unset |
-| `APP_ONLY_TOKEN` | 6.13 | Client-credentials token for `api://igm-pilot-agents` from a service principal **without** the `Agent` role (expects 403) |
+| `APP_ONLY_TOKEN` | 6.13 | Client-credentials token for `api://igm-pilot-agents` from a service principal **without** the `Agent` role (expects 403). Since the agents app requires assignment, Entra normally refuses to issue one (`AADSTS501051`) |
 | `SENTINEL_DRILL=1` | 6.21 | Sends 25 unauthenticated requests and waits up to 20 min for the brute-force alert. **Creates a real Sentinel alert/incident** |
 | `LIMITED_TOKEN` | 6.29 | Token of a second user in `igm-pilot-hr-agent-users` but in no document group (must not see restricted documents) |
-| `OUTSIDER_TOKEN` | 6.31 | Token of a user in neither agent user group (expects `delegation_denied`) |
+| `OUTSIDER_TOKEN` | 6.31 | Token of a user in neither agent user group (expects `delegation_denied`). Such a user normally gets no token (`AADSTS50105`); assign one to the agents app by hand (Enterprise apps > Users and groups) |
 | `FRONTEND_URL`, `FRONTDOOR_URL`, `APIM_URL`, `SUPERVISOR_URL`, `RESOURCE_GROUP`, `SERVICEBUS_NAMESPACE`, `SERVICEBUS_TOPIC`, `SEARCH_ENDPOINT`, `EMBEDDING_DEPLOYMENT`, `NAME_PREFIX`, `LOG_ANALYTICS_WORKSPACE`, `AGENT_GROUP_PREFIX` | overrides | Defaults match the current deployment |
+
+6.12 expects 200 if `AGENT_TOKEN` carries the `Agent` role (you are in `ingestion_user_ids`) and 403
+otherwise; both pass. 6.32–6.34 read the Entra app and role assignments with `az` (no token
+variable needed).
 
 The Log Analytics checks (6.15–6.27) look for data from the last 30 minutes and retry for up to
 5 minutes, because Log Analytics ingestion lags.
@@ -584,7 +627,10 @@ Run the backend suite directly with `cd backend && python -m pytest -q`.
 | HR answers miss restricted documents for a group member | Same stale-token issue, or documents ingested before the groups existed | New token; re-run `make ingest` |
 | App still runs old code after a rollout | Image not rebuilt, or pushed to the wrong name (zsh `:l`) | Check `lastUpdateTime` of `:latest`; rebuild with `"${1}:latest"`; roll out with a new suffix |
 | `/openai` 400 `Unsupported parameter: 'max_tokens'` | GPT-5-family models reject `max_tokens` and non-default `temperature` | Don't pass them (use `max_completion_tokens` only with enough headroom for reasoning tokens) |
-| `/openai` 403 for a specialist | Missing `Agent` app role for its managed identity | Re-run `terraform apply` (assignment `specialist_agent`) |
+| `/openai` 403 for an agent (supervisor or specialist) | Missing `Agent` app role for its managed identity | Re-run `terraform apply` (assignment `agent_role`) |
+| `/openai` 403 with a user token (`AGENT_TOKEN`, `curl`) | Expected: only the `Agent` app role is admitted; users reach the LLM through the agents | For `make ingest`, add yourself to `ingestion_user_ids`, apply, `az login` again |
+| Sign-in or `az account get-access-token --resource api://igm-pilot-agents` fails with `AADSTS50105` | The agents app requires assignment and the user is not assigned | Add them to `agent_user_group_members` (or `ingestion_user_ids`) and apply |
+| Supervisor `/openai` 403 or MCP tool 404s right after the secretless apply | Old images: the old supervisor calls `/openai` with the user's token, the old MCP calls the removed APIM tool APIs | Rebuild and roll out all four images; sign in again |
 | 401 `Invalid audience` at the supervisor | Old image | Rebuild and roll out |
 | `az account get-access-token --resource api://igm-pilot-agents` fails with `AADSTS65001`/`AADSTS650057` | Azure CLI not pre-authorized on the agents app | `preauthorize_azure_cli = true` (default) and `terraform apply` |
 | `make deploy-frontend` permission error | Data-plane role not yet propagated | Wait a few minutes after `terraform apply`, retry |
@@ -595,7 +641,10 @@ Run the backend suite directly with `cd backend && python -m pytest -q`.
 ## Known limitations
 
 - **APIM Consumption** has no VNet integration, so the supervisor's ingress is public (protected by
-  the gateway token). APIM Standard v2 would allow private backends.
+  the gateway token). APIM Standard v2 would allow private backends. It also has no per-caller
+  rate limit without subscription keys, so `/openai` has no gateway rate limit (app-level per-user
+  limit, deployment quota and token budget alert instead).
+- **Agent app assignment is per user**, not per group (group assignment needs Entra ID P1).
 - **Specialists need `min_replicas ≥ 1`** until they get a Service Bus (KEDA) scale rule; Terraform
   sets 0, so each apply needs `make min-replicas` ([Deploy to Azure](#4-keep-the-specialists-running)).
 - **Redaction is pattern-based**: names and free-text personal data in prompts can still reach
@@ -616,6 +665,8 @@ Run the backend suite directly with `cd backend && python -m pytest -q`.
 ## Status
 
 🚧 **Pilot.** The infrastructure is defined end to end in Terraform and deployed; phases 1–5 of
-`scripts/test.sh` pass (263 backend and 26 frontend tests), and the last Phase 6 run (2026-10-31)
-passed 27 of 31 checks with the 4 opt-in checks skipped. See [`test-plan.md`](test-plan.md) for
+`scripts/test.sh` pass (269 backend and 26 frontend tests). The last Phase 6 run (2026-10-31)
+passed 27 of 31 checks with the 4 opt-in checks skipped; that was before the secretless change
+(no APIM subscription key), which is in code and Terraform but not yet applied. Phase 6 now has 34
+checks and needs a new run after that apply. See [`test-plan.md`](test-plan.md) for
 details and open items.

@@ -26,7 +26,6 @@ variable "gateway_app_role" { type = string }
 variable "storage_docs_endpoint" { type = string }
 variable "servicebus_fully_qualified_namespace" { type = string }
 variable "servicebus_topic_name" { type = string }
-variable "apim_subscription_key" { type = string }
 variable "delegation_policy" { type = string }
 variable "key_vault_secret_policy" { type = string }
 variable "task_token_keys" { type = string }
@@ -209,10 +208,6 @@ resource "azurerm_container_app" "agent" {
         value = var.servicebus_topic_name
       }
       env {
-        name  = "APIM_SUBSCRIPTION_KEY"
-        value = var.apim_subscription_key
-      }
-      env {
         name  = "DELEGATION_POLICY"
         value = var.delegation_policy
       }
@@ -277,10 +272,6 @@ resource "azurerm_container_app" "mcp" {
       memory = "1Gi"
 
       env {
-        name  = "APIM_BASE_URL"
-        value = var.apim_base_url
-      }
-      env {
         name  = "SEARCH_ENDPOINT"
         value = var.search_endpoint
       }
@@ -334,10 +325,6 @@ resource "azurerm_container_app" "mcp" {
       env {
         name  = "STORAGE_DOCS_ENDPOINT"
         value = var.storage_docs_endpoint
-      }
-      env {
-        name  = "APIM_SUBSCRIPTION_KEY"
-        value = var.apim_subscription_key
       }
       env {
         name  = "KEY_VAULT_SECRET_POLICY"

@@ -10,8 +10,13 @@ document_group_members = {
 }
 
 # Who may use each specialist (DELEGATION_POLICY is built from these groups).
-# Users in neither group can sign in, but get no specialist answers.
+# The agents app requires assignment: only these users can sign in to the
+# chatbot at all (they are assigned to the app automatically).
 agent_user_group_members = {
   "hr"       = ["00000000-0000-0000-0000-000000000000"]
   "research" = ["00000000-0000-0000-0000-000000000000"]
 }
+
+# Who may call APIM /openai directly (Agent app role), e.g. to run
+# `make ingest` locally. Everyone else reaches the LLM only through the agents.
+ingestion_user_ids = ["00000000-0000-0000-0000-000000000000"]

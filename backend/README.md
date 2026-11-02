@@ -7,8 +7,11 @@ specialists governed access to data (AI Search, web search, Key Vault, Blob Stor
 `igm_shared`.
 
 All services are FastAPI apps (Python 3.11+, `uvicorn`), deployed as Azure Container Apps, and call
-Azure OpenAI, AI Search, Key Vault secrets and Blob Storage through the APIM gateway (Service Bus,
-Content Safety, task-token Key Vault keys and the web search Foundry agent are called directly).
+Azure OpenAI only through the APIM gateway (`/openai`: Entra token with the `Agent` app role, no
+subscription key). Everything else is called directly with managed identities and no keys: the MCP
+server reads AI Search, Key Vault secrets and Blob Storage with narrowly scoped roles, and Service
+Bus, Content Safety, task-token Key Vault keys and the web search Foundry agent are called directly
+too.
 Infrastructure is in [../infra](../infra/README.md); the test plan is in
 [../test-plan.md](../test-plan.md).
 
@@ -38,7 +41,7 @@ Infrastructure is in [../infra](../infra/README.md); the test plan is in
 | [`agents/specialist_research/`](agents/specialist_research) | Research specialist: consumes the `research` subscription, answers from MCP `web_search`. |
 | [`mcp_server/`](mcp_server) | MCP-style tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs`. See [mcp_server/README.md](mcp_server/README.md). |
 | [`ingestion/`](ingestion) | Creates the `hr-docs` AI Search index and uploads the sample HR corpus (and blobs). See [ingestion/README.md](ingestion/README.md). |
-| [`tests/`](tests) | pytest suite (263 tests), run by [`../scripts/test.sh`](../scripts/test.sh) phases 2–4. |
+| [`tests/`](tests) | pytest suite (269 tests), run by [`../scripts/test.sh`](../scripts/test.sh) phases 2–4. |
 
 Each agent and the MCP server has its own `Dockerfile` and `requirements.txt`. The requirements
 files only repeat the web stack (`fastapi`, `uvicorn`, `httpx`, `pydantic`, `python-jose`,
@@ -59,7 +62,8 @@ Browser (MSAL)                    Front Door + WAF     APIM                     
   POST /supervisor/a2a/tasks                              X-Gateway-Authorization   check_rate_limit (X-User-Id)
                                                           (APIM managed identity),  moderate_text(prompt)
                                                           X-User-Id (oid)           _route(): LLM (APIM /openai,
-                                                                                      user token) picks hr / research
+                                                                                      own managed identity, Agent
+                                                                                      app role) picks hr / research
                                                                                     WorkflowOrchestrator.fan_out():
                                                                                       authorize_delegation (groups)
                                                                                       OBO -> MCP token
@@ -76,14 +80,15 @@ Specialist (ACA, AgentWorker)                         MCP server (ACA, internal)
   accept next session on its subscription               validate_user_token (MCP audience, delegated)
   drop if older than TASK_MAX_AGE_SECONDS               check_rate_limit, moderate_text(arguments)
   open_sealed (Key Vault unwrapkey, own key)            ai_search / key_vault / storage_docs:
-  verify_token(MCP aud, delegated)                        APIM -> AI Search / Key Vault / Storage
-  authorize_delegation(groups from token)                 (APIM's managed identity),
-  handler: McpClient(MCP token).call_tool(...)  ------>   ACL trimming by token groups
+  verify_token(MCP aud, delegated)                        direct to AI Search / Key Vault / Storage
+  authorize_delegation(groups from token)                 (MCP managed identity, scoped roles,
+  handler: McpClient(MCP token).call_tool(...)  ------>   no APIM), ACL trimming by token groups
            hr: ai_search, research: web_search          web_search: Foundry agent (Grounding with
            AoaiClient(managed_identity=True).chat         Bing Search), MCP managed identity, no APIM
              (APIM /openai, Agent app role)
   publish reply (same session) ---------------------> supervisor collects replies (<= ~2 min)
-                                                       LLM aggregates -> moderate_text(answer)
+                                                       LLM aggregates (APIM /openai, own
+                                                         managed identity) -> moderate_text(answer)
                                                        -> response to the browser
 ```
 
@@ -96,11 +101,12 @@ Identity always comes from a validated Entra token, never from request bodies or
 
 | Token | Audience | Who uses it | Checked by |
 | --- | --- | --- | --- |
-| User token | `api://igm-pilot-agents` (v2 tokens: the agents app client ID) | Browser → APIM → supervisor; supervisor → APIM `/openai` | APIM `validate-jwt`; `auth.validate_token` (signature, issuer `https://login.microsoftonline.com/<tenant>/v2.0`, audience in `{API_AUDIENCE, API_CLIENT_ID}`) |
+| User token | `api://igm-pilot-agents` (v2 tokens: the agents app client ID) | Browser → APIM → supervisor. The agents app requires assignment, so only assigned users (the agent user groups' members) get one | APIM `validate-jwt`; `auth.validate_token` (signature, issuer `https://login.microsoftonline.com/<tenant>/v2.0`, audience in `{API_AUDIENCE, API_CLIENT_ID}`) |
 | Gateway token | agents API, app-only, `Gateway` app role | APIM's managed identity, header `X-Gateway-Authorization` | `auth.require_gateway` (supervisor only, `REQUIRE_GATEWAY_TOKEN=true`) |
 | MCP token | `api://igm-pilot-mcp` (scope `MCP_API_SCOPE`) | Supervisor obtains it by OBO; sealed into each task; specialists call MCP with it | `AgentWorker._authorize` (`verify_token(..., require_delegated=True)` against `{MCP_API_AUDIENCE, MCP_API_CLIENT_ID}`); MCP's `validate_user_token` (delegated only) |
-| Specialist managed identity | agents API, app-only, `Agent` app role | Specialists → APIM `/openai` (`AoaiClient(managed_identity=True)`) | APIM `/openai` policy (user `scp` or `Agent` role) |
-| MCP managed identity | Azure AI Foundry (no key) | MCP `web_search` → Foundry Agents API | Azure RBAC: custom "Foundry agent runner" role on the project (Terraform `modules/web_search`) |
+| Agent managed identity | agents API, app-only, `Agent` app role | Supervisor (routing, aggregation) and specialists → APIM `/openai` (`AoaiClient(managed_identity=True)`) | APIM `/openai` policy (`Agent` role required; any other token, including a plain user token, gets 403) |
+| Ingestion token | agents API, `Agent` app role | `ingest.py` → APIM `/openai` (embeddings): your `az login` token if you are in Terraform `ingestion_user_ids` (sign in again after the assignment), or the GitHub deploy identity in CI | APIM `/openai` policy, as above |
+| MCP managed identity | AI Search, Key Vault, Blob Storage, Azure AI Foundry (no keys) | MCP `ai_search`, `key_vault`, `storage_docs` → the services directly (`igm_shared.azure_auth.azure_token(scope)`); `web_search` → Foundry Agents API | Azure RBAC, narrowly scoped: Search Index Data Reader on the `hr-docs` index, Storage Blob Data Reader on the `hr-docs` container, Key Vault Secrets User per secret named in `KEY_VAULT_SECRET_POLICY` (none by default); custom "Foundry agent runner" role on the project (Terraform `modules/web_search`) |
 
 Rules enforced in code:
 
@@ -171,14 +177,15 @@ which talk over Service Bus.
 ### `aoai_client`
 
 `AoaiClient(bearer_token=None, managed_identity=False)` calls Azure OpenAI **through APIM**
-(`{APIM_BASE_URL}/openai/deployments/{deployment}/...?api-version={AOAI_API_VERSION}`), adding
-`Ocp-Apim-Subscription-Key` when `APIM_SUBSCRIPTION_KEY` is set.
+(`{APIM_BASE_URL}/openai/deployments/{deployment}/...?api-version={AOAI_API_VERSION}`). There is
+no subscription key: the Entra token is the only credential.
 
 - `chat(messages, **kwargs)` → content of the first choice (deployment `AOAI_CHAT_DEPLOYMENT`).
 - `embed(text)` → embedding vector (deployment `AOAI_EMBEDDING_DEPLOYMENT`).
-- Auth: the given bearer token (supervisor: the user's token), or with `managed_identity=True` and
-  a tenant set, the service's own managed identity token for `{API_AUDIENCE}/.default`
-  (specialists; APIM accepts it only with the `Agent` app role).
+- Auth: with `managed_identity=True` and a tenant set, the service's own managed identity token
+  for `{API_AUDIENCE}/.default` (`azure_auth.azure_token`; supervisor and specialists), or the
+  given bearer token (ingestion). APIM accepts either only with the `Agent` app role, so a plain
+  user token gets 403: users reach the LLM only through the agents.
 - Every call records `llm.request.duration` (with `success`), and on success
   `llm.tokens.total|prompt|completion` from the response `usage`
   (`telemetry.record_llm_usage`), plus span attributes.
@@ -291,7 +298,15 @@ token is the `bearer_token` passed in, else `DefaultAzureCredential` for
 `https://vault.azure.net/.default` (run in a worker thread; the app's user-assigned managed identity
 via `AZURE_CLIENT_ID` in Container Apps, `az login` locally). No vault URL or no token → `None` /
 `[]`. The identity needs "Key Vault Secrets User". It is exported but not used by any service (the
-MCP `key_vault` tool goes through APIM and applies `KEY_VAULT_SECRET_POLICY`).
+MCP `key_vault` tool has its own client, which applies `KEY_VAULT_SECRET_POLICY`).
+
+### `azure_auth`
+
+`azure_token(scope)` returns an access token for the app's own identity: `DefaultAzureCredential`
+(the user-assigned managed identity via `AZURE_CLIENT_ID` in Container Apps, `az login` locally),
+created once and run in a worker thread. Used by `AoaiClient(managed_identity=True)` and the MCP
+`ai_search`, `key_vault` and `storage_docs` tools; Azure checks the identity's role assignments on
+each call.
 
 ## Agents
 
@@ -303,7 +318,7 @@ All three are built with `create_agent_app` and expose `/healthz`,
 
 `handle(request, caller)`:
 
-1. `_route(prompt, token)`: asks the chat model (system prompt `ROUTER_SYSTEM`) for a
+1. `_route(prompt)`: asks the chat model (system prompt `ROUTER_SYSTEM`) for a
    comma-separated subset of `hr`, `research`; unknown or empty answers default to `["hr"]`. If the
    call fails it logs `Routing failed, defaulting to hr` and uses `["hr"]`.
    **No `temperature` or `max_tokens`**: GPT-5-family (reasoning) models such as `gpt-5-mini`
@@ -314,6 +329,9 @@ All three are built with `create_agent_app` and expose `/healthz`,
 4. Otherwise the chat model synthesizes one answer from the specialist answers (and notes errors);
    if that call fails, the raw answers are returned.
 
+Routing and aggregation call `/openai` with the supervisor's own managed identity
+(`AoaiClient(managed_identity=True)`, `Agent` app role), never with the user's token.
+
 Runs with `REQUIRE_GATEWAY_TOKEN=true` in Azure (its ingress is public for APIM Consumption).
 
 ### HR specialist ([`agents/specialist_hr/app.py`](agents/specialist_hr/app.py))
@@ -323,8 +341,8 @@ Runs with `REQUIRE_GATEWAY_TOKEN=true` in Azure (its ingress is public for APIM 
   {"query": prompt, "top": 5})`, then `AoaiClient(managed_identity=True).chat` with the passages
   (system prompt: answer only from context). Returns `{"content": ...}` or `{"error": ...}`.
 - **Legacy HTTP handler** `handle(request, caller)` for `POST /a2a/tasks`: exchanges the caller's
-  token for MCP itself (`target_agent="mcp"`) and calls the LLM with the caller's token. Not used
-  in the deployed flow.
+  token for MCP itself (`target_agent="mcp"`) and calls the LLM with its own managed identity. Not
+  used in the deployed flow.
 
 ### Research specialist ([`agents/specialist_research/app.py`](agents/specialist_research/app.py))
 
@@ -438,12 +456,11 @@ Read by `igm_shared.config.Settings` unless noted. "Azure" lists where Terraform
 | `DELEGATION_POLICY` | `{"hr": [], "research": []}` | Specialist → allowed Entra group object IDs (JSON; `[]` = any user, unlisted denied). Terraform builds it from the agent user groups (`agent_user_groups`), unless `delegation_policy` overrides it. | agents |
 | `REQUIRE_GATEWAY_TOKEN` | `false` | Require APIM's gateway token on `/a2a/tasks`. | `true` on supervisor |
 | `GATEWAY_APP_ROLE` | `Gateway` | App role the gateway token must carry. | agents |
-| `APIM_BASE_URL` | `http://localhost:9000` | Gateway for `/openai`, `/search`, `/secrets`, `/storage`. | all |
-| `APIM_SUBSCRIPTION_KEY` | empty | `Ocp-Apim-Subscription-Key` header. | all |
+| `APIM_BASE_URL` | `http://localhost:9000` | Gateway for `/openai` (agents, ingestion). No subscription key. | agents |
 | `AOAI_CHAT_DEPLOYMENT` | `gpt-5-mini` | Chat deployment. | agents |
 | `AOAI_EMBEDDING_DEPLOYMENT` | `text-embedding-3-small` | Embedding deployment. | agents |
 | `AOAI_API_VERSION` | `2024-06-01` | Azure OpenAI API version. | agents |
-| `SEARCH_ENDPOINT` | empty | AI Search (ingestion; MCP goes through APIM). | MCP |
+| `SEARCH_ENDPOINT` | empty | AI Search: MCP `ai_search` (direct, MCP managed identity) and ingestion. | MCP |
 | `SEARCH_INDEX_NAME` | `hr-docs` | Index name. | MCP |
 | `SEARCH_API_KEY` | empty | Ingestion only: admin key instead of Entra auth. | — |
 | `DOCUMENT_GROUP_IDS` | empty | Ingestion only (`os.environ`): JSON map of manifest group name → Entra group object ID; `make ingest` fills it from the Terraform output `document_group_ids`. | — |
@@ -452,11 +469,11 @@ Read by `igm_shared.config.Settings` unless noted. "Azure" lists where Terraform
 | `WEB_SEARCH_AGENT_MODEL` | `gpt-4.1-mini` | MCP `web_search`: model deployment the agent runs on. | MCP |
 | `MCP_SERVER_URL` | `http://localhost:8200` | Specialists → MCP. | agents |
 | `SPECIALIST_HR_URL`, `SPECIALIST_RESEARCH_URL` | `http://localhost:8102`, `http://localhost:8101` | Legacy A2A peers (not used by the bus flow). | agents |
-| `KEY_VAULT_URL` | empty | `KeyVaultClient` (unused by services). | all |
+| `KEY_VAULT_URL` | empty | MCP `key_vault` tool (direct, MCP managed identity; unset → error); `KeyVaultClient`. | all |
 | `KEY_VAULT_SECRET_POLICY` | `{}` | MCP `key_vault` tool: JSON map secret name → allowed Entra group object IDs (`[]` = any user); unlisted secrets denied, `{}` denies all. Terraform: `key_vault_secret_policy`. | MCP |
 | `CONTENT_SAFETY_ENDPOINT` | empty | Content Safety; empty disables moderation. | all |
 | `CONTENT_SAFETY_KEY` | empty | Key auth instead of managed identity (local dev). | — |
-| `STORAGE_DOCS_ENDPOINT` | empty | MCP `storage_docs` (must be set to enable it); ingestion blob upload. | MCP |
+| `STORAGE_DOCS_ENDPOINT` | empty | MCP `storage_docs` (direct, MCP managed identity; must be set to enable it); ingestion blob upload. | MCP |
 | `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE` | empty | Service Bus with managed identity (`sb://`/`https://` prefixes stripped). | agents |
 | `SERVICE_BUS_CONNECTION_STRING` | empty | Service Bus for local dev. Neither set → `fan_out` returns `Service Bus not configured`. | — |
 | `SERVICE_BUS_TOPIC_NAME` | `agent-tasks` | Topic. | agents |
@@ -512,9 +529,11 @@ HR 8102, MCP 8200 (container port 8080). Specialists get `MCP_SERVER_URL=http://
 The frontend (port 5173) is built with its `VITE_*` values as build arguments and served by nginx,
 which proxies `/supervisor/` to the supervisor container (see [../frontend/README.md](../frontend/README.md)).
 
-The specialists only start working when their `AgentWorker` can reach Service Bus. Real LLM and
-tool calls need a reachable APIM (`APIM_BASE_URL`, `APIM_SUBSCRIPTION_KEY`); `web_search` instead
-needs `FOUNDRY_PROJECT_ENDPOINT`, `BING_CONNECTION_ID` and an identity (`DefaultAzureCredential`)
+The specialists only start working when their `AgentWorker` can reach Service Bus. Real LLM calls
+need a reachable APIM (`APIM_BASE_URL`) and a token with the `Agent` app role (without a tenant,
+`AoaiClient(managed_identity=True)` sends none, so APIM rejects it). The MCP data tools call
+`SEARCH_ENDPOINT`, `KEY_VAULT_URL` and `STORAGE_DOCS_ENDPOINT` directly with
+`DefaultAzureCredential`, which needs the matching data roles; `web_search` needs `FOUNDRY_PROJECT_ENDPOINT`, `BING_CONNECTION_ID` and an identity (`DefaultAzureCredential`)
 allowed to run agents in the Foundry project.
 
 ## Building and deploying images
@@ -600,7 +619,7 @@ instead of `AsyncMock`-ing the client (an awaitable mock once hid a production `
 | `test_obo.py` | 15 | 2.7 | Federated assertion, client secret, fail closed, cache, MCP scope. |
 | `test_telemetry.py` | 7 | 2.8 | Tracer provider, resource, trace/log/metric exporters. |
 | `test_delegation.py` | 6 | 2.9 | Policy allow/deny, invalid policy. |
-| `test_aoai_client.py` | 8 | 3.1 | Chat, embed, errors, managed identity mode. |
+| `test_aoai_client.py` | 8 | 3.1 | Chat, embed, errors, managed identity mode, no subscription key header. |
 | `test_mcp_client.py` | 9 | 3.2 | Tools, call tool, OBO, no user-token fallback. |
 | `test_key_vault.py` | 6 | 3.3 | `KeyVaultClient`: credential token used, no token → no call, 404, no vault URL. |
 | `test_message_bus_integration.py` | 17 | 3.4–3.7 | Publisher, `SessionConsumer` (session open/lock, `NEXT_AVAILABLE_SESSION`, lock renewer, errors logged, SDK generator body, invalid messages dead-lettered), worker, orchestrator, async credential. |
@@ -608,14 +627,14 @@ instead of `AsyncMock`-ing the client (an awaitable mock once hid a production `
 | `test_task_token.py` | 10 | 3.9 | Seal/open, cross-target and tampering rejected, fail closed, dev mode. |
 | `test_observability.py` | 20 | 3.10 | Redaction, security event fields, client IP, LLM metrics (incl. through `AoaiClient`), auth events, `validate_user_token` (app-only rejected, user accepted). |
 | `test_ingestion.py` | 9 | 3.11 | `DOCUMENT_GROUP_IDS` parsing, group name → object ID (`public` kept, unmapped fails or is kept with `--allow-unmapped-groups`), sample manifest resolves. |
-| `test_supervisor.py` | 5 | 4.1–4.2 | Health, aggregation, routing fallback, no results, aggregation failure. |
+| `test_supervisor.py` | 5 | 4.1–4.2 | Health, aggregation (routing and aggregation use `managed_identity=True`), routing fallback, no results, aggregation failure. |
 | `test_specialist_hr.py` | 4 | 4.3–4.4 | Health, answer, MCP error, empty search. |
 | `test_specialist_research.py` | 4 | 4.5–4.6 | Health, answer, grounded answer with sources, empty results. |
-| `test_mcp_server.py` | 25 | 4.7–4.9 | Health, tool list, each tool, body groups ignored, moderation, `key_vault` secret policy (allow, deny, unlisted, any-user, list filtering, default deny, invalid policy), `ai_search` ACL filter (one `search.in` literal, public only without groups, escaping), `web_search` agent (create, reuse, replace stale, thread deleted on failure, not configured). |
+| `test_mcp_server.py` | 31 | 4.7–4.9 | Health, tool list, each tool (direct service URLs with a bearer token, no APIM key), body groups ignored, moderation, `key_vault` secret policy (allow, deny, unlisted, any-user, list via the policy, list skips unreadable secrets, 403 → not found, default deny, invalid policy), `ai_search` ACL filter (one `search.in` literal, public only without groups, escaping), `storage_docs` (list requests metadata and filters by group, ACL checked before download, path URL-encoded, 403 HEAD is an error), `web_search` agent (create, reuse, replace stale, thread deleted on failure, not configured). |
 | `test_agent_app.py` | 5 | 4.10 | Health, Agent Card, task, input/output moderation and their security events. |
 | `test_gateway.py` | 12 | 4.11 | Gateway token rules, direct calls rejected, caller identity from the token. |
 
-Total: **263**. Lint and format: `ruff check backend` and `ruff format --check backend` (phase 1).
+Total: **269**. Lint and format: `ruff check backend` and `ruff format --check backend` (phase 1).
 
 ## Troubleshooting
 
@@ -627,6 +646,7 @@ Start with the logs: `az containerapp logs show -n <app> -g rg-igm-architecture-
 | Supervisor answers "I encountered an issue..." | Every specialist failed. The supervisor logs `Specialist <name> failed (...): <error>`. |
 | `Timed out waiting for specialist response`, no `<sub>: received task` from the specialist | The specialist has 0 replicas (it pulls from Service Bus and has no queue scale rule; `terraform apply` resets `--min-replicas`), or its worker cannot open sessions (look for `could not open a Service Bus session`). |
 | `Routing failed, defaulting to hr` / LLM 400 | Unsupported parameters for the model (for GPT-5: `max_tokens`, `temperature`). |
+| 403 from APIM `/openai` | The token lacks the `Agent` app role (only agent identities, the GitHub deploy identity and `ingestion_user_ids` hold it; users sign in again after an assignment). |
 | 401 `Invalid token: audience ...` | Token for the wrong API, or `API_AUDIENCE`/`API_CLIENT_ID` not set for v2 tokens. |
 | 401 `Request must come through the API gateway` | Called the supervisor directly; go through APIM. |
 | `Unauthorized: ...` replies, dead-lettered tasks | Task token could not be opened (`TASK_TOKEN_KEYS`, Key Vault role) or failed verification/delegation. See the `task_token_*` / `delegation_denied` events. |

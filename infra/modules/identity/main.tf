@@ -6,7 +6,10 @@ variable "agent_principal_ids" { type = map(string) }
 variable "mcp_principal_id" { type = string }
 variable "openai_account_id" { type = string }
 variable "search_service_id" { type = string }
+variable "search_index_name" { type = string }
 variable "key_vault_id" { type = string }
+# Secrets named in KEY_VAULT_SECRET_POLICY: the only ones MCP may read.
+variable "key_vault_secret_names" { type = list(string) }
 variable "storage_docs_id" { type = string }
 variable "frontend_storage_id" { type = string }
 variable "acr_id" { type = string }
@@ -19,6 +22,8 @@ variable "frontend_redirect_uris" { type = list(string) }
 variable "frontend_public_urls" { type = list(string) }
 variable "content_safety_id" { type = string }
 variable "preauthorize_azure_cli" { type = bool }
+# Users given the Agent app role to call APIM /openai directly (`make ingest`).
+variable "ingestion_user_ids" { type = list(string) }
 
 variable "azure_ad_groups" {
   type = map(object({
@@ -49,6 +54,10 @@ resource "azuread_application_registration" "agents" {
 # cannot sign in to the SPA or get tokens for the APIs.
 resource "azuread_service_principal" "agents" {
   client_id = azuread_application_registration.agents.client_id
+  # Only assigned principals get a token for the agents API (chatbot, /supervisor,
+  # /openai): agent users (agent_user_groups.tf), ingestion users, and app
+  # identities holding an app role. Other users in the tenant get AADSTS50105.
+  app_role_assignment_required = true
 }
 
 resource "azuread_application_identifier_uri" "agents" {
@@ -79,25 +88,39 @@ resource "azuread_app_role_assignment" "apim_gateway" {
   resource_object_id  = azuread_service_principal.agents.object_id
 }
 
-# --- Agent app role (specialists -> APIM /openai) ---
-# Bus tasks carry only an MCP token, so specialists call /openai with their own
-# managed identity token for the agents API. The APIM policy (aoai.xml.tpl)
-# accepts app-only tokens only with this role.
+# --- Agent app role (-> APIM /openai) ---
+# APIM /openai admits only tokens carrying this role (policies/aoai.xml), so
+# users reach the LLM only through the agents. Holders: every agent's managed
+# identity, the GitHub deploy identity (github.tf) and `ingestion_user_ids`.
 resource "azuread_application_app_role" "agent" {
   application_id       = azuread_application_registration.agents.id
   role_id              = uuid()
-  allowed_member_types = ["Application"]
+  allowed_member_types = ["Application", "User"]
   value                = "Agent"
   display_name         = "IGM agent"
-  description          = "Agent managed identities that call Azure OpenAI through APIM."
+  description          = "Calls Azure OpenAI through APIM: agent identities, CI ingestion and ingestion operators."
 
   lifecycle {
     ignore_changes = [role_id]
   }
 }
 
-resource "azuread_app_role_assignment" "specialist_agent" {
-  for_each = { for k, v in var.agent_principal_ids : k => v if k != "supervisor" }
+resource "azuread_app_role_assignment" "agent_role" {
+  for_each = var.agent_principal_ids
+
+  app_role_id         = azuread_application_app_role.agent.role_id
+  principal_object_id = each.value
+  resource_object_id  = azuread_service_principal.agents.object_id
+}
+
+moved {
+  from = azuread_app_role_assignment.specialist_agent
+  to   = azuread_app_role_assignment.agent_role
+}
+
+# People who run `make ingest` (embeddings through /openai with their own token).
+resource "azuread_app_role_assignment" "ingestion_user_agent" {
+  for_each = toset(var.ingestion_user_ids)
 
   app_role_id         = azuread_application_app_role.agent.role_id
   principal_object_id = each.value
@@ -233,21 +256,34 @@ resource "azuread_application_federated_identity_credential" "agent_obo" {
 # Azure AD groups (defined below) grant RBAC roles to people.
 
 # --- RBAC: Managed identities → Azure resources ---
-# All agents use the same managed identity for Azure resource access.
-# ABAC policies at the data layer (AI Search) handle fine-grained access.
+# No agent or MCP identity has an Azure OpenAI role: they call it only through
+# APIM /openai (apim_aoai below), which checks the Agent app role.
 
-# Agent managed identities -> Azure OpenAI (Cognitive Services OpenAI User)
-resource "azurerm_role_assignment" "agent_aoai" {
-  for_each             = var.agent_principal_ids
-  scope                = var.openai_account_id
-  role_definition_name = "Cognitive Services OpenAI User"
-  principal_id         = each.value
+# --- MCP tools: direct data access with the MCP identity (no APIM, no keys) ---
+# Each grant is scoped to what the tool reads. The tools still apply the
+# caller's ACLs (group_ids, KEY_VAULT_SECRET_POLICY); these roles bound what
+# even a buggy tool could read.
+
+# ai_search: the documents index only.
+resource "azurerm_role_assignment" "mcp_search_index" {
+  scope                = "${var.search_service_id}/indexes/${var.search_index_name}"
+  role_definition_name = "Search Index Data Reader"
+  principal_id         = var.mcp_principal_id
 }
 
-# MCP managed identity -> Azure OpenAI
-resource "azurerm_role_assignment" "mcp_aoai" {
-  scope                = var.openai_account_id
-  role_definition_name = "Cognitive Services OpenAI User"
+# storage_docs: the docs container only.
+resource "azurerm_role_assignment" "mcp_storage_docs" {
+  scope                = "${var.storage_docs_id}/blobServices/default/containers/hr-docs"
+  role_definition_name = "Storage Blob Data Reader"
+  principal_id         = var.mcp_principal_id
+}
+
+# key_vault: each secret named in KEY_VAULT_SECRET_POLICY, nothing else (no
+# vault-wide list or read). A secret must exist before it is added to the policy.
+resource "azurerm_role_assignment" "mcp_kv_secret" {
+  for_each             = toset(var.key_vault_secret_names)
+  scope                = "${var.key_vault_id}/secrets/${each.key}"
+  role_definition_name = "Key Vault Secrets User"
   principal_id         = var.mcp_principal_id
 }
 
@@ -283,13 +319,7 @@ resource "azurerm_role_assignment" "mcp_content_safety" {
   principal_id         = var.mcp_principal_id
 }
 
-# Agent managed identities -> Key Vault (Key Vault Secrets User)
-resource "azurerm_role_assignment" "agent_kv" {
-  for_each             = var.agent_principal_ids
-  scope                = var.key_vault_id
-  role_definition_name = "Key Vault Secrets User"
-  principal_id         = each.value
-}
+# Agents read no secrets: their only Key Vault access is the task-token keys below.
 
 # --- Task token keys (sealing MCP tokens in Service Bus messages) ---
 # One RSA key per specialist. The supervisor wraps each task's token key with the
@@ -364,32 +394,12 @@ resource "azurerm_role_assignment" "deployer_frontend_storage" {
   principal_id         = data.azurerm_client_config.current.object_id
 }
 
-# APIM system managed identity -> Azure OpenAI. The /openai API policy
-# (aoai.xml) authenticates to AOAI with APIM's managed identity.
+# APIM system managed identity -> Azure OpenAI: the only OpenAI role assignment
+# (local auth is disabled). The /openai API policy (aoai.xml) authenticates to
+# AOAI with APIM's managed identity.
 resource "azurerm_role_assignment" "apim_aoai" {
   scope                = var.openai_account_id
   role_definition_name = "Cognitive Services OpenAI User"
-  principal_id         = var.apim_principal_id
-}
-
-# APIM system managed identity -> AI Search (Search Index Data Reader)
-resource "azurerm_role_assignment" "apim_search" {
-  scope                = var.search_service_id
-  role_definition_name = "Search Index Data Reader"
-  principal_id         = var.apim_principal_id
-}
-
-# APIM system managed identity -> Key Vault (Key Vault Secrets User)
-resource "azurerm_role_assignment" "apim_kv" {
-  scope                = var.key_vault_id
-  role_definition_name = "Key Vault Secrets User"
-  principal_id         = var.apim_principal_id
-}
-
-# APIM system managed identity -> Storage Blob Data Reader
-resource "azurerm_role_assignment" "apim_storage_docs" {
-  scope                = var.storage_docs_id
-  role_definition_name = "Storage Blob Data Reader"
   principal_id         = var.apim_principal_id
 }
 

@@ -47,8 +47,9 @@ ROUTER_SYSTEM = (
 )
 
 
-async def _route(prompt: str, token: str) -> list[str]:
-    llm = AoaiClient(bearer_token=token)
+async def _route(prompt: str) -> list[str]:
+    # /openai admits only the Agent app role: the supervisor's own identity.
+    llm = AoaiClient(managed_identity=True)
     try:
         # No temperature/max_tokens: GPT-5-family (reasoning) models reject
         # max_tokens and any non-default temperature with a 400, and
@@ -77,7 +78,7 @@ async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
 
     with tracer.start_as_current_span("supervisor.route") as span:
         span.set_attribute("prompt.length", len(prompt))
-        targets = await _route(prompt, token)
+        targets = await _route(prompt)
         span.set_attribute("targets", ",".join(targets))
 
     # Fan out to specialists via the async message bus
@@ -105,7 +106,7 @@ async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
         )
 
     # Aggregate with the LLM for a single coherent answer.
-    llm = AoaiClient(bearer_token=token)
+    llm = AoaiClient(managed_identity=True)
     try:
         final = await llm.chat(
             [

@@ -8,15 +8,13 @@ Two layers of access control:
     Secrets not in the map are denied (and hidden from list_secrets); an empty
     list allows any authenticated user. Groups come from the caller's verified
     token, never from the request body. The default policy ({}) denies all.
-  - Per service (Azure RBAC): APIM's managed identity must be able to read the
-    secret ("Key Vault Secrets User").
+  - Per service (Azure RBAC): the MCP managed identity holds "Key Vault Secrets
+    User" on each secret named in the policy, and nothing else in the vault
+    (Terraform, identity module). So the tool cannot read an unlisted secret
+    even if this check had a bug, and list_secrets never lists the vault: it
+    reports the policy's secrets the caller may read.
 
-Without the per-caller check, any valid MCP token could read every secret that
-APIM's identity can read.
-
-All requests are routed through APIM for centralized governance, logging,
-and managed identity authentication. APIM proxies the request to the Key Vault
-private endpoint and injects the managed identity token.
+Calls Key Vault directly with the MCP managed identity (no key, no APIM hop).
 """
 
 from __future__ import annotations
@@ -26,8 +24,12 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from igm_shared import azure_auth
 from igm_shared.config import get_settings
 from igm_shared.telemetry import security_event
+
+VAULT_SCOPE = "https://vault.azure.net/.default"
+API_VERSION = "7.4"
 
 SCHEMA: dict[str, Any] = {
     "name": "key_vault",
@@ -71,6 +73,14 @@ def _allowed(policy: dict[str, list[str]], secret_name: str, caller_groups: list
     return not allowed_groups or bool(set(allowed_groups) & set(caller_groups))
 
 
+def _secret_url(vault: str, name: str) -> str:
+    return f"{vault}/secrets/{quote(name, safe='')}?api-version={API_VERSION}"
+
+
+async def _headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {await azure_auth.azure_token(VAULT_SCOPE)}"}
+
+
 async def run(
     arguments: dict[str, Any],
     caller_oid: str = "",
@@ -86,51 +96,49 @@ async def run(
         # Fail closed: a broken policy must not fall back to "allow".
         return {"error": str(exc)}
 
-    headers = {
-        "Content-Type": "application/json",
-        "Ocp-Apim-Subscription-Key": s.apim_subscription_key,
-    }
+    if action not in ("list_secrets", "get_secret"):
+        return {"error": f"Unknown action: {action}"}
+    if not s.key_vault_url:
+        return {"error": "KEY_VAULT_URL not configured"}
+    vault = s.key_vault_url.rstrip("/")
 
     if action == "list_secrets":
-        async with httpx.AsyncClient(timeout=30) as client:
-            url = f"{s.apim_base_url}/secrets?api-version=7.4"
-            resp = await client.get(url, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
+        # The identity may read only the policy's secrets, so list those (the
+        # ones this caller may read) instead of the vault.
+        readable = sorted(name for name in policy if _allowed(policy, name, groups))
+        if not readable:
+            return {"secrets": []}
+        headers = await _headers()
         visible = []
-        for item in data.get("value", []):
-            name = item["id"].split("/")[-1]
-            # Only secrets this caller may read are listed at all.
-            if _allowed(policy, name, groups):
-                visible.append(
-                    {"name": name, "enabled": item.get("attributes", {}).get("enabled", False)}
-                )
+        async with httpx.AsyncClient(timeout=30) as client:
+            for name in readable:
+                resp = await client.get(_secret_url(vault, name), headers=headers)
+                if resp.status_code != 200:
+                    continue  # missing or not granted: not listed
+                attributes = resp.json().get("attributes", {})
+                visible.append({"name": name, "enabled": attributes.get("enabled", False)})
         return {"secrets": visible}
 
-    if action == "get_secret":
-        secret_name = arguments.get("secret_name", "")
-        if not secret_name:
-            return {"error": "secret_name is required for get_secret action"}
-        if not _allowed(policy, secret_name, groups):
-            security_event(
-                "secret_access_denied",
-                f"Caller may not read secret '{secret_name}'",
-                caller_oid=caller_oid,
-                secret_name=secret_name,
-            )
-            # Same answer as a missing secret: do not reveal which names exist.
-            return {"error": f"Secret '{secret_name}' not found or not accessible."}
-        async with httpx.AsyncClient(timeout=30) as client:
-            url = f"{s.apim_base_url}/secrets/{quote(secret_name, safe='')}?api-version=7.4"
-            resp = await client.get(url, headers=headers)
-        if resp.status_code == 404:
-            return {"error": f"Secret '{secret_name}' not found or not accessible."}
-        resp.raise_for_status()
-        data = resp.json()
-        return {
-            "secret_name": secret_name,
-            "value": data.get("value", ""),
-            "note": "Access-controlled by KEY_VAULT_SECRET_POLICY and Azure RBAC.",
-        }
-
-    return {"error": f"Unknown action: {action}"}
+    secret_name = arguments.get("secret_name", "")
+    if not secret_name:
+        return {"error": "secret_name is required for get_secret action"}
+    if not _allowed(policy, secret_name, groups):
+        security_event(
+            "secret_access_denied",
+            f"Caller may not read secret '{secret_name}'",
+            caller_oid=caller_oid,
+            secret_name=secret_name,
+        )
+        # Same answer as a missing secret: do not reveal which names exist.
+        return {"error": f"Secret '{secret_name}' not found or not accessible."}
+    async with httpx.AsyncClient(timeout=30) as client:
+        resp = await client.get(_secret_url(vault, secret_name), headers=await _headers())
+    if resp.status_code in (403, 404):
+        return {"error": f"Secret '{secret_name}' not found or not accessible."}
+    resp.raise_for_status()
+    data = resp.json()
+    return {
+        "secret_name": secret_name,
+        "value": data.get("value", ""),
+        "note": "Access-controlled by KEY_VAULT_SECRET_POLICY and Azure RBAC.",
+    }

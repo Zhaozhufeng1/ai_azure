@@ -53,7 +53,6 @@ def clean_env() -> Any:
     os.environ["AZURE_TENANT_ID"] = ""
     os.environ["AZURE_CLIENT_ID"] = ""
     os.environ["APIM_BASE_URL"] = "http://test-apim:9000"
-    os.environ["APIM_SUBSCRIPTION_KEY"] = "test-key"
     os.environ["SERVICE_BUS_CONNECTION_STRING"] = ""
     os.environ["SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"] = ""
     yield

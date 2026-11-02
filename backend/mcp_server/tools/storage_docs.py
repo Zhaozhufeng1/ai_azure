@@ -6,18 +6,25 @@ group_ids stored as blob metadata for ACL enforcement.
 The caller's Entra group claims are used to filter documents — only
 documents whose group_ids overlap with the caller's groups are returned.
 
-All requests are routed through APIM for centralized governance, logging,
-and managed identity authentication. APIM proxies the request to the Storage
-private endpoint and injects the managed identity token.
+Calls Blob Storage directly with the MCP managed identity (no key, no APIM
+hop). Terraform gives that identity "Storage Blob Data Reader" on the docs
+container only.
 """
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
+from igm_shared import azure_auth
 from igm_shared.config import get_settings
+
+STORAGE_SCOPE = "https://storage.azure.com/.default"
+CONTAINER = "hr-docs"
+# Entra (OAuth) requests to Blob Storage need x-ms-version 2017-11-09 or later.
+STORAGE_API_VERSION = "2023-11-03"
 
 SCHEMA: dict[str, Any] = {
     "name": "storage_docs",
@@ -62,19 +69,21 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
 
     action = arguments.get("action", "")
 
+    if action not in ("list_documents", "get_document"):
+        return {"error": f"Unknown action: {action}"}
+
+    container_url = f"{s.storage_docs_endpoint.rstrip('/')}/{CONTAINER}"
     headers = {
-        "Content-Type": "application/json",
-        "Ocp-Apim-Subscription-Key": s.apim_subscription_key,
+        "Authorization": f"Bearer {await azure_auth.azure_token(STORAGE_SCOPE)}",
+        "x-ms-version": STORAGE_API_VERSION,
     }
 
     async with httpx.AsyncClient(timeout=30) as client:
         if action == "list_documents":
-            url = f"{s.apim_base_url}/storage/hr-docs?comp=list&restype=container"
+            # include=metadata: the ACL check needs each blob's group_ids.
+            url = f"{container_url}?restype=container&comp=list&include=metadata"
             resp = await client.get(url, headers=headers)
             resp.raise_for_status()
-            # Parse blob list XML response
-            import xml.etree.ElementTree as ET
-
             root = ET.fromstring(resp.text)
             blobs = []
             for blob_elem in root.findall(".//Blob"):
@@ -103,10 +112,12 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
                 return {"error": "document_path is required for get_document action"}
 
             # Get blob properties (metadata) via HEAD
-            head_url = f"{s.apim_base_url}/storage/hr-docs/{document_path}"
+            head_url = f"{container_url}/{quote(document_path)}"
             head_resp = await client.head(head_url, headers=headers)
             if head_resp.status_code == 404:
                 return {"error": f"Document '{document_path}' not found."}
+            # A 403 (role missing) must surface as an error, not as "no ACL".
+            head_resp.raise_for_status()
 
             # Parse metadata from response headers
             metadata = {}

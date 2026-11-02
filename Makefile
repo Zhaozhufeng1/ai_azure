@@ -78,7 +78,6 @@ ingest: ## Create index + load HR sample docs (settings from terraform outputs)
 	python -m pip install -q -r requirements.txt && \
 	SEARCH_ENDPOINT="$${SEARCH_ENDPOINT:-$$($(TF_OUT) search_endpoint 2>/dev/null)}" \
 	APIM_BASE_URL="$${APIM_BASE_URL:-$$($(TF_OUT) apim_gateway_url 2>/dev/null)}" \
-	APIM_SUBSCRIPTION_KEY="$${APIM_SUBSCRIPTION_KEY:-$$($(TF_OUT) apim_subscription_key 2>/dev/null)}" \
 	STORAGE_DOCS_ENDPOINT="$${STORAGE_DOCS_ENDPOINT:-$$($(TF_OUT) storage_docs_primary_blob_endpoint 2>/dev/null)}" \
 	DOCUMENT_GROUP_IDS="$${DOCUMENT_GROUP_IDS:-$$($(TF_OUT) document_group_ids 2>/dev/null)}" \
 	python ingest.py --all

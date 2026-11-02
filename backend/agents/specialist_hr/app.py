@@ -99,7 +99,7 @@ async def handle(request, caller: CallerContext) -> str:
         )
         passages = "\n\n".join(doc.get("content", "") for doc in result.get("results", []))
 
-        llm = AoaiClient(bearer_token=token)
+        llm = AoaiClient(managed_identity=True)
         return await llm.chat(
             [
                 {"role": "system", "content": SYSTEM},

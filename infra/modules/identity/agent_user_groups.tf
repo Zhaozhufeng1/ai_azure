@@ -36,6 +36,18 @@ resource "azuread_group" "agent_users" {
   members                 = lookup(var.agent_user_group_members, each.key, [])
 }
 
+# The agents app requires assignment (main.tf), so every agent user is also
+# assigned to it (default access) to get a token for the chatbot. Assigned per
+# user, not per group: group assignment needs Entra ID P1. A user removed from
+# every group loses the assignment on the next apply.
+resource "azuread_app_role_assignment" "agent_app_user" {
+  for_each = toset(flatten(values(var.agent_user_group_members)))
+
+  app_role_id         = "00000000-0000-0000-0000-000000000000" # default access
+  principal_object_id = each.value
+  resource_object_id  = azuread_service_principal.agents.object_id
+}
+
 output "agent_user_group_ids" {
   description = "Specialist -> Entra group object ID of its user group."
   value       = { for k, g in azuread_group.agent_users : k => g.object_id }

@@ -107,7 +107,3 @@ output "frontend_storage_id" { value = azurerm_storage_account.frontend.id }
 output "frontend_storage_primary_web_endpoint" { value = azurerm_storage_account.frontend.primary_web_endpoint }
 output "content_safety_endpoint" { value = azurerm_cognitive_account.content_safety.endpoint }
 output "content_safety_id" { value = azurerm_cognitive_account.content_safety.id }
-output "content_safety_key" {
-  value     = azurerm_cognitive_account.content_safety.primary_access_key
-  sensitive = true
-}

@@ -29,9 +29,12 @@ uploaded.
    in batches of 100 to `/indexes/{index}/docs/index`. Documents are not chunked: each file is
    one search document.
    - The APIM token comes from `DefaultAzureCredential` for `{API_AUDIENCE}/.default`, run in a
-     worker thread (the credential is synchronous). Locally that is your `az login` user token
-     (the Azure CLI is pre-authorized for the agents API, and APIM `/openai` accepts user
-     tokens); in the GitHub deploy workflow it is the deploy identity, which has the `Agent` role.
+     worker thread (the credential is synchronous). There is no subscription key: APIM `/openai`
+     admits the token only if it carries the `Agent` app role. Locally that is your `az login`
+     user token (the Azure CLI is pre-authorized for the agents API), which has the role only if
+     your user object ID is in the Terraform variable `ingestion_user_ids` (sign in again after
+     the assignment so the token carries it); otherwise `/openai` returns 403. In the GitHub
+     deploy workflow it is the deploy identity, which has the `Agent` role.
    - Each vector must have as many dimensions as `contentVector` in `index_schema.json` (1536);
      a mismatch is reported (check `AOAI_EMBEDDING_DEPLOYMENT`) and treated as a missing embedding.
    - Documents without an embedding are still uploaded (keyword search works), but the run then
@@ -66,9 +69,9 @@ instead of failing. Add `--allow-unmapped-groups` to upload manifest group names
 `DOCUMENT_GROUP_IDS` does not map (local dev only: a name matches no real user).
 
 `make ingest` installs `requirements.txt`, then runs `python ingest.py --all` with
-`SEARCH_ENDPOINT`, `APIM_BASE_URL`, `APIM_SUBSCRIPTION_KEY`, `STORAGE_DOCS_ENDPOINT` and
-`DOCUMENT_GROUP_IDS` taken from the Terraform outputs (`search_endpoint`, `apim_gateway_url`,
-`apim_subscription_key`, `storage_docs_primary_blob_endpoint`, `document_group_ids`) unless
+`SEARCH_ENDPOINT`, `APIM_BASE_URL`, `STORAGE_DOCS_ENDPOINT` and `DOCUMENT_GROUP_IDS` taken from
+the Terraform outputs (`search_endpoint`, `apim_gateway_url`,
+`storage_docs_primary_blob_endpoint`, `document_group_ids`) unless
 already set in the environment. `--verify` alone is
 read-only and is what `scripts/test.sh` check 6.10 runs.
 
@@ -126,7 +129,7 @@ Environment (exported, or filled from Terraform outputs by `make ingest`; see
 | `SEARCH_ENDPOINT` | Required (e.g. `https://srch-igmpilot.search.windows.net`). |
 | `SEARCH_INDEX_NAME` | Optional, default `hr-docs`. |
 | `SEARCH_API_KEY` | Optional: admin key instead of Entra auth (the service allows both). |
-| `APIM_BASE_URL`, `APIM_SUBSCRIPTION_KEY`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Embeddings through APIM. |
+| `APIM_BASE_URL`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Embeddings through APIM (token only, no subscription key). |
 | `API_AUDIENCE` | Scope of the token requested for APIM (`{API_AUDIENCE}/.default`). |
 | `STORAGE_DOCS_ENDPOINT` | Blob upload (e.g. `https://stigmpilotdocs.blob.core.windows.net/`). |
 | `DOCUMENT_GROUP_IDS` | Required for the sample manifest: JSON map of group name → Entra object ID (Terraform output `document_group_ids`). Read from the environment directly, not through `Settings`. |
@@ -139,7 +142,9 @@ Permissions for the identity running it (`az login`):
   set `SEARCH_API_KEY`
   (`az search admin-key show --service-name srch-igmpilot -g rg-igm-architecture-design`).
 - Storage: **Storage Blob Data Contributor** on the docs account (`ingestion_storage`).
-- APIM `/openai`: a user token (`az login`) or an app token with the `Agent` role.
+- APIM `/openai`: a token with the `Agent` app role. For a user, add your object ID to
+  `ingestion_user_ids` in `infra/terraform.tfvars`, `terraform apply`, then sign in again
+  (`az login`); in CI, the GitHub deploy identity already has it. A plain user token gets 403.
 - New role assignments can take a few minutes to apply after `terraform apply`.
 - `--verify` needs read access only (Search Index Data Reader or the key).
 
@@ -160,7 +165,6 @@ pip install -r requirements.txt
 
 export SEARCH_ENDPOINT="$(terraform -chdir=../../infra output -raw search_endpoint)"
 export APIM_BASE_URL="$(terraform -chdir=../../infra output -raw apim_gateway_url)"
-export APIM_SUBSCRIPTION_KEY="$(terraform -chdir=../../infra output -raw apim_subscription_key)"
 export STORAGE_DOCS_ENDPOINT="$(terraform -chdir=../../infra output -raw storage_docs_primary_blob_endpoint)"
 export DOCUMENT_GROUP_IDS="$(terraform -chdir=../../infra output -raw document_group_ids)"
 python ingest.py --all

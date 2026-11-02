@@ -122,6 +122,12 @@ expect_answer() {
 # expect_delegation_denied <apim-url> <token> <law-guid>
 #   The supervisor's fallback (no specialist was allowed to answer) and, when
 #   the workspace is readable, a delegation_denied event for the caller.
+# expect_openai_apim_only <rg> <prefix>
+#   Azure OpenAI has local auth disabled and only APIM's identity holds an
+#   OpenAI role on it.
+# expect_mcp_scoped_roles <rg> <prefix>
+#   The MCP identity's Search/Blob/Key Vault roles are scoped to an index, a
+#   container and individual secrets.
 # jwt_claim <token> <claim>
 #   One claim of a JWT (no signature check; tests only).
 # ---------------------------------------------------------------------------
@@ -164,6 +170,39 @@ expect_answer_lacks() {
         echo "  answer contains restricted content (/$regex/)"
         return 1
     fi
+}
+
+expect_openai_apim_only() {
+    local rg="$1" prefix="$2" account_id local_auth apim_pid holders
+    account_id=$(az cognitiveservices account show -g "$rg" -n "aoai-$prefix" --query id -o tsv)
+    local_auth=$(az cognitiveservices account show -g "$rg" -n "aoai-$prefix" \
+        --query properties.disableLocalAuth -o tsv)
+    apim_pid=$(az apim show -g "$rg" -n "apim-$prefix" --query identity.principalId -o tsv)
+    holders=$(az role assignment list --scope "$account_id" \
+        --query "[?contains(roleDefinitionName, 'OpenAI')].principalId" -o tsv | sort -u)
+    echo "  disableLocalAuth: $local_auth"
+    echo "  OpenAI role holders: $(tr '\n' ' ' <<<"$holders")(APIM: $apim_pid)"
+    [ "$local_auth" = "true" ] && [ "$holders" = "$apim_pid" ]
+}
+
+expect_mcp_scoped_roles() {
+    local rg="$1" prefix="$2" pid rows bad=0 role scope
+    pid=$(az identity show -g "$rg" -n "id-$prefix-mcp" --query principalId -o tsv)
+    rows=$(az role assignment list --assignee "$pid" --all \
+        --query "[?contains(roleDefinitionName, 'Search Index') || contains(roleDefinitionName, 'Blob') || contains(roleDefinitionName, 'Key Vault')].[roleDefinitionName, scope]" \
+        -o tsv)
+    while IFS=$'\t' read -r role scope; do
+        [ -z "$role" ] && continue
+        echo "  $role -> ${scope#*/providers/}"
+        case "$role" in
+            "Search Index Data Reader") [[ "$scope" == */indexes/* ]] || bad=1 ;;
+            "Storage Blob Data Reader") [[ "$scope" == */containers/* ]] || bad=1 ;;
+            "Key Vault Secrets User") [[ "$scope" == */secrets/* ]] || bad=1 ;;
+            *) bad=1 ;;
+        esac
+    done <<<"$rows"
+    grep -q "Search Index Data Reader" <<<"$rows" && grep -q "Storage Blob Data Reader" <<<"$rows" \
+        && [ "$bad" = 0 ]
 }
 
 jwt_claim() {
@@ -672,7 +711,6 @@ phase6() {
     local sb_topic="${SERVICEBUS_TOPIC:-agent-tasks}"
     local rg="${RESOURCE_GROUP:-rg-igm-architecture-design}"
     local embedding="${EMBEDDING_DEPLOYMENT:-text-embedding-3-small}"
-    local sub_key="${APIM_SUBSCRIPTION_KEY:-$(terraform -chdir=infra output -raw apim_subscription_key 2>/dev/null || true)}"
     export SEARCH_ENDPOINT="${SEARCH_ENDPOINT:-https://srch-igmpilot.search.windows.net}"
 
     # AGENT_TOKEN defaults to an Azure CLI token for the agents API (the CLI is
@@ -740,18 +778,20 @@ phase6() {
             expect_http 401 "$apim_url/supervisor/healthz"
     fi
 
-    # 6.5–6.8 Backend APIs via APIM (routed, auth enforced)
-    # Without a subscription key each API should return 401. A 404 means the
-    # API has no matching operation (requests never reach the backend).
-    check "6.5 Azure OpenAI via APIM (routed, auth enforced)" \
-        expect_http 401 "$apim_url/openai/deployments/text-embedding-3-small/embeddings?api-version=2024-06-01" \
+    # 6.5 /openai is routed and needs a token (validate-jwt; no subscription key
+    # exists). A 404 means the API has no matching operation.
+    check "6.5 Azure OpenAI via APIM requires a token" \
+        expect_http 401 "$apim_url/openai/deployments/$embedding/embeddings?api-version=2024-06-01" \
         -X POST
-    check "6.6 AI Search via APIM (routed, auth enforced)" \
-        expect_http 401 "$apim_url/search/indexes?api-version=2024-07-01"
-    check "6.7 Key Vault via APIM (routed, auth enforced)" \
-        expect_http 401 "$apim_url/secrets/secrets?api-version=7.4"
-    check "6.8 Storage via APIM (routed, auth enforced)" \
-        expect_http 401 "$apim_url/storage/?comp=list"
+    # 6.6–6.8 The tool backends are not exposed through APIM: the MCP server
+    # calls them directly with its managed identity. A 401 here would mean an
+    # old key-only APIM API (search/secrets/storage) is still deployed.
+    check "6.6 AI Search not exposed through APIM" \
+        expect_http 404 "$apim_url/search/indexes?api-version=2024-07-01"
+    check "6.7 Key Vault not exposed through APIM" \
+        expect_http 404 "$apim_url/secrets/secrets?api-version=7.4"
+    check "6.8 Storage not exposed through APIM" \
+        expect_http 404 "$apim_url/storage/?comp=list"
 
     # 6.9 Service Bus topic exists
     # Subscriptions are managed by terraform (module.messaging).
@@ -780,38 +820,40 @@ phase6() {
         skip_count=$((skip_count + 1))
     fi
 
-    # 6.12–6.13 /openai caller rules (aoai.xml.tpl)
-    # After validate-jwt, /openai admits user tokens (`scp`) and app tokens
-    # holding the `Agent` app role (the specialists' managed identities); any
-    # other app-only token gets 403. 6.12 also proves the policy expression runs
-    # (a broken expression returns 500). Both need the shared subscription key
-    # (APIM_SUBSCRIPTION_KEY, or read from `terraform output`).
+    # 6.12–6.13 /openai caller rule (policies/aoai.xml)
+    # After validate-jwt, /openai admits only tokens holding the `Agent` app
+    # role (agent identities, the GitHub deploy identity, `ingestion_user_ids`);
+    # everything else gets 403, so users reach the LLM only through the agents.
+    # 6.12 expects 200 or 403 from AGENT_TOKEN's own roles claim, and also proves
+    # the policy expression runs (a broken expression returns 500).
     local embed_url="$apim_url/openai/deployments/$embedding/embeddings?api-version=2024-06-01"
-    if [ -n "${AGENT_TOKEN:-}" ] && [ -n "$sub_key" ]; then
-        check "6.12 /openai accepts a user token" \
-            expect_http 200 "$embed_url" \
+    if [ -n "${AGENT_TOKEN:-}" ]; then
+        local expected=403 holder="without"
+        if grep -q "'Agent'" <<<"$(jwt_claim "$AGENT_TOKEN" roles)"; then
+            expected=200 holder="with"
+        fi
+        check "6.12 /openai admits a user token only with the Agent role ($holder it)" \
+            expect_http "$expected" "$embed_url" \
             -X POST -H "Content-Type: application/json" \
-            -H "Ocp-Apim-Subscription-Key: $sub_key" \
             -H "Authorization: Bearer $AGENT_TOKEN" \
             -d '{"input": "ping"}'
     else
-        echo -e "  ${SKIP} — 6.12 /openai accepts a user token (AGENT_TOKEN or subscription key not set)"
+        echo -e "  ${SKIP} — 6.12 /openai admits a user token only with the Agent role (AGENT_TOKEN not set)"
         skip_count=$((skip_count + 1))
     fi
 
     # APP_ONLY_TOKEN: a client-credentials token for api://igm-pilot-agents from
-    # any service principal without the Agent role, e.g.
-    #   az login --service-principal -u <app-id> -p <secret> -t <tenant>
-    #   az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv
-    if [ -n "${APP_ONLY_TOKEN:-}" ] && [ -n "$sub_key" ]; then
+    # a service principal without the Agent role. The agents app requires
+    # assignment, so Entra normally refuses to issue one (AADSTS501051): that
+    # refusal is the first barrier, this check the second.
+    if [ -n "${APP_ONLY_TOKEN:-}" ]; then
         check "6.13 /openai rejects an app token without the Agent role" \
             expect_http 403 "$embed_url" \
             -X POST -H "Content-Type: application/json" \
-            -H "Ocp-Apim-Subscription-Key: $sub_key" \
             -H "Authorization: Bearer $APP_ONLY_TOKEN" \
             -d '{"input": "ping"}'
     else
-        echo -e "  ${SKIP} — 6.13 /openai rejects an app token without the Agent role (APP_ONLY_TOKEN or subscription key not set)"
+        echo -e "  ${SKIP} — 6.13 /openai rejects an app token without the Agent role (APP_ONLY_TOKEN not set)"
         skip_count=$((skip_count + 1))
     fi
 
@@ -819,7 +861,7 @@ phase6() {
     # User -> APIM -> supervisor (OBO + sealed task token) -> Service Bus -> HR
     # (unseal, MCP search, /openai with its managed identity) -> reply. Fails
     # if HR could not answer; check the HR container logs for which step
-    # failed (403 on /openai points at the Agent role check in aoai.xml.tpl).
+    # failed (403 on /openai points at the Agent role check in policies/aoai.xml).
     if [ -n "${AGENT_TOKEN:-}" ]; then
         check "6.14 HR question answered end to end" \
             expect_answer "$apim_url/supervisor/a2a/tasks" \
@@ -1014,8 +1056,10 @@ phase6() {
 
     # 6.31 Agent user groups, denied. OUTSIDER_TOKEN: a user in neither agent
     # user group. No specialist may answer (fallback reply), and a
-    # delegation_denied security event is logged for that user. Get it like
-    # LIMITED_TOKEN above.
+    # delegation_denied security event is logged for that user. The agents app
+    # now requires assignment (6.32) and Terraform assigns only agent users, so
+    # such a user normally cannot get a token at all (AADSTS50105): this needs
+    # one assigned to the app by hand (portal: Enterprise apps > Users and groups).
     if [ -n "${OUTSIDER_TOKEN:-}" ]; then
         check "6.31 Non-member of the agent user groups is refused" \
             expect_delegation_denied "$apim_url" "$OUTSIDER_TOKEN" "$law_guid"
@@ -1023,6 +1067,20 @@ phase6() {
         echo -e "  ${SKIP} — 6.31 Non-member of the agent user groups is refused (OUTSIDER_TOKEN not set)"
         skip_count=$((skip_count + 1))
     fi
+
+    # 6.32–6.34 Secretless access: no keys, and each service trusts only the
+    # identity that should call it.
+    # 6.32 Only assigned users and apps get a token for the agents API.
+    check "6.32 Agents app requires assignment" \
+        bash -c "az ad sp show --id api://igm-pilot-agents --query appRoleAssignmentRequired -o tsv | grep -qx true"
+    # 6.33 Azure OpenAI: API keys disabled, and APIM's managed identity is the
+    # only principal with an OpenAI role, so APIM /openai is the only way in.
+    check "6.33 Azure OpenAI trusts only APIM" \
+        expect_openai_apim_only "$rg" "$prefix"
+    # 6.34 MCP's data roles are scoped to the docs index, the docs container
+    # and the policy's secrets, not to whole services.
+    check "6.34 MCP data roles narrowly scoped" \
+        expect_mcp_scoped_roles "$rg" "$prefix"
 
     summary "Phase 6"
 }

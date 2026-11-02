@@ -2,9 +2,10 @@
 
 An MCP-style tool server (FastAPI) that gives the specialist agents governed access to data. It
 exposes four tools, authenticates every call with the user's MCP token, trims search and
-document results to the user's Entra groups, moderates tool arguments, and sends AI Search,
-Key Vault and Storage calls through APIM. Web search runs an Azure AI Foundry agent (Grounding with
-Bing Search) directly, as the MCP app's managed identity.
+document results to the user's Entra groups, moderates tool arguments, and calls AI Search,
+Key Vault and Storage **directly** as the MCP app's managed identity (no APIM hop, no keys, narrowly
+scoped roles). Web search runs an Azure AI Foundry agent (Grounding with Bing Search), also directly
+as that identity.
 
 Deployed as the Container App `ca-igmpilot-mcp` with **internal ingress only** (reachable from
 the agents in the Container Apps environment, not from the internet). Shared code comes from
@@ -17,7 +18,7 @@ the agents in the Container Apps environment, not from the internet). Shared cod
 | [`app.py`](app.py) | FastAPI app: endpoints, auth, rate limiting, moderation, tool dispatch, telemetry. |
 | [`tools/ai_search.py`](tools/ai_search.py) | `ai_search` tool (HR index, ACL filter). |
 | [`tools/web_search.py`](tools/web_search.py) | `web_search` tool (Azure AI Foundry agent with Grounding with Bing Search). |
-| [`tools/key_vault.py`](tools/key_vault.py) | `key_vault` tool (secrets through APIM). |
+| [`tools/key_vault.py`](tools/key_vault.py) | `key_vault` tool (secrets named in `KEY_VAULT_SECRET_POLICY`, direct to Key Vault). |
 | [`tools/storage_docs.py`](tools/storage_docs.py) | `storage_docs` tool (HR documents in Blob Storage, ACL from blob metadata). |
 | [`Dockerfile`](Dockerfile) | `python:3.11-slim`; installs `shared/`, then `requirements.txt`; runs `uvicorn mcp_server.app:app --port 8080`. Build context `backend/`. |
 | [`requirements.txt`](requirements.txt) | Web stack plus `azure-ai-agents` and `aiohttp` (`web_search`, async client and `azure.identity.aio`), `azure-search-documents`, `azure-storage-blob` (the other tools use plain `httpx`). |
@@ -50,13 +51,24 @@ the validated token.
 
 ## Tools
 
-All APIM calls send `Ocp-Apim-Subscription-Key: APIM_SUBSCRIPTION_KEY`; APIM authenticates to the
-backend with its own managed identity.
+`ai_search`, `key_vault` and `storage_docs` call their service directly with
+`Authorization: Bearer <MCP managed identity token>` (`igm_shared.azure_auth.azure_token(scope)`,
+`DefaultAzureCredential`). There is no APIM hop and no `Ocp-Apim-Subscription-Key`; the MCP server
+does not use `APIM_BASE_URL`. Terraform (identity module) scopes the identity's roles to what each
+tool reads, so even a buggy tool cannot read more:
+
+| Tool | Scope (token audience) | Role, and where |
+| --- | --- | --- |
+| `ai_search` | `https://search.azure.com/.default` | Search Index Data Reader on the `hr-docs` index only |
+| `storage_docs` | `https://storage.azure.com/.default` | Storage Blob Data Reader on the `hr-docs` container only |
+| `key_vault` | `https://vault.azure.net/.default` | Key Vault Secrets User on each secret named in `KEY_VAULT_SECRET_POLICY` (none by default); no vault-wide access |
+
+The tools still apply the caller's ACLs (`group_ids`, `KEY_VAULT_SECRET_POLICY`) on top.
 
 ### `ai_search`
 
 - **Arguments:** `query` (string, required), `top` (integer, default 5).
-- **Call:** `POST {APIM_BASE_URL}/search/indexes/{SEARCH_INDEX_NAME}/docs/search?api-version=2024-07-01`
+- **Call:** `POST {SEARCH_ENDPOINT}/indexes/{SEARCH_INDEX_NAME}/docs/search?api-version=2024-07-01`
   with `{"search", "top", "queryType": "simple", "select": "id,title,content,group_ids", "filter"}`.
 - **ACL filter** on the index's `group_ids` field:
   - caller has groups → `group_ids/any(g: search.in(g, '<group1>,<group2>,...,public'))`;
@@ -64,8 +76,8 @@ backend with its own managed identity.
   - `search.in` takes one comma-separated literal, so a group ID containing a comma is dropped and
     quotes are doubled (OData escaping).
 - **Result:** `{"results": [{"id", "title", "content", "score"}]}`.
-- The index is built by [`../ingestion`](../ingestion/README.md); a missing index makes APIM return
-  404, the tool raises, and the call fails with HTTP 500.
+- The index is built by [`../ingestion`](../ingestion/README.md); a missing index makes AI Search
+  return 404, the tool raises, and the call fails with HTTP 500.
 
 ### `web_search`
 
@@ -95,23 +107,29 @@ backend with its own managed identity.
 
 - **Arguments:** `action` (`get_secret` | `list_secrets`, required), `secret_name` (required for
   `get_secret`).
-- **Calls:** `GET {APIM_BASE_URL}/secrets?api-version=7.4` and
-  `GET {APIM_BASE_URL}/secrets/{secret_name}?api-version=7.4`.
+- **Call:** `GET {KEY_VAULT_URL}/secrets/{secret_name}?api-version=7.4` (name URL-encoded). The
+  vault itself is never listed. `KEY_VAULT_URL` unset → `{"error": "KEY_VAULT_URL not configured"}`.
 - **Per-caller policy (`KEY_VAULT_SECRET_POLICY`):** a JSON map of secret name → Entra group
   object IDs allowed to read it, e.g. `{"hr-api-key": ["<group-oid>"], "public-banner": []}`.
   Secrets not in the map are denied; an empty list allows any authenticated user. The default
   (`{}`) denies everything. Groups come from the verified token, never the request body. An
   invalid policy fails closed (`{"error": "Invalid KEY_VAULT_SECRET_POLICY: ..."}`).
 - **Results:**
-  - `list_secrets` → `{"secrets": [{"name", "enabled"}]}`, only secrets the caller may read.
-  - `get_secret` → `{"secret_name", "value", "note"}`. A denied or missing secret returns the
-    same `{"error": "Secret '...' not found or not accessible."}`, so names are not revealed;
+  - `list_secrets` → `{"secrets": [{"name", "enabled"}]}`: the policy's secrets this caller may
+    read, each fetched with a `GET`; one the vault answers with 403 or 404 (not granted, or
+    missing) is skipped.
+  - `get_secret` → `{"secret_name", "value", "note"}`. A denied, missing (404) or not granted
+    (403) secret returns the same `{"error": "Secret '...' not found or not accessible."}`, so
+    names are not revealed;
     a denial also emits a `secret_access_denied` security event (Sentinel rule "IGM: Repeated
     Key Vault secret access denials").
   - Missing `secret_name` or unknown action → `{"error": ...}`.
-- **Service-level control:** APIM's managed identity still needs Key Vault RBAC to read the secret.
+- **Service-level control:** the MCP managed identity holds Key Vault Secrets User only on the
+  secrets named in the policy, so it cannot read an unlisted secret even if the policy check had a
+  bug.
 - Set the policy with the Terraform variable `key_vault_secret_policy` (root), which becomes the
-  MCP app's `KEY_VAULT_SECRET_POLICY`.
+  MCP app's `KEY_VAULT_SECRET_POLICY` and the list of per-secret role assignments. A secret must
+  exist before it is added to the policy.
 
 ### `storage_docs`
 
@@ -123,12 +141,16 @@ backend with its own managed identity.
   `group_ids` (comma-separated Entra group object IDs or `public`).
 - **ACL** (`_is_authorized`): a blob without `group_ids` is denied; `public` is readable by all;
   otherwise the caller needs a group in common with the blob.
-- `list_documents`: `GET {APIM_BASE_URL}/storage/hr-docs?comp=list&restype=container`, parses the
-  XML and returns only authorized blobs: `{"documents": [{"name", "title", "document_id",
-  "group_ids"}]}`.
-- `get_document`: `HEAD` for the metadata (`x-ms-meta-*`), 404 → not found, unauthorized →
-  `{"error": "Access denied: ..."}`, else `GET` the content:
-  `{"document_path", "title", "document_id", "content", "group_ids"}`.
+- Every request sends `x-ms-version: 2023-11-03` (Entra auth to Blob Storage needs 2017-11-09 or
+  later).
+- `list_documents`: `GET {STORAGE_DOCS_ENDPOINT}/hr-docs?restype=container&comp=list&include=metadata`,
+  parses the XML and returns only authorized blobs: `{"documents": [{"name", "title",
+  "document_id", "group_ids"}]}`. (`include=metadata` is required: without it the listing has no
+  `group_ids`, and every blob was denied.)
+- `get_document`: `HEAD {STORAGE_DOCS_ENDPOINT}/hr-docs/<document_path>` (path URL-encoded) for the
+  metadata (`x-ms-meta-*`); 404 → not found; any other error such as 403 (role missing) raises
+  (HTTP 500) rather than reading as "no ACL"; unauthorized → `{"error": "Access denied: ..."}`,
+  else `GET` the content: `{"document_path", "title", "document_id", "content", "group_ids"}`.
 
 ## Access control
 
@@ -148,12 +170,11 @@ Set by Terraform (`infra/modules/container_apps`, MCP app):
 
 | Variable | Purpose |
 | --- | --- |
-| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` | Token validation; managed identity (Content Safety, `web_search`). |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` | Token validation; managed identity (Content Safety, AI Search, Key Vault, Storage, `web_search`). |
 | `API_AUDIENCE`, `API_CLIENT_ID` | The MCP app's ID URI and client ID (accepted audiences). |
-| `APIM_BASE_URL`, `APIM_SUBSCRIPTION_KEY` | Gateway for `/search`, `/secrets`, `/storage`. |
-| `SEARCH_ENDPOINT`, `SEARCH_INDEX_NAME` | Index name used in the search path (default `hr-docs`). |
+| `SEARCH_ENDPOINT`, `SEARCH_INDEX_NAME` | AI Search service and index (default `hr-docs`) for `ai_search`. |
 | `FOUNDRY_PROJECT_ENDPOINT`, `BING_CONNECTION_ID`, `WEB_SEARCH_AGENT_MODEL` | Web search agent (Terraform outputs of `modules/web_search`). |
-| `KEY_VAULT_URL` | Set, but the tool goes through APIM. |
+| `KEY_VAULT_URL` | Vault for the `key_vault` tool. |
 | `KEY_VAULT_SECRET_POLICY` | Per-caller allow-list for the `key_vault` tool (default `{}` = deny all). |
 | `STORAGE_DOCS_ENDPOINT` | Enables `storage_docs`. |
 | `CONTENT_SAFETY_ENDPOINT` | Moderation (managed identity; empty disables moderation). |
@@ -180,7 +201,9 @@ uvicorn mcp_server.app:app --port 8200 --reload
 ```
 
 Without `AZURE_TENANT_ID`, tokens are decoded without verification (dev mode), so any JWT with a
-`groups` claim works. Tool calls need a reachable APIM (`APIM_BASE_URL`); `web_search` needs
+`groups` claim works. The data tools call `SEARCH_ENDPOINT`, `KEY_VAULT_URL` and
+`STORAGE_DOCS_ENDPOINT` with your `az login` identity, which needs the matching data roles (see
+[Tools](#tools)); `web_search` needs
 `FOUNDRY_PROJECT_ENDPOINT`, `BING_CONNECTION_ID` and an identity (`az login` locally) allowed to run
 agents in the Foundry project.
 
@@ -213,13 +236,17 @@ az containerapp update \
 
 ## Tests
 
-[`../tests/test_mcp_server.py`](../tests/test_mcp_server.py) (25 tests, `test.sh` 4.7–4.9):
-health, tool list, each tool, body `caller_groups` ignored, unknown tool, moderated input
+[`../tests/test_mcp_server.py`](../tests/test_mcp_server.py) (31 tests, `test.sh` 4.7–4.9):
+health, tool list, each tool (`ai_search` and `key_vault` call the service URL directly with a
+bearer token, no subscription key), body `caller_groups` ignored, unknown tool, moderated input
 rejected, the `key_vault` secret policy (`TestKeyVaultSecretPolicy`: allowed group reads,
 other caller and unlisted secret denied without calling the vault, empty list = any user, list
-filtered, default `{}` denies all, invalid policy fails closed), the `ai_search` ACL filter
+built from the policy, list skips secrets the identity cannot read, 403 reads as not found,
+default `{}` denies all, invalid policy fails closed), the `ai_search` ACL filter
 (`TestAiSearchAclFilter`: one comma-separated `search.in` literal, public only without groups,
-quotes escaped and IDs with commas dropped, filter sent to Search) and the `web_search` agent
+quotes escaped and IDs with commas dropped, filter sent to Search), `storage_docs`
+(`TestStorageDocsTool`: list requests metadata and filters by group, ACL checked before download,
+path URL-encoded, 403 on `HEAD` is an error, not an ACL denial) and the `web_search` agent
 (`TestWebSearchTool`: created and returns a cited answer, matching agent reused, stale agent
 replaced, thread deleted when the run fails, not configured). `validate_user_token` is tested in
 `test_observability.py`.

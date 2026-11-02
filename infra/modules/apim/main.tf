@@ -6,16 +6,11 @@ variable "app_insights_id" { type = string }
 variable "app_insights_instrumentation_key" { type = string }
 variable "tenant_id" { type = string }
 variable "tags" { type = map(string) }
-variable "content_safety_endpoint" { type = string }
-variable "content_safety_key" { type = string }
-variable "search_endpoint" { type = string }
-variable "key_vault_url" { type = string }
-variable "storage_docs_endpoint" { type = string }
 variable "agents_app_client_id" { type = string }
-variable "aoai_rate_limit_calls" { type = number }
-variable "aoai_rate_limit_period" { type = number }
 
-# APIM is the governance gateway: all LLM / tool / agent calls route through it.
+# APIM is the gateway for user requests (/supervisor) and LLM calls (/openai).
+# Both are token-only: no subscription keys exist. The MCP tools call AI Search,
+# Key Vault and Storage directly with the MCP managed identity (identity module).
 resource "azurerm_api_management" "apim" {
   name                = "apim-${var.name_prefix}"
   location            = var.location
@@ -62,25 +57,6 @@ resource "azurerm_api_management_named_value" "agents_app_client_id" {
   secret              = false
 }
 
-# Named values for Azure AI Content Safety.
-resource "azurerm_api_management_named_value" "content_safety_endpoint" {
-  name                = "content-safety-endpoint"
-  resource_group_name = var.resource_group_name
-  api_management_name = azurerm_api_management.apim.name
-  display_name        = "content-safety-endpoint"
-  value               = var.content_safety_endpoint
-  secret              = false
-}
-
-resource "azurerm_api_management_named_value" "content_safety_key" {
-  name                = "content-safety-key"
-  resource_group_name = var.resource_group_name
-  api_management_name = azurerm_api_management.apim.name
-  display_name        = "content-safety-key"
-  value               = var.content_safety_key
-  secret              = true
-}
-
 # Logger for Application Insights.
 resource "azurerm_api_management_logger" "appi" {
   name                = "appi-${var.name_prefix}"
@@ -121,27 +97,26 @@ resource "azurerm_api_management_diagnostic" "appi" {
 
 # API facade for Azure AI Foundry (OpenAI) models.
 resource "azurerm_api_management_api" "aoai" {
-  name                  = "aoai"
-  resource_group_name   = var.resource_group_name
-  api_management_name   = azurerm_api_management.apim.name
-  revision              = "1"
-  display_name          = "Azure OpenAI (AI Foundry)"
-  path                  = "openai"
-  protocols             = ["https"]
-  subscription_required = true
+  name                = "aoai"
+  resource_group_name = var.resource_group_name
+  api_management_name = azurerm_api_management.apim.name
+  revision            = "1"
+  display_name        = "Azure OpenAI (AI Foundry)"
+  path                = "openai"
+  protocols           = ["https"]
+  # The Entra token (validate-jwt + Agent app role in aoai.xml) is the gate:
+  # no subscription key.
+  subscription_required = false
 
   service_url = "${trimsuffix(var.aoai_endpoint, "/")}/openai"
 }
 
-# Inbound policy: validate Entra JWT, rate-limit. See policies/aoai.xml.tpl.
+# Inbound policy: validate Entra JWT, require the Agent app role. See policies/aoai.xml.
 resource "azurerm_api_management_api_policy" "aoai" {
   api_name            = azurerm_api_management_api.aoai.name
   api_management_name = azurerm_api_management.apim.name
   resource_group_name = var.resource_group_name
-  xml_content = templatefile("${path.module}/policies/aoai.xml.tpl", {
-    rate_limit_calls  = var.aoai_rate_limit_calls
-    rate_limit_period = var.aoai_rate_limit_period
-  })
+  xml_content         = file("${path.module}/policies/aoai.xml")
 
   # The policy references {{agents-app-client-id}} and {{tenant-id}}.
   depends_on = [
@@ -156,113 +131,11 @@ resource "azurerm_api_management_api_release" "aoai" {
   api_id = azurerm_api_management_api.aoai.id
 }
 
-# Named values for MCP tool backend URLs (used by backend policies).
-resource "azurerm_api_management_named_value" "search_endpoint" {
-  name                = "search-endpoint"
-  resource_group_name = var.resource_group_name
-  api_management_name = azurerm_api_management.apim.name
-  display_name        = "search-endpoint"
-  value               = var.search_endpoint
-  secret              = false
-}
-
-resource "azurerm_api_management_named_value" "key_vault_url" {
-  name                = "key-vault-url"
-  resource_group_name = var.resource_group_name
-  api_management_name = azurerm_api_management.apim.name
-  display_name        = "key-vault-url"
-  value               = var.key_vault_url
-  secret              = false
-}
-
-resource "azurerm_api_management_named_value" "storage_docs_endpoint" {
-  name                = "storage-docs-endpoint"
-  resource_group_name = var.resource_group_name
-  api_management_name = azurerm_api_management.apim.name
-  display_name        = "storage-docs-endpoint"
-  value               = var.storage_docs_endpoint
-  secret              = false
-}
-
-# MCP tool backends — each gets its own API facade, policy, and subscription key.
-# To add a new tool, add an entry to this map.
-locals {
-  tool_backends = {
-    search = {
-      display_name    = "AI Search"
-      path            = "search"
-      service_url     = var.search_endpoint
-      policy_template = "mi_auth"
-      policy_vars = {
-        mi_resource = "https://search.azure.com"
-      }
-    }
-    key_vault = {
-      display_name    = "Key Vault"
-      path            = "secrets"
-      service_url     = var.key_vault_url
-      policy_template = "mi_auth"
-      policy_vars = {
-        mi_resource = "https://vault.azure.net"
-      }
-    }
-    storage = {
-      display_name    = "Storage"
-      path            = "storage"
-      service_url     = var.storage_docs_endpoint
-      policy_template = "mi_auth"
-      policy_vars = {
-        mi_resource = "https://storage.azure.com"
-      }
-    }
-  }
-}
-
-# Generate one API facade per tool backend.
-resource "azurerm_api_management_api" "tool" {
-  for_each = local.tool_backends
-
-  name                  = each.key
-  resource_group_name   = var.resource_group_name
-  api_management_name   = azurerm_api_management.apim.name
-  revision              = "1"
-  display_name          = each.value.display_name
-  path                  = each.value.path
-  protocols             = ["https"]
-  subscription_required = true
-
-  service_url = each.value.service_url
-}
-
-# Generate one policy per tool backend from the specified template.
-resource "azurerm_api_management_api_policy" "tool" {
-  for_each = local.tool_backends
-
-  api_name            = azurerm_api_management_api.tool[each.key].name
-  api_management_name = azurerm_api_management.apim.name
-  resource_group_name = var.resource_group_name
-  xml_content = templatefile(
-    "${path.module}/policies/${each.value.policy_template}.tpl",
-    each.value.policy_vars
-  )
-}
-
-# Release each tool API to make it online.
-resource "azurerm_api_management_api_release" "tool" {
-  for_each = local.tool_backends
-
-  name   = "release-${each.key}-${var.name_prefix}"
-  api_id = azurerm_api_management_api.tool[each.key].id
-}
-
-# Pass-through operations for the aoai + tool APIs. An API with no operations
+# Pass-through operations for the aoai API. An API with no operations
 # 404s every request, and the gateway does not match method "*", so each
 # (API, HTTP method) pair gets its own "/*" wildcard operation.
 locals {
-  passthrough_apis = merge(
-    { aoai = azurerm_api_management_api.aoai.name },
-    { for k, api in azurerm_api_management_api.tool : k => api.name },
-  )
+  passthrough_apis    = { aoai = azurerm_api_management_api.aoai.name }
   passthrough_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
   passthrough_operations = {
     for pair in setproduct(keys(local.passthrough_apis), local.passthrough_methods) :
@@ -283,30 +156,6 @@ resource "azurerm_api_management_api_operation" "passthrough" {
   description         = "Forwards all ${each.value.method} requests to the ${each.value.api} backend."
 }
 
-# Generate one subscription key per tool backend.
-resource "azurerm_api_management_subscription" "tool" {
-  for_each = local.tool_backends
-
-  resource_group_name = var.resource_group_name
-  api_management_name = azurerm_api_management.apim.name
-  display_name        = "${each.key} subscription"
-  api_id              = azurerm_api_management_api.tool[each.key].id
-  # The provider defaults to "submitted", which the gateway rejects.
-  state         = "active"
-  allow_tracing = false
-}
-
-# Shared subscription key for agent container apps. No api_id/product_id, so
-# the key is scoped to all APIs (aoai, tools, and agent facades).
-resource "azurerm_api_management_subscription" "shared" {
-  resource_group_name = var.resource_group_name
-  api_management_name = azurerm_api_management.apim.name
-  display_name        = "Shared agents subscription"
-  # The provider defaults to "submitted", which the gateway rejects.
-  state         = "active"
-  allow_tracing = false
-}
-
 output "gateway_url" { value = azurerm_api_management.apim.gateway_url }
 output "apim_name" { value = azurerm_api_management.apim.name }
 output "apim_id" { value = azurerm_api_management.apim.id }
@@ -314,4 +163,3 @@ output "apim_principal_id" { value = azurerm_api_management.apim.identity[0].pri
 output "agents_app_client_id_named_value" {
   value = azurerm_api_management_named_value.agents_app_client_id.name
 }
-output "subscription_key" { value = azurerm_api_management_subscription.shared.primary_key }
