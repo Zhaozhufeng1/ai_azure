@@ -21,6 +21,7 @@ help: ## Show this help
 .PHONY: install
 install: ## Install shared lib + all backend deps (into current venv)
 	pip install -e $(BACKEND)/shared
+	pip install -e $(BACKEND)/kill_switch
 	for a in $(AGENTS); do pip install -r $(BACKEND)/agents/$$a/requirements.txt; done
 	pip install -r $(BACKEND)/mcp_server/requirements.txt
 	pip install -r $(BACKEND)/ingestion/requirements.txt
@@ -141,6 +142,10 @@ min-replicas: ## Keep 1 replica of each specialist (they pull from Service Bus; 
 # ---------------------------------------------------------------------------
 # Infra
 # ---------------------------------------------------------------------------
+.PHONY: kill-switch-status
+kill-switch-status: ## Show engaged kills (APIM named value; needs az login)
+	cd $(BACKEND)/kill_switch && python -m igm_kill_switch status
+
 .PHONY: tf-plan
 tf-plan: ## terraform plan
 	terraform -chdir=infra plan

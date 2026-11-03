@@ -10,6 +10,7 @@
 #   ./scripts/test.sh phase4       # Run only Phase 4
 #   ./scripts/test.sh phase5       # Run only Phase 5
 #   ./scripts/test.sh phase6       # Run only Phase 6
+#   ./scripts/test.sh phase7       # Run only Phase 7 (kill switch)
 #
 # Phases are run in order by default. Each phase depends on the previous
 # passing (e.g., Phase 2 requires Phase 1 to pass first).
@@ -1086,6 +1087,28 @@ phase6() {
 }
 
 # ---------------------------------------------------------------------------
+# Phase 7: Kill Switch (backend/kill_switch/)
+# ---------------------------------------------------------------------------
+# Purpose: The kill switch's suite: state, manifest, enforcement, controller,
+# CLI, the APIM policy files and every choke point in the services. Runs
+# locally; no Azure needed.
+#
+# Framework: pytest
+# Location: backend/tests/kill_switch/
+# ---------------------------------------------------------------------------
+
+phase7() {
+    echo -e "\n${YELLOW}════════════════════════════════════════════════════════════${NC}"
+    echo -e "${YELLOW}  Phase 7: Kill Switch${NC}"
+    echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
+
+    check "7.1 Kill switch: state, manifest, enforcement, controller, choke points" \
+        python3 -m pytest backend/tests/kill_switch -v --tb=short
+
+    summary "Phase 7"
+}
+
+# ---------------------------------------------------------------------------
 # Run all phases
 # ---------------------------------------------------------------------------
 
@@ -1096,6 +1119,7 @@ run_all() {
     phase4
     phase5
     phase6
+    phase7
 
     echo -e "\n${CYAN}════════════════════════════════════════════════════════════${NC}"
     echo -e "${CYAN}  ALL PHASES COMPLETE${NC}"
@@ -1132,8 +1156,11 @@ main() {
         phase6|6)
             phase6
             ;;
+        phase7|7)
+            phase7
+            ;;
         *)
-            echo "Usage: $0 [all|phase1|phase2|phase3|phase4|phase5|phase6]"
+            echo "Usage: $0 [all|phase1|phase2|phase3|phase4|phase5|phase6|phase7]"
             exit 1
             ;;
     esac

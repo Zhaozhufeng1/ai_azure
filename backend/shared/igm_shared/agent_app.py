@@ -15,6 +15,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from igm_kill_switch import KillSwitchEngaged, enforce_http, http_error, this_agent
 
 from .a2a import A2ATaskRequest, A2ATaskResponse, AgentCard
 from .auth import CallerContext, require_gateway, validate_token
@@ -46,6 +47,8 @@ def create_agent_app(
     lifespan: Lifespan | None = None,
 ) -> FastAPI:
     get_settings()
+    # Kill switch identity: AGENT_ROLE (set by Terraform), else the card name.
+    agent_id = this_agent(card.name)
 
     # Initialize OpenTelemetry
     setup_telemetry(
@@ -90,6 +93,8 @@ def create_agent_app(
 
         task_id = request.task_id or ""
         client_ip = client_ip_of(http_request)
+        # Kill switch (global or this agent): 503 before any work is done.
+        await enforce_http("a2a_tasks", agent=agent_id, caller_oid=caller.oid, client_ip=client_ip)
         # Prompt text only after redaction (secrets, emails, phone numbers, ...).
         logger.info(
             "Task %s from %s",
@@ -129,7 +134,11 @@ def create_agent_app(
             span.set_attribute("task.id", request.task_id or "")
             span.set_attribute("agent.type", card.name)
             span.set_attribute("moderation.severity", moderation.severity.value)
-            content = await handler(request, caller)
+            try:
+                content = await handler(request, caller)
+            except KillSwitchEngaged as exc:
+                # A kill engaged mid-request (this agent, a model or a route).
+                raise http_error(exc) from exc
 
         # Content safety moderation on the agent's response
         response_moderation = await moderate_text(content)

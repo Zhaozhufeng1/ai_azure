@@ -14,10 +14,19 @@
     token budget alert.
   - Authenticates to Azure OpenAI using APIM's system-assigned managed identity,
     the only identity with an Azure OpenAI role (local auth is disabled).
+  - Kill switch (fragment, backend/kill_switch): global / model before the JWT
+    check, the calling agent after it; a killed call gets 503.
+  Rendered with templatefile(): $${...} are Terraform variables, {{...}} APIM named values.
 -->
 <policies>
   <inbound>
     <base />
+    <!-- Kill switch, before authentication: global or the model in the path. -->
+    <set-variable name="ksModel" value="@{
+      var m = Regex.Match(context.Request.Url.Path, &quot;/deployments/([^/]+)&quot;);
+      return m.Success ? m.Groups[1].Value : &quot;&quot;;
+    }" />
+    <include-fragment fragment-id="${kill_switch_fragment}" />
     <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
       <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
       <audiences>
@@ -36,6 +45,9 @@
         </return-response>
       </when>
     </choose>
+    <!-- Kill switch, after authentication: the calling agent (managed identity
+         client ID in the token -> agent_id via kill-switch-agent-ids). -->
+    <include-fragment fragment-id="${kill_switch_fragment}" />
     <!-- Use APIM's managed identity to authenticate to Azure OpenAI. -->
     <authentication-managed-identity resource="https://cognitiveservices.azure.com" />
   </inbound>

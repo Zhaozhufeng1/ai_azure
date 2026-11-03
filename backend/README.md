@@ -40,6 +40,7 @@ Infrastructure is in [../infra](../infra/README.md); the test plan is in
 | [`agents/specialist_hr/`](agents/specialist_hr) | HR specialist: consumes the `hr` subscription, answers from the access-controlled HR index via MCP `ai_search`. |
 | [`agents/specialist_research/`](agents/specialist_research) | Research specialist: consumes the `research` subscription, answers from MCP `web_search`. |
 | [`mcp_server/`](mcp_server) | MCP-style tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs`. See [mcp_server/README.md](mcp_server/README.md). |
+| [`kill_switch/`](kill_switch) | Agent / Route / Model / Global kill switch: enforcement package (`igm_kill_switch`), operator CLI, agent manifest. Tests in [`tests/kill_switch/`](tests/kill_switch) (Phase 7), Terraform in `infra/modules/kill_switch`. See [kill_switch/README.md](kill_switch/README.md). |
 | [`ingestion/`](ingestion) | Creates the `hr-docs` AI Search index and uploads the sample HR corpus (and blobs). See [ingestion/README.md](ingestion/README.md). |
 | [`tests/`](tests) | pytest suite (269 tests), run by [`../scripts/test.sh`](../scripts/test.sh) phases 2–4. |
 

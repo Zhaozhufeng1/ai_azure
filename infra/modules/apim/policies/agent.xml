@@ -7,11 +7,16 @@
   - Adds APIM's managed identity token as X-Gateway-Authorization. The
     supervisor requires it (Gateway app role), so its public ingress cannot be
     used to bypass APIM. The user's Authorization header is forwarded as is.
+  - Kill switch (fragment, backend/kill_switch): 503 when killed.
   - Forwards to the target agent container app.
+  Rendered with templatefile(): $${...} are Terraform variables, {{...}} APIM named values.
 -->
 <policies>
   <inbound>
     <base />
+    <!-- Kill switch (global or the supervisor agent), before authentication. -->
+    <set-variable name="ksAgent" value="supervisor" />
+    <include-fragment fragment-id="${kill_switch_fragment}" />
     <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
       <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
       <audiences>

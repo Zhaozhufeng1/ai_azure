@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+from igm_kill_switch import enforce, this_agent
 
 from .obo import exchange_token, get_obo_scope_for_agent
 
@@ -53,6 +54,9 @@ class McpClient:
     async def call_tool(
         self, name: str, arguments: dict[str, Any], caller_groups: list[str] | None = None
     ) -> dict[str, Any]:
+        # Kill switch: this agent, or the route to the tool ("*" when unknown).
+        agent = this_agent()
+        await enforce("mcp_client", agent=agent, route=f"{agent or '*'}:{name}")
         token = await self._get_token()
         headers = self._headers()
         if token:

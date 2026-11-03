@@ -12,6 +12,7 @@ Mirrors `scripts/test.sh` (one row per `check`; grouped checks list their files)
 | 4. Agent app tests | 2 (61 tests) | ✅ 2 passed |
 | 5. Frontend tests | 1 (26 tests) | ✅ 1 passed |
 | 6. End-to-end smoke tests | 34 | ✅ 30 passed, ⏭️ 4 skipped (opt-in: 6.13, 6.21, 6.29, 6.31); rerun 2026-11-02 |
+| 7. Kill switch | 1 (114 tests) | ✅ 1 passed |
 
 Run one phase with `./scripts/test.sh phase<N>`; `FAIL_FAST=true` stops at the first failure. Status: ✅ pass, ❌ fail, ⏭️ skipped, ⏳ changed or new, not yet run. "❌ expected" marks a check that fails only because its component is not deployed yet.
 
@@ -168,6 +169,14 @@ An earlier run from a terminal without `AGENT_TOKEN` failed 6.15 and 6.22–6.24
 
 **Script fixes (Phase 6):** Replaced `curl | grep -q` pattern with `expect_http` helper to avoid `set -o pipefail` issues. All endpoint URLs are configurable via environment variables with defaults from terraform outputs. Log Analytics checks (`expect_la_rows`) retry for ingestion lag; Sentinel and alert checks read ARM via `az rest`. `AGENT_TOKEN` defaults to an Azure CLI token; checks that depend on authenticated traffic skip without one.
 
+## Phase 7: Kill Switch
+
+`./scripts/test.sh phase7`. The kill switch's suite ([`backend/kill_switch/README.md`](backend/kill_switch/README.md)). Runs locally; no Azure needed.
+
+| # | Check | Command | Status | Notes |
+|---|-------|---------|--------|-------|
+| 7.1 | Kill switch: state, manifest, enforcement, controller, choke points | `python3 -m pytest backend/tests/kill_switch` | ✅ | 2026-11-01: 114 passed, 0 skipped. Includes the choke points in the services (`test_choke_points.py`) |
+
 ## Test Framework Setup
 
 ### Backend (`backend/tests/`)
@@ -187,6 +196,10 @@ An earlier run from a terminal without `AGENT_TOKEN` failed 6.15 and 6.22–6.24
 - Optional: `APP_ONLY_TOKEN` (6.13), `SENTINEL_DRILL=1` (6.21, creates a real Sentinel alert), `LIMITED_TOKEN` (6.29: user in `igm-pilot-hr-agent-users`, no document group), `OUTSIDER_TOKEN` (6.31: user in no agent user group, assigned to the agents app by hand). Get extra users' tokens in a separate CLI profile: `AZURE_CONFIG_DIR=$(mktemp -d) sh -c 'az login && az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv'`
 - Not covered end to end: the MCP `storage_docs` and `key_vault` tools. No specialist calls them, MCP has internal ingress only, and the Azure CLI cannot get a token for the MCP API, so they are tested only with mocks (4.7–4.9)
 - Specialists must have at least 1 replica (`--min-replicas 1`): they pull tasks from Service Bus and have no queue-based scale rule
+
+### Kill switch (`backend/tests/kill_switch/`)
+- Same pytest setup; runs locally with no Azure access (Phase 7)
+- Every test runs; none skip
 
 ### Frontend (`frontend/src/__tests__/`)
 - `vitest` + `@testing-library/react` + `@testing-library/jest-dom`

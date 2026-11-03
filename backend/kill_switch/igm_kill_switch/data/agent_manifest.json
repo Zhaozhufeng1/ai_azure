@@ -1,0 +1,143 @@
+{
+  "schema_version": "0.1",
+  "system": "igm-pilot1",
+  "control_of_record": "apim-igmpilot",
+  "agents": [
+    {
+      "agent_id": "supervisor",
+      "display_name": "IGM Supervisor",
+      "description": "Routes a user's question to the specialists over Service Bus and aggregates their answers.",
+      "owner": "TBD",
+      "runtime": "aca:ca-igmpilot-supervisor",
+      "identity": "id-igmpilot-supervisor",
+      "sensitivity_tier": "Confidential",
+      "gateway_mode": "mode1",
+      "control_of_record": "apim-igmpilot",
+      "models": ["gpt-5-mini"],
+      "routes": [
+        {
+          "route_id": "supervisor:hr",
+          "kind": "delegation",
+          "description": "Delegate HR questions to the HR specialist.",
+          "enforced_at": ["supervisor.fan_out", "hr.agent_worker"]
+        },
+        {
+          "route_id": "supervisor:research",
+          "kind": "delegation",
+          "description": "Delegate web questions to the research specialist.",
+          "enforced_at": ["supervisor.fan_out", "research.agent_worker"]
+        }
+      ],
+      "enforced_at": ["apim.agent_facade", "apim.aoai", "supervisor.a2a_tasks", "supervisor.aoai_client"],
+      "continuity": "Users get HTTP 503 'assistant temporarily disabled'; HR questions go to the HR service desk."
+    },
+    {
+      "agent_id": "hr",
+      "display_name": "HR specialist",
+      "description": "Answers HR questions from the access-controlled HR index (MCP ai_search).",
+      "owner": "TBD",
+      "runtime": "aca:ca-igmpilot-hr",
+      "identity": "id-igmpilot-hr",
+      "sensitivity_tier": "Confidential",
+      "gateway_mode": "mode1",
+      "control_of_record": "apim-igmpilot",
+      "models": ["gpt-5-mini"],
+      "routes": [
+        {
+          "route_id": "hr:ai_search",
+          "kind": "tool",
+          "description": "Search the HR index with the user's groups (document-level ACL).",
+          "enforced_at": ["hr.mcp_client"]
+        }
+      ],
+      "enforced_at": ["apim.aoai", "supervisor.fan_out", "hr.agent_worker", "hr.aoai_client", "hr.mcp_client"],
+      "continuity": "Supervisor answers from the research specialist only and notes HR is unavailable."
+    },
+    {
+      "agent_id": "research",
+      "display_name": "Research specialist",
+      "description": "Answers public/web questions with MCP web_search (Grounding with Bing).",
+      "owner": "TBD",
+      "runtime": "aca:ca-igmpilot-research",
+      "identity": "id-igmpilot-research",
+      "sensitivity_tier": "Internal",
+      "gateway_mode": "mode1",
+      "control_of_record": "apim-igmpilot",
+      "models": ["gpt-5-mini"],
+      "routes": [
+        {
+          "route_id": "research:web_search",
+          "kind": "tool",
+          "description": "Bing-grounded web search through the MCP server.",
+          "enforced_at": ["research.mcp_client"]
+        }
+      ],
+      "enforced_at": ["apim.aoai", "supervisor.fan_out", "research.agent_worker", "research.aoai_client", "research.mcp_client"],
+      "continuity": "Supervisor answers from the HR specialist only and notes web research is unavailable."
+    },
+    {
+      "agent_id": "mcp",
+      "display_name": "MCP tool server",
+      "description": "Governed tool access: ai_search, web_search, key_vault, storage_docs.",
+      "owner": "TBD",
+      "runtime": "aca:ca-igmpilot-mcp",
+      "identity": "id-igmpilot-mcp",
+      "sensitivity_tier": "Restricted",
+      "gateway_mode": "mode1",
+      "control_of_record": "apim-igmpilot",
+      "models": ["gpt-4.1-mini"],
+      "routes": [],
+      "enforced_at": ["mcp.tools_call"],
+      "continuity": "Specialists cannot ground answers and reply with an error; supervisor reports the outage."
+    }
+  ],
+  "models": [
+    {
+      "model_id": "gpt-5-mini",
+      "kind": "chat",
+      "used_by": ["supervisor", "hr", "research"],
+      "fallback": null,
+      "enforced_at": ["apim.aoai", "aoai_client"]
+    },
+    {
+      "model_id": "text-embedding-3-small",
+      "kind": "embedding",
+      "used_by": ["ingestion"],
+      "fallback": null,
+      "enforced_at": ["apim.aoai", "aoai_client"]
+    },
+    {
+      "model_id": "gpt-4.1-mini",
+      "kind": "chat",
+      "used_by": ["mcp"],
+      "fallback": null,
+      "enforced_at": ["mcp.web_search"]
+    }
+  ],
+  "tools": [
+    {
+      "tool_id": "ai_search",
+      "backend": "Azure AI Search (direct, MCP managed identity)",
+      "sensitivity_tier": "Confidential",
+      "enforced_at": ["mcp.tools_call", "mcp_client"]
+    },
+    {
+      "tool_id": "web_search",
+      "backend": "Foundry agent with Grounding with Bing Search (direct, MCP managed identity)",
+      "sensitivity_tier": "Public",
+      "enforced_at": ["mcp.tools_call", "mcp_client"]
+    },
+    {
+      "tool_id": "key_vault",
+      "backend": "Azure Key Vault (direct, MCP managed identity)",
+      "sensitivity_tier": "Restricted",
+      "enforced_at": ["mcp.tools_call", "mcp_client"]
+    },
+    {
+      "tool_id": "storage_docs",
+      "backend": "Azure Blob Storage (direct, MCP managed identity)",
+      "sensitivity_tier": "Confidential",
+      "enforced_at": ["mcp.tools_call", "mcp_client"]
+    }
+  ]
+}

@@ -1257,6 +1257,10 @@ resource "azurerm_application_insights_standard_web_test" "apim_availability" {
 # --- Outputs ---
 
 output "action_group_id" { value = azurerm_monitor_action_group.main.id }
+# The workspace, once Sentinel is onboarded (for rules created in other modules).
+output "sentinel_workspace_id" {
+  value = azurerm_sentinel_log_analytics_workspace_onboarding.sentinel.workspace_id
+}
 output "workbook_id" { value = azurerm_application_insights_workbook.igm_operations.id }
 output "dashboard_id" { value = azurerm_portal_dashboard.igm_operations.id }
 output "query_pack_id" { value = azurerm_log_analytics_query_pack.igm.id }

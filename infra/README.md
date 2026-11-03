@@ -346,7 +346,8 @@ Images come from `supervisor_image`, `research_image`, `hr_image`, `mcp_image` (
 | `azuread_application_registration.agents` (`<prefix>-agents`) + service principal + identifier URI `api://igm-pilot-agents` | Shared API registration for supervisor, research and hr. v2 tokens, `groups` claim (security groups). Service principal has **`app_role_assignment_required = true`**: only assigned principals get a token for the chatbot, `/supervisor` and `/openai`; other tenant users get `AADSTS50105` |
 | `azuread_application_permission_scope.agent_access` | Delegated scope `agent_access` (admin consent type) |
 | `azuread_application_app_role.gateway` (`Gateway`, Application) + `azuread_app_role_assignment.apim_gateway` | Assigned only to APIM's MI; the supervisor requires it on the gateway token |
-| `azuread_application_app_role.agent` (`Agent`, Application) + `azuread_app_role_assignment.specialist_agent` (for_each hr, research) | APIM `/openai` accepts app-only tokens only with this role |
+| `azuread_application_app_role.kill_switch_reader` (`KillSwitch.Read`, Application) + `azuread_app_role_assignment.mcp_kill_switch_reader` | Assigned only to the MCP MI, which needs a token for the agents app to poll the kill switch. Entra refuses default access for a service principal on an app that declares roles |
+| `azuread_application_app_role.agent` (`Agent`, Application and User) + `azuread_app_role_assignment.agent_role` (for_each all 3 agents; `moved` from `specialist_agent`) + `azuread_app_role_assignment.ingestion_user_agent` (for_each `ingestion_user_ids`) | APIM `/openai` admits only tokens with this role. Users in `ingestion_user_ids` get it to run `make ingest` (sign in again after the assignment) |
 | `azuread_application_registration.frontend` (`<prefix>-frontend`) + service principal + `azuread_application_redirect_uris.frontend_spa` | SPA redirect URIs = `frontend_redirect_uris` + Front Door URL + static website URL |
 | `azuread_application_pre_authorized.frontend_obo` | Frontend pre-authorized for `agent_access` (no consent prompt) |
 | `azuread_application_pre_authorized.azure_cli` (count: `preauthorize_azure_cli`) | Azure CLI (`04b07795-8ddb-461a-bbee-02f9e1bf7b46`) pre-authorized for `agent_access`, so `az account get-access-token --resource api://igm-pilot-agents` works (operators, Phase 6 `AGENT_TOKEN`). Without it the CLI gets `AADSTS65001`/`AADSTS650057` |
@@ -377,10 +378,8 @@ Images come from `supervisor_image`, `research_image`, `hr_image`, `mcp_image` (
 | MCP MI | Cognitive Services User | Content Safety | `mcp_content_safety` |
 | MCP MI | AcrPull | ACR | `mcp_acr` |
 | MCP MI | `<prefix> Foundry agent runner` (custom) | Foundry project `web-search` | `mcp_agent_runner` (in `web_search`) |
-| APIM MI | Cognitive Services OpenAI User | AOAI account (`/openai` policy) | `apim_aoai` |
-| APIM MI | Search Index Data Reader | Search service | `apim_search` |
-| APIM MI | Key Vault Secrets User | Key Vault | `apim_kv` |
-| APIM MI | Storage Blob Data Reader | Storage (docs) | `apim_storage_docs` |
+| MCP MI | `KillSwitch.Read` app role (Entra) | Agents app (token for the kill switch state; not `Agent`, so `/openai` answers 403) | `mcp_kill_switch_reader` |
+| APIM MI | Cognitive Services OpenAI User | AOAI account (`/openai` policy); the **only** OpenAI role assignment | `apim_aoai` |
 | APIM MI | `Gateway` app role (Entra) | Agents app | `apim_gateway` |
 | Users in `ingestion_user_ids` | `Agent` app role (Entra) | Agents app (`make ingest` embeddings via `/openai`) | `ingestion_user_agent` |
 | Users in `agent_user_group_members` | Default access (Entra app assignment) | Agents app (sign-in to the chatbot) | `agent_app_user` (`agent_user_groups.tf`) |

@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 
 from fastapi import Depends, FastAPI
+from igm_kill_switch import enforce_http, this_agent
 from igm_shared.auth import CallerContext, validate_user_token
 from igm_shared.content_safety import format_categories, moderate_text
 from igm_shared.rate_limiter import check_rate_limit
@@ -66,6 +67,12 @@ async def call_tool(
     # caller-supplied and ignored; falling back to it would let any caller claim
     # any group and bypass document-level ACLs.
     groups = caller.groups
+
+    # Kill switch: the MCP server, or the tool for every caller (the calling
+    # agent is not known here; agent-specific routes are checked by McpClient).
+    await enforce_http(
+        "mcp.tools_call", agent=this_agent("mcp"), route=f"*:{call.name}", caller_oid=caller.oid
+    )
 
     # Content safety moderation on tool arguments
     moderation = await moderate_text(str(call.arguments))

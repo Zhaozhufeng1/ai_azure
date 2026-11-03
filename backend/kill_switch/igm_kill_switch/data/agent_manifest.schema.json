@@ -1,0 +1,279 @@
+{
+  "$defs": {
+    "AgentEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "description": "Matches AGENT_ROLE and the Service Bus subscription.",
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "display_name": {
+          "title": "Display Name",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Accountable business/technical owner.",
+          "title": "Owner",
+          "type": "string"
+        },
+        "runtime": {
+          "description": "Where it runs, e.g. 'aca:ca-igmpilot-hr'.",
+          "title": "Runtime",
+          "type": "string"
+        },
+        "identity": {
+          "description": "Workload identity (user-assigned managed identity).",
+          "title": "Identity",
+          "type": "string"
+        },
+        "sensitivity_tier": {
+          "enum": [
+            "Public",
+            "Internal",
+            "Confidential",
+            "Restricted"
+          ],
+          "title": "Sensitivity Tier",
+          "type": "string"
+        },
+        "gateway_mode": {
+          "enum": [
+            "mode1",
+            "mode2"
+          ],
+          "title": "Gateway Mode",
+          "type": "string"
+        },
+        "control_of_record": {
+          "description": "The inline PEP that is authoritative for it.",
+          "title": "Control Of Record",
+          "type": "string"
+        },
+        "models": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Models",
+          "type": "array"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/RouteEntry"
+          },
+          "title": "Routes",
+          "type": "array"
+        },
+        "enforced_at": {
+          "description": "Enforcement points for an agent kill.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Enforced At",
+          "type": "array"
+        },
+        "continuity": {
+          "description": "Degraded mode / business continuity when killed.",
+          "title": "Continuity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "display_name",
+        "owner",
+        "runtime",
+        "identity",
+        "sensitivity_tier",
+        "gateway_mode",
+        "control_of_record",
+        "enforced_at",
+        "continuity"
+      ],
+      "title": "AgentEntry",
+      "type": "object"
+    },
+    "ModelEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "description": "Deployment name, as in the APIM /openai path.",
+          "title": "Model Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "chat",
+            "embedding"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "used_by": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Used By",
+          "type": "array"
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Approved paired model, if any.",
+          "title": "Fallback"
+        },
+        "enforced_at": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Enforced At",
+          "type": "array"
+        }
+      },
+      "required": [
+        "model_id",
+        "kind",
+        "used_by",
+        "enforced_at"
+      ],
+      "title": "ModelEntry",
+      "type": "object"
+    },
+    "RouteEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "route_id": {
+          "description": "'<source>:<target>': agent -> agent or agent -> tool.",
+          "title": "Route Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "delegation",
+            "tool"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "enforced_at": {
+          "description": "Policy enforcement points that check this route (see README).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Enforced At",
+          "type": "array"
+        }
+      },
+      "required": [
+        "route_id",
+        "kind",
+        "enforced_at"
+      ],
+      "title": "RouteEntry",
+      "type": "object"
+    },
+    "ToolEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "tool_id": {
+          "description": "MCP tool name.",
+          "title": "Tool Id",
+          "type": "string"
+        },
+        "backend": {
+          "title": "Backend",
+          "type": "string"
+        },
+        "sensitivity_tier": {
+          "enum": [
+            "Public",
+            "Internal",
+            "Confidential",
+            "Restricted"
+          ],
+          "title": "Sensitivity Tier",
+          "type": "string"
+        },
+        "enforced_at": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Enforced At",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tool_id",
+        "backend",
+        "sensitivity_tier",
+        "enforced_at"
+      ],
+      "title": "ToolEntry",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "0.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "system": {
+      "title": "System",
+      "type": "string"
+    },
+    "control_of_record": {
+      "title": "Control Of Record",
+      "type": "string"
+    },
+    "agents": {
+      "items": {
+        "$ref": "#/$defs/AgentEntry"
+      },
+      "title": "Agents",
+      "type": "array"
+    },
+    "models": {
+      "items": {
+        "$ref": "#/$defs/ModelEntry"
+      },
+      "title": "Models",
+      "type": "array"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolEntry"
+      },
+      "title": "Tools",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "system",
+    "control_of_record",
+    "agents",
+    "models",
+    "tools"
+  ],
+  "title": "Manifest",
+  "type": "object"
+}

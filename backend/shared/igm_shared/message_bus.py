@@ -63,6 +63,7 @@ from azure.servicebus.aio._servicebus_receiver_async import (
     ServiceBusReceiver as ServiceBusSessionReceiver,
 )
 from azure.servicebus.exceptions import OperationTimeoutError, SessionCannotBeLockedError
+from igm_kill_switch import KillSwitchEngaged, enforce, this_agent
 from opentelemetry.context import Context
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import SpanKind
@@ -620,7 +621,16 @@ class WorkflowOrchestrator:
             for target in targets:
                 try:
                     authorize_delegation(target, caller_groups or [])
+                    # Kill switch: the specialist (agent) or this delegation route.
+                    await enforce(
+                        "fan_out",
+                        agent=target,
+                        route=f"{this_agent('supervisor')}:{target}",
+                        caller_oid=caller_oid,
+                    )
                     allowed.append(target)
+                except KillSwitchEngaged as exc:
+                    errors[target] = str(exc)
                 except DelegationDenied as exc:
                     errors[target] = f"Not authorized: {exc}"
                     security_event(
@@ -923,6 +933,21 @@ class AgentWorker:
                 await self._reply(task, session_id, {"error": "Task expired before processing"})
                 await consumer.complete_message(sb_msg, session)
                 record_task("expired", _elapsed_ms(started), self._subscription_name)
+                return
+
+            try:
+                # Kill switch: this specialist, or the route from the sender.
+                await enforce(
+                    "agent_worker",
+                    agent=self._subscription_name,
+                    route=f"{task.source or '*'}:{self._subscription_name}",
+                )
+            except KillSwitchEngaged as exc:
+                # Reply so the supervisor doesn't wait; the task is not processed.
+                task_span.set_attribute("kill_switch.blocked", exc.kill.label)
+                await self._reply(task, session_id, {"error": str(exc)})
+                await consumer.complete_message(sb_msg, session)
+                record_task("killed", _elapsed_ms(started), self._subscription_name)
                 return
 
             try:

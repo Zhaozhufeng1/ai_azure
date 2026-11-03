@@ -1,0 +1,75 @@
+<!--
+  APIM policy fragment "igm-kill-switch": the inline Mode 1 kill switch check.
+
+  Callers set any of these variables, then <include-fragment fragment-id="igm-kill-switch" />:
+    ksAgent  agent_id of the caller (else derived from the validated JWT in
+             variable "jwt": its azp/appid client ID looked up in the named
+             value kill-switch-agent-ids, "clientId=agentId;...")
+    ksModel  model deployment (from /openai/deployments/{name}/...)
+    ksRoute  "<source>:<target>", e.g. "*:ai_search" for a tool API
+
+  State: named value kill-switch-state, base64 of the kill switch JSON
+  (igm_kill_switch/state.py), written by `python -m igm_kill_switch`.
+  Matching is the same as KillState.find(): global first; agent and model by
+  equality; a killed route "s:t" covers "S:T" when s is "*" or S and t is "*"
+  or T. A value that cannot be decoded raises, which APIM turns into an error
+  response: fail closed.
+
+  A killed call gets 503 with X-IGM-Kill-Switch: engaged and a generic body
+  (no scope or reason), and a trace record in Application Insights.
+-->
+<fragment>
+  <set-variable name="ksBlocked" value="@{
+    string agent = context.Variables.ContainsKey(&quot;ksAgent&quot;) ? (string)context.Variables[&quot;ksAgent&quot;] : &quot;&quot;;
+    string model = context.Variables.ContainsKey(&quot;ksModel&quot;) ? (string)context.Variables[&quot;ksModel&quot;] : &quot;&quot;;
+    string route = context.Variables.ContainsKey(&quot;ksRoute&quot;) ? (string)context.Variables[&quot;ksRoute&quot;] : &quot;&quot;;
+    if (agent == &quot;&quot; &amp;&amp; context.Variables.ContainsKey(&quot;jwt&quot;)) {
+      var claims = ((Jwt)context.Variables[&quot;jwt&quot;]).Claims;
+      string client = claims.GetValueOrDefault(&quot;azp&quot;, claims.GetValueOrDefault(&quot;appid&quot;, &quot;&quot;));
+      foreach (string pair in &quot;{{kill-switch-agent-ids}}&quot;.Split(';')) {
+        string[] kv = pair.Split('=');
+        if (kv.Length == 2 &amp;&amp; kv[0] != &quot;&quot; &amp;&amp; kv[0] == client) { agent = kv[1]; }
+      }
+    }
+    var state = JObject.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(&quot;{{kill-switch-state}}&quot;)));
+    var kills = (JArray)state[&quot;kills&quot;];
+    string found = &quot;&quot;;
+    foreach (JToken k in kills) {
+      string scope = (string)k[&quot;scope&quot;];
+      string target = (string)k[&quot;target&quot;];
+      if (scope == &quot;global&quot;) { return &quot;global&quot;; }
+      if (found != &quot;&quot;) { continue; }
+      if (scope == &quot;agent&quot; &amp;&amp; agent != &quot;&quot; &amp;&amp; target == agent) { found = &quot;agent:&quot; + target; }
+      if (scope == &quot;model&quot; &amp;&amp; model != &quot;&quot; &amp;&amp; target == model) { found = &quot;model:&quot; + target; }
+      if (scope == &quot;route&quot; &amp;&amp; route != &quot;&quot;) {
+        string[] r = route.Split(':');
+        string[] t = target.Split(':');
+        if (r.Length == 2 &amp;&amp; t.Length == 2
+            &amp;&amp; (t[0] == &quot;*&quot; || t[0] == r[0])
+            &amp;&amp; (t[1] == &quot;*&quot; || t[1] == r[1])) { found = &quot;route:&quot; + target; }
+      }
+    }
+    return found;
+  }" />
+  <choose>
+    <when condition="@((string)context.Variables[&quot;ksBlocked&quot;] != &quot;&quot;)">
+      <trace source="igm-kill-switch" severity="error">
+        <message>@("Kill switch blocked " + context.Request.Method + " " + context.Request.Url.Path + ": " + (string)context.Variables["ksBlocked"])</message>
+        <metadata name="kill_switch_scope" value="@((string)context.Variables[&quot;ksBlocked&quot;])" />
+      </trace>
+      <return-response>
+        <set-status code="503" reason="Service Unavailable" />
+        <set-header name="X-IGM-Kill-Switch" exists-action="override">
+          <value>engaged</value>
+        </set-header>
+        <set-header name="Retry-After" exists-action="override">
+          <value>300</value>
+        </set-header>
+        <set-header name="Content-Type" exists-action="override">
+          <value>application/json</value>
+        </set-header>
+        <set-body>@(new JObject(new JProperty("error", "Service disabled"), new JProperty("requestId", context.RequestId.ToString())).ToString())</set-body>
+      </return-response>
+    </when>
+  </choose>
+</fragment>

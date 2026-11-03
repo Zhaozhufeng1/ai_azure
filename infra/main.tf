@@ -56,6 +56,7 @@ module "apim" {
   app_insights_instrumentation_key = module.core.app_insights_instrumentation_key
   tenant_id                        = var.tenant_id
   agents_app_client_id             = module.identity.agents_app_id
+  kill_switch_fragment             = module.kill_switch.fragment_name
   tags                             = var.tags
 }
 
@@ -116,6 +117,7 @@ module "container_apps" {
   task_token_keys                      = module.identity.task_token_keys
   vnet_id                              = module.network.vnet_id
   subnet_container_apps_id             = module.network.subnet_container_apps_id
+  kill_switch_state_url                = "${module.apim.gateway_url}/governance/kill-switch"
   tags                                 = var.tags
 }
 
@@ -177,7 +179,9 @@ resource "azurerm_api_management_api_policy" "agent_facade" {
   api_name            = azurerm_api_management_api.agent_facade[each.key].name
   api_management_name = module.apim.apim_name
   resource_group_name = data.azurerm_resource_group.rg.name
-  xml_content         = file("${path.module}/modules/apim/policies/agent.xml")
+  xml_content = templatefile("${path.module}/modules/apim/policies/agent.xml", {
+    kill_switch_fragment = module.kill_switch.fragment_name
+  })
 
   # The policy references the {{agents-app-client-id}} named value.
   depends_on = [module.apim]
@@ -278,6 +282,22 @@ module "monitoring" {
   contact_emails            = var.cost_alert_emails
   servicebus_namespace_id   = module.messaging.servicebus_namespace_id
   llm_token_budget_per_hour = var.llm_token_budget_per_hour
+}
+
+# Kill switch (Mode 1): APIM named values, policy fragment, governance API and
+# Sentinel rules. Engage / release with `python -m igm_kill_switch`.
+module "kill_switch" {
+  source                = "./modules/kill_switch"
+  name_prefix           = local.name_prefix
+  resource_group_name   = data.azurerm_resource_group.rg.name
+  apim_name             = module.apim.apim_name
+  apim_id               = module.apim.apim_id
+  apim_gateway_url      = module.apim.gateway_url
+  sentinel_workspace_id = module.monitoring.sentinel_workspace_id
+  agent_client_ids = merge(
+    module.container_apps.agent_identity_client_ids,
+    { mcp = module.container_apps.mcp_identity_client_id },
+  )
 }
 
 module "waf" {

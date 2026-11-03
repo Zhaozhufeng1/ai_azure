@@ -21,6 +21,7 @@ jobs:
       - name: Install shared + service deps
         run: |
           pip install -e backend/shared
+          pip install -e backend/kill_switch
           pip install -r backend/mcp_server/requirements.txt
           pip install -r backend/agents/supervisor/requirements.txt
           pip install ruff

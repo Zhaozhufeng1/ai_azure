@@ -8,6 +8,9 @@ WORKDIR /app
 COPY shared /app/shared
 RUN pip install --no-cache-dir /app/shared
 
+COPY kill_switch /app/kill_switch
+RUN pip install --no-cache-dir /app/kill_switch
+
 COPY agents/specialist_research/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 

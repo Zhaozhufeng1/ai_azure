@@ -1,0 +1,147 @@
+"""Agent manifest: the registry of agents, routes, models and tools the kill switch governs.
+
+The manifest (data/agent_manifest.json) is the authoritative inventory
+for containment: a kill may only name an agent, model, tool or route listed
+here, so a typo cannot silently "kill" nothing. Its JSON Schema
+(data/agent_manifest.schema.json) is generated from these models
+(`python -m igm_kill_switch manifest --schema`).
+"""
+
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from importlib import resources
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .state import WILDCARD, Kill, KillStateError, split_route
+
+SensitivityTier = Literal["Public", "Internal", "Confidential", "Restricted"]
+# Mode 1: an inline policy enforcement point (APIM) can stop each call.
+# Mode 2: vendor-hosted; containment by identity, vendor admin and network.
+GatewayMode = Literal["mode1", "mode2"]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class RouteEntry(_Model):
+    route_id: str = Field(description="'<source>:<target>': agent -> agent or agent -> tool.")
+    kind: Literal["delegation", "tool"]
+    description: str = ""
+    enforced_at: list[str] = Field(
+        description="Policy enforcement points that check this route (see README)."
+    )
+
+
+class AgentEntry(_Model):
+    agent_id: str = Field(description="Matches AGENT_ROLE and the Service Bus subscription.")
+    display_name: str
+    description: str = ""
+    owner: str = Field(description="Accountable business/technical owner.")
+    runtime: str = Field(description="Where it runs, e.g. 'aca:ca-igmpilot-hr'.")
+    identity: str = Field(description="Workload identity (user-assigned managed identity).")
+    sensitivity_tier: SensitivityTier
+    gateway_mode: GatewayMode
+    control_of_record: str = Field(description="The inline PEP that is authoritative for it.")
+    models: list[str] = Field(default_factory=list)
+    routes: list[RouteEntry] = Field(default_factory=list)
+    enforced_at: list[str] = Field(description="Enforcement points for an agent kill.")
+    continuity: str = Field(description="Degraded mode / business continuity when killed.")
+
+
+class ModelEntry(_Model):
+    model_id: str = Field(description="Deployment name, as in the APIM /openai path.")
+    kind: Literal["chat", "embedding"]
+    used_by: list[str]
+    fallback: str | None = Field(default=None, description="Approved paired model, if any.")
+    enforced_at: list[str]
+
+
+class ToolEntry(_Model):
+    tool_id: str = Field(description="MCP tool name.")
+    backend: str
+    sensitivity_tier: SensitivityTier
+    enforced_at: list[str]
+
+
+class Manifest(_Model):
+    schema_version: Literal["0.1"]
+    system: str
+    control_of_record: str
+    agents: list[AgentEntry]
+    models: list[ModelEntry]
+    tools: list[ToolEntry]
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Manifest:
+        agent_ids = self.agent_ids
+        if len(agent_ids) != len(self.agents):
+            raise ValueError("Duplicate agent_id")
+        for agent in self.agents:
+            for model in agent.models:
+                if model not in self.model_ids:
+                    raise ValueError(f"{agent.agent_id} uses unknown model {model!r}")
+            for route in agent.routes:
+                source, target = split_route(route.route_id)
+                if source != agent.agent_id:
+                    raise ValueError(f"Route {route.route_id} listed under {agent.agent_id}")
+                known = agent_ids if route.kind == "delegation" else self.tool_ids
+                if target not in known:
+                    raise ValueError(f"Route {route.route_id} targets unknown {route.kind}")
+        return self
+
+    @property
+    def agent_ids(self) -> set[str]:
+        return {a.agent_id for a in self.agents}
+
+    @property
+    def model_ids(self) -> set[str]:
+        return {m.model_id for m in self.models}
+
+    @property
+    def tool_ids(self) -> set[str]:
+        return {t.tool_id for t in self.tools}
+
+    @property
+    def route_ids(self) -> set[str]:
+        return {r.route_id for a in self.agents for r in a.routes}
+
+    def validate_kill(self, kill: Kill) -> None:
+        """Raise KillStateError unless the kill names something in the manifest."""
+        if kill.scope == "global":
+            return
+        if kill.scope == "agent" and kill.target not in self.agent_ids:
+            raise KillStateError(f"Unknown agent {kill.target!r}; known: {sorted(self.agent_ids)}")
+        if kill.scope == "model" and kill.target not in self.model_ids:
+            raise KillStateError(f"Unknown model {kill.target!r}; known: {sorted(self.model_ids)}")
+        if kill.scope == "route":
+            source, target = split_route(kill.target)
+            if source != WILDCARD and source not in self.agent_ids:
+                raise KillStateError(f"Unknown route source {source!r}")
+            if target != WILDCARD and target not in self.agent_ids | self.tool_ids:
+                raise KillStateError(f"Unknown route target {target!r}")
+            if source == WILDCARD and target == WILDCARD:
+                raise KillStateError("Route '*:*' stops everything: use a global kill")
+
+
+def default_manifest_path() -> Path:
+    return Path(str(resources.files("igm_kill_switch") / "data" / "agent_manifest.json"))
+
+
+def load_manifest(path: str | Path | None = None) -> Manifest:
+    with open(path or default_manifest_path(), encoding="utf-8") as f:
+        return Manifest.model_validate(json.load(f))
+
+
+@lru_cache
+def get_manifest() -> Manifest:
+    return load_manifest()
+
+
+def manifest_json_schema() -> str:
+    return json.dumps(Manifest.model_json_schema(), indent=2) + "\n"

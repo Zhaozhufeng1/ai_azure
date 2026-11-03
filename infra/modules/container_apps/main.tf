@@ -31,6 +31,7 @@ variable "key_vault_secret_policy" { type = string }
 variable "task_token_keys" { type = string }
 variable "vnet_id" { type = string }
 variable "subnet_container_apps_id" { type = string }
+variable "kill_switch_state_url" { type = string }
 variable "tags" { type = map(string) }
 
 locals {
@@ -221,6 +222,16 @@ resource "azurerm_container_app" "agent" {
         name  = "GATEWAY_APP_ROLE"
         value = var.gateway_app_role
       }
+      env {
+        # Kill switch state: APIM governance API, read with this app's managed
+        # identity token for the agents API.
+        name  = "KILL_SWITCH_STATE_URL"
+        value = var.kill_switch_state_url
+      }
+      env {
+        name  = "KILL_SWITCH_TOKEN_SCOPE"
+        value = "api://igm-pilot-agents/.default"
+      }
     }
 
     http_scale_rule {
@@ -329,6 +340,21 @@ resource "azurerm_container_app" "mcp" {
       env {
         name  = "KEY_VAULT_SECRET_POLICY"
         value = var.key_vault_secret_policy
+      }
+      env {
+        # Kill switch identity (agent_id "mcp").
+        name  = "AGENT_ROLE"
+        value = "mcp"
+      }
+      env {
+        # Kill switch state: APIM governance API, read with this app's managed
+        # identity token for the agents API.
+        name  = "KILL_SWITCH_STATE_URL"
+        value = var.kill_switch_state_url
+      }
+      env {
+        name  = "KILL_SWITCH_TOKEN_SCOPE"
+        value = "api://igm-pilot-agents/.default"
       }
     }
   }

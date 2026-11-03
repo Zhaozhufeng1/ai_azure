@@ -27,6 +27,7 @@ from azure.ai.agents.models import (
     ThreadMessageOptions,
 )
 from azure.identity.aio import DefaultAzureCredential
+from igm_kill_switch import enforce
 from igm_shared.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -133,6 +134,8 @@ async def run(arguments: dict[str, Any]) -> dict[str, Any]:
             "web search is not configured (FOUNDRY_PROJECT_ENDPOINT, BING_CONNECTION_ID)"
         )
     query = arguments["query"]
+    # Kill switch: the model the web search agent runs on.
+    await enforce("mcp.web_search", model=s.web_search_agent_model)
 
     async with (
         DefaultAzureCredential() as credential,

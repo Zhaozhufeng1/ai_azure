@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 import httpx
+from igm_kill_switch import enforce, this_agent
 
 from .azure_auth import azure_token
 from .config import get_settings
@@ -59,6 +60,8 @@ class AoaiClient:
             f"/chat/completions?api-version={s.aoai_api_version}"
         )
         payload = {"messages": messages, **kwargs}
+        # Kill switch: this agent or the model (APIM enforces both as well).
+        await enforce("aoai_client", agent=this_agent(), model=s.chat_deployment)
 
         with self._tracer.start_as_current_span("llm.chat") as span:
             span.set_attribute("llm.deployment", s.chat_deployment)
@@ -91,6 +94,7 @@ class AoaiClient:
             f"{s.apim_base_url}/openai/deployments/{s.embedding_deployment}"
             f"/embeddings?api-version={s.aoai_api_version}"
         )
+        await enforce("aoai_client", agent=this_agent(), model=s.embedding_deployment)
 
         with self._tracer.start_as_current_span("llm.embed") as span:
             span.set_attribute("llm.deployment", s.embedding_deployment)

@@ -7,6 +7,8 @@ variable "app_insights_instrumentation_key" { type = string }
 variable "tenant_id" { type = string }
 variable "tags" { type = map(string) }
 variable "agents_app_client_id" { type = string }
+# Kill switch policy fragment (modules/kill_switch), included by the API policies.
+variable "kill_switch_fragment" { type = string }
 
 # APIM is the gateway for user requests (/supervisor) and LLM calls (/openai).
 # Both are token-only: no subscription keys exist. The MCP tools call AI Search,
@@ -116,7 +118,9 @@ resource "azurerm_api_management_api_policy" "aoai" {
   api_name            = azurerm_api_management_api.aoai.name
   api_management_name = azurerm_api_management.apim.name
   resource_group_name = var.resource_group_name
-  xml_content         = file("${path.module}/policies/aoai.xml")
+  xml_content = templatefile("${path.module}/policies/aoai.xml", {
+    kill_switch_fragment = var.kill_switch_fragment
+  })
 
   # The policy references {{agents-app-client-id}} and {{tenant-id}}.
   depends_on = [

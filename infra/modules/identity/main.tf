@@ -127,6 +127,29 @@ resource "azuread_app_role_assignment" "ingestion_user_agent" {
   resource_object_id  = azuread_service_principal.agents.object_id
 }
 
+# The MCP server polls the kill switch with a token for the agents app, which
+# requires assignment. Entra refuses default access (no role) for a service
+# principal on an app that declares roles, so MCP gets this role instead: any
+# valid token reads the kill switch, and without Agent /openai answers 403.
+resource "azuread_application_app_role" "kill_switch_reader" {
+  application_id       = azuread_application_registration.agents.id
+  role_id              = uuid()
+  allowed_member_types = ["Application"]
+  value                = "KillSwitch.Read"
+  display_name         = "IGM kill switch reader"
+  description          = "Reads the kill switch state through APIM; no access to /openai or the agents."
+
+  lifecycle {
+    ignore_changes = [role_id]
+  }
+}
+
+resource "azuread_app_role_assignment" "mcp_kill_switch_reader" {
+  app_role_id         = azuread_application_app_role.kill_switch_reader.role_id
+  principal_object_id = var.mcp_principal_id
+  resource_object_id  = azuread_service_principal.agents.object_id
+}
+
 # Frontend app registration (for user auth).
 resource "azuread_application_registration" "frontend" {
   display_name = "${var.name_prefix}-frontend"
