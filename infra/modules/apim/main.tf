@@ -89,7 +89,11 @@ resource "azurerm_api_management_diagnostic" "appi" {
   http_correlation_protocol = "W3C"
   verbosity                 = "information"
 
-  backend_request {}
+  # The turn IDs after the agent policy validated them: APIM's own request
+  # records join the turn's audit envelope (backend/audit_envelope/).
+  backend_request {
+    headers_to_log = ["X-Turn-Id", "X-Conversation-Id"]
+  }
   backend_response {}
   frontend_request {}
   frontend_response {}

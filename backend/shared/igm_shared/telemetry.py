@@ -15,6 +15,9 @@ Helpers:
     "security") plus a counter. Sentinel analytics rules query these.
   - client_ip_of: caller IP for events (first X-Forwarded-For hop).
 
+Spans and logs inside a conversation turn also carry its turn and conversation
+IDs (igm_shared.turn_context), for the Unified Audit Envelope.
+
 Text such as prompts and answers must go through igm_shared.redaction.redact()
 before being logged.
 
@@ -49,6 +52,8 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
+from .turn_context import TurnLogFilter, TurnSpanProcessor
+
 _tracer: trace.Tracer | None = None
 _service_name = "igm-pilot"
 _instruments: dict[str, Any] = {}
@@ -59,6 +64,11 @@ security_logger = logging.getLogger("igm.security")
 # feed back into themselves, and the Azure SDKs are noisy.
 _NOT_EXPORTED = ("azure.monitor.opentelemetry", "opentelemetry", "azure.core", "urllib3")
 
+# Console lines (ContainerAppConsoleLogs_CL) carry the turn and trace IDs, so
+# container logs join the turn's audit envelope (backend/audit_envelope/).
+_CONSOLE_FORMAT = "%(levelname)s %(name)s [turn=%(turn_id)s trace=%(trace_id)s]: %(message)s"
+_CONSOLE_DEFAULTS = {"turn_id": "-", "trace_id": "-"}
+
 
 def _configure_logging() -> None:
     """Send app logs (INFO and up) to the console, which Container Apps collects.
@@ -66,7 +76,11 @@ def _configure_logging() -> None:
     Without this, Python prints only WARNING and up, so progress logs such as
     "received task" never appear.
     """
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=logging.INFO)
+    for handler in logging.getLogger().handlers:
+        if type(handler) is logging.StreamHandler:
+            handler.addFilter(TurnLogFilter())
+            handler.setFormatter(logging.Formatter(_CONSOLE_FORMAT, defaults=_CONSOLE_DEFAULTS))
     # The Azure SDKs log every HTTP request and AMQP frame at INFO, and httpx
     # every outgoing call; those calls are already traced as AppDependencies.
     logging.getLogger("azure").setLevel(logging.WARNING)
@@ -116,6 +130,8 @@ def setup_telemetry(
 
     resource = Resource.create(attrs)
     provider = TracerProvider(resource=resource)
+    # Stamps turn.id / conversation.id (from baggage) on every span.
+    provider.add_span_processor(TurnSpanProcessor())
 
     # Export to Application Insights. Its ingestion endpoint does not accept
     # OTLP, so use the Azure Monitor exporters, which read the connection string.
@@ -133,6 +149,7 @@ def setup_telemetry(
         set_logger_provider(logger_provider)
         handler = LoggingHandler(level=logging.INFO, logger_provider=logger_provider)
         handler.addFilter(_exportable)
+        handler.addFilter(TurnLogFilter())
         logging.getLogger().addHandler(handler)
 
         # Metrics -> AppMetrics, exported every minute.

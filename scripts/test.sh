@@ -2,25 +2,108 @@
 # =============================================================================
 # IGM Pilot 1 — Test Suite
 # =============================================================================
-# Usage:
-#   ./scripts/test.sh              # Run all phases
-#   ./scripts/test.sh phase1       # Run only Phase 1
-#   ./scripts/test.sh phase2       # Run only Phase 2
-#   ./scripts/test.sh phase3       # Run only Phase 3
-#   ./scripts/test.sh phase4       # Run only Phase 4
-#   ./scripts/test.sh phase5       # Run only Phase 5
-#   ./scripts/test.sh phase6       # Run only Phase 6
-#   ./scripts/test.sh phase7       # Run only Phase 7 (kill switch)
+# Mirrors test-plan.md: every check number and name below (e.g. "6.14 HR
+# question answered end to end") is the row of the same number there.
 #
-# Phases are run in order by default. Each phase depends on the previous
-# passing (e.g., Phase 2 requires Phase 1 to pass first).
+# Usage:
+#   ./scripts/test.sh              # Run all phases (also: all, --all, -a)
+#   ./scripts/test.sh phase<N>     # Run one phase (also: just <N>)
+#   FAIL_FAST=true ./scripts/test.sh phase3
+#
+# Phases:
+#   phase1  local   Static analysis: py_compile, Ruff lint/format, tsc, Vite
+#                   build, terraform validate/fmt (1.1-1.7)
+#   phase2  local   Shared library unit tests, pytest warnings as errors
+#                   (2.1-2.10; backend/tests/)
+#   phase3  local   Integration tests with mocked Azure SDKs/HTTP: AOAI, MCP,
+#                   Key Vault, Service Bus, task token, observability,
+#                   ingestion (3.1-3.11; backend/tests/)
+#   phase4  local   FastAPI TestClient tests of every agent app and the MCP
+#                   server, gateway enforcement (4.1-4.11; backend/tests/)
+#   phase5  local   Frontend vitest suite (5.1-5.6; frontend/src/__tests__/)
+#   phase6  AZURE   End-to-end smoke tests against the deployed stack
+#                   (6.1-6.34). SENDS REAL REQUESTS through APIM, Front Door
+#                   and the supervisor (HR, research and ACL questions use
+#                   the LLM), and queries Entra, ARM, Log Analytics, Sentinel
+#   phase7  local   Kill switch suite (7.1; backend/tests/kill_switch/)
+#   phase8  mixed   Unified Audit Envelope (8.1-8.11): 8.1-8.4 local,
+#                   8.5 and 8.10 query Azure, 8.6 SENDS ONE REAL TURN through
+#                   APIM whenever a token is available (backend/tests/audit_envelope/)
+#
+# Phases run in order (1-8) and independently: a failing phase does not stop
+# the next one unless FAIL_FAST=true. The exit code is 1 if any check failed.
+# Skipped checks (missing token or opt-in not set) never fail the run.
+#
+# Environment variables (all optional; defaults match the current Terraform
+# outputs for the igmpilot deployment):
+#   FAIL_FAST=true          Abort at the first failed check (default false).
+#                           All phases.
+#   AGENT_TOKEN             Entra access token for api://igm-pilot-agents (a
+#                           user in the agent user groups). Default: fetched
+#                           with `az account get-access-token`. Without one,
+#                           6.11, 6.12, 6.14, 6.15, 6.22-6.24, 6.26-6.28 and
+#                           8.6-8.9, 8.11 skip and 6.4 expects 401 instead of
+#                           200. Unset it to get a fresh token after a group
+#                           change (group claims are fixed at issue time).
+#   APP_ONLY_TOKEN          Client-credentials token from a service principal
+#                           without the Agent role. Enables 6.13.
+#   LIMITED_TOKEN           Token of a user in <group-prefix>-hr-agent-users
+#                           but in no document group. Enables 6.29.
+#   OUTSIDER_TOKEN          Token of a user in neither agent user group but
+#                           assigned to the agents app by hand. Enables 6.31.
+#   SENTINEL_DRILL=1        Opt-in 6.21: 25 unauthenticated requests, then
+#                           waits up to 20 min for a REAL Sentinel alert and
+#                           incident.
+#   AUDIT_ENVELOPE_WAIT=1   Opt-in 8.11: waits up to 35 min for the curator to
+#                           store the 8.6 turn.
+#   FRONTEND_URL            Static website URL (6.1).
+#                           Default https://stigmpilotweb.z13.web.core.windows.net/
+#   FRONTDOOR_URL           Front Door endpoint (6.2).
+#                           Default https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net/
+#   APIM_URL                APIM gateway (6.3-6.8, 6.12-6.14, 6.21, 6.26-6.31,
+#                           8.6). Default https://apim-igmpilot.azure-api.net
+#   SUPERVISOR_URL          Supervisor Container App, called directly to prove
+#                           the APIM bypass is refused (6.11). Default
+#                           https://ca-igmpilot-supervisor.calmbush-d1618e62.eastus.azurecontainerapps.io
+#   SERVICEBUS_NAMESPACE    Service Bus namespace (6.9). Default sb-igmpilot
+#   SERVICEBUS_TOPIC        Service Bus topic (6.9). Default agent-tasks
+#   RESOURCE_GROUP          Resource group for all az lookups (Phases 6, 8).
+#                           Default rg-igm-architecture-design
+#   EMBEDDING_DEPLOYMENT    Azure OpenAI deployment used for /openai probes
+#                           (6.5, 6.12, 6.13). Default text-embedding-3-small
+#   SEARCH_ENDPOINT         AI Search endpoint for ingest.py --verify (6.10;
+#                           exported). Default https://srch-igmpilot.search.windows.net
+#   NAME_PREFIX             Resource name prefix (log-<p>, ca-<p>-*, aoai-<p>,
+#                           apim-<p>, id-<p>-mcp, ...; Phases 6, 8).
+#                           Default igmpilot
+#   LOG_ANALYTICS_WORKSPACE Workspace name (6.15-6.27, 6.31, 8.5, 8.7-8.11).
+#                           Default log-<NAME_PREFIX>
+#   AGENT_GROUP_PREFIX      Entra group prefix of the agent user groups
+#                           (<p>-hr-agent-users, <p>-research-agent-users;
+#                           6.30 and the AGENT_TOKEN group warning).
+#                           Default igm-pilot
+#
+# Prerequisites:
+#   Local phases (1-5, 7, 8.1-8.4): .venv with backend dev deps (pytest,
+#   pytest-asyncio, ruff, ...; activated automatically if present), npm
+#   install in frontend/ (tsc, vite, vitest), terraform with `terraform init`
+#   already run in infra/ (1.6 needs the providers).
+#   Azure phases (6, 8.5-8.11): `az login` to the deployment's tenant and
+#   subscription, the log-analytics CLI extension
+#   (az extension add --name log-analytics), Log Analytics Reader on the
+#   workspace, read access to the resource group, Entra (Graph) read for the
+#   group lookups. Without the extension or workspace access, the Log
+#   Analytics checks skip instead of failing.
 # =============================================================================
 
 set -euo pipefail
+# SCRIPT_DIR is the repo root (the parent of scripts/); every path below is
+# relative to it.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 
-# Activate virtual environment
+# Activate the repo's virtual environment so python3 is the one with the
+# backend dev dependencies (2.10 calls .venv/bin/python3 directly).
 if [ -f .venv/bin/activate ]; then
     # shellcheck disable=SC1091
     source .venv/bin/activate
@@ -41,10 +124,18 @@ SKIP="${YELLOW}⏭️  SKIP${NC}"
 # Helpers
 # ---------------------------------------------------------------------------
 
+# Counters across all phases run in this invocation; summary() prints the
+# running totals, so with `all` each phase's line is cumulative.
 pass_count=0
 fail_count=0
 skip_count=0
 
+# check <name> <command> [args...]
+#   Prints "[CHECK] <name>", runs the command (stdout and stderr shown) and
+#   counts it: exit 0 is a pass, anything else a fail with its exit code.
+#   Always returns 0 so `set -e` does not stop the script on a failed check;
+#   FAIL_FAST=true exits 1 instead. Skipped checks do not go through check():
+#   callers print ${SKIP} and bump skip_count themselves.
 check() {
     local name="$1"
     shift
@@ -64,6 +155,8 @@ check() {
     return 0
 }
 
+# summary <phase-label>
+#   Prints the pass/fail/skip counters (cumulative, see above).
 summary() {
     local phase="$1"
     echo -e "\n${CYAN}════════════════════════════════════════════════════════════${NC}"
@@ -78,6 +171,9 @@ summary() {
 # Prints the actual status code and returns non-zero on mismatch. Used inside
 # check() so the whole assertion runs as one command (piping check's output
 # into grep would kill the script under `set -o pipefail`).
+# The body is discarded; only the status counts. 60 s timeout per request.
+# A connection failure or timeout reports "000", which never matches.
+# Used by 6.1-6.8, 6.11-6.13.
 # ---------------------------------------------------------------------------
 
 expect_http() {
@@ -96,6 +192,10 @@ expect_http() {
 # Expects HTTP 200 and a reply that is not the supervisor's "no specialist
 # answered" fallback, which it returns when every specialist failed (for
 # example a 403 from APIM /openai on the specialist's managed identity token).
+# The supervisor answers 200 even then, so the status alone proves nothing.
+# 180 s timeout: one turn fans out over Service Bus and makes several LLM
+# calls. Prints the status and the first 300 characters of the body.
+# Used by 6.14.
 # ---------------------------------------------------------------------------
 
 expect_answer() {
@@ -111,28 +211,46 @@ expect_answer() {
 }
 
 # ---------------------------------------------------------------------------
-# Helpers: supervisor answers by content (Phase 6.26–6.31)
+# Helpers: supervisor answers by content, identities and roles (Phase 6.26–6.34)
 # ---------------------------------------------------------------------------
 # ask_supervisor <apim-url> <token> <task-id> <question>
-#   POSTs one task; prints "<http code>\n<body>".
+#   POSTs one task to <apim-url>/supervisor/a2a/tasks (JSON built by python3
+#   so quotes in the question are safe); prints "<body>\n<http code>" (the
+#   code is the LAST line, which callers split off). Never fails: a curl
+#   error shows up as code 000. 180 s timeout. Used by 6.26-6.31.
 # expect_answer_matches <apim-url> <token> <task-id> <question> <regex>
-#   A real answer (not the fallback) whose text matches the ERE.
+#   A real answer (200, not the fallback) whose text matches the ERE.
+#   Used by 6.28.
 # expect_answer_lacks <apim-url> <token> <task-id> <question> <regex>
 #   A real answer (not the fallback, so the pipeline did run for this user)
-#   that does not match the ERE.
+#   that does not match the ERE. A fallback or non-200 fails rather than
+#   passes: "no restricted content" in an empty answer proves nothing.
+#   Used by 6.29.
 # expect_delegation_denied <apim-url> <token> <law-guid>
 #   The supervisor's fallback (no specialist was allowed to answer) and, when
-#   the workspace is readable, a delegation_denied event for the caller.
+#   the workspace is readable, a delegation_denied event for the caller's
+#   oid in AppTraces within 30 min (retried for ingestion lag). With an empty
+#   <law-guid> only the reply is checked. Used by 6.31.
+# expect_delegation_policy_groups <rg> <name-prefix> <group-prefix>
+#   See its own block below. Used by 6.30.
 # expect_openai_apim_only <rg> <prefix>
-#   Azure OpenAI has local auth disabled and only APIM's identity holds an
-#   OpenAI role on it.
+#   Azure OpenAI (aoai-<prefix>) has local auth disabled and APIM's managed
+#   identity (apim-<prefix>) is the only principal holding any role whose
+#   name contains "OpenAI" on it. Any extra holder fails. Used by 6.33.
 # expect_mcp_scoped_roles <rg> <prefix>
-#   The MCP identity's Search/Blob/Key Vault roles are scoped to an index, a
-#   container and individual secrets.
+#   Every Search Index / Blob / Key Vault role of id-<prefix>-mcp is scoped
+#   below the service: Search Index Data Reader on .../indexes/<x>, Storage
+#   Blob Data Reader on .../containers/<x>, Key Vault Secrets User on
+#   .../secrets/<x>. Any other matching role, or a wider scope, fails; the
+#   Search and Blob roles must both be present. Used by 6.34.
 # jwt_claim <token> <claim>
-#   One claim of a JWT (no signature check; tests only).
+#   One claim of a JWT (payload decoded, no signature check; tests only).
+#   List claims print as a Python list, e.g. ['Agent'], which is why 6.12
+#   greps for "'Agent'". Missing claims print an empty line.
 # ---------------------------------------------------------------------------
 
+# Start of the supervisor's reply when no specialist produced an answer
+# (expect_answer above matches the same text literally).
 FALLBACK_ANSWER="I encountered an issue while processing"
 
 ask_supervisor() {
@@ -235,6 +353,10 @@ expect_delegation_denied() {
 # expect_delegation_policy_groups <rg> <name-prefix> <group-prefix>
 #   DELEGATION_POLICY on the supervisor and both specialists maps each
 #   specialist to exactly its Terraform user group (<group-prefix>-<agent>-agent-users).
+#   Looks up both group IDs in Entra, reads the env var from ca-<prefix>-<app>
+#   and fails if a group is missing, the value is not JSON, or a specialist's
+#   entry is anything other than [<its group id>] (open [], absent, stale or
+#   extra IDs). Read-only (Graph + Container Apps). Used by 6.30.
 expect_delegation_policy_groups() {
     local rg="$1" prefix="$2" group_prefix="$3" agent app gid policy
     local groups="{" sep=""
@@ -277,11 +399,20 @@ PY
 # la_count <workspace-guid> <kql> [timespan]
 #   Runs a KQL query that ends in `| count` and prints the count; non-zero
 #   exit if the query fails (e.g. a table it uses does not exist).
+#   The default timespan PT1H bounds the query; the KQL's own `ago(30m)`
+#   filters are tighter. Needs the log-analytics CLI extension.
 # expect_la_rows <workspace-guid> <kql> [timeout-seconds]
 #   Retries la_count until it is > 0: ingestion into Log Analytics lags by a
 #   few minutes, so fresh data may not be queryable straight away.
+#   Polls every 30 s up to the timeout (default 300 s; 120 s for 6.27, 1200 s
+#   for the 6.21 drill, 2100 s for 8.11). A failing query (missing table,
+#   bad KQL, no access) is retried too and fails at the timeout.
+#   la_count reads the column named Count, so a query may end in
+#   `| summarize Count = ... | where ...` instead of `| count` (8.7, 8.8):
+#   no row means 0, the surviving row's Count is > 0.
 # expect_kql_runs <workspace-guid> <kql>
 #   Asserts a query runs without error over the last day (rows not required).
+#   Used for Sentinel rule queries, log alert queries and the 8.10 functions.
 # ---------------------------------------------------------------------------
 
 la_count() {
@@ -328,6 +459,8 @@ SENTINEL_API="api-version=2024-03-01"
 SENTINEL_RULES="apim-brute-force waf-blocked-spike task-token-tampering gateway-bypass token-rejections delegation-denials harmful-content rate-limit-abuse secret-access-denied openai-unauthorized"
 LOG_ALERTS="specialist-failures specialist-timeouts llm-failures llm-token-budget app-exceptions security-event-spike"
 
+# expect_sentinel_onboarded <ws-id>
+#   Sentinel's onboardingStates/default exists on the workspace. Used by 6.18.
 expect_sentinel_onboarded() {
     local ws_id="$1" state
     state=$(az rest --method get \
@@ -337,7 +470,9 @@ expect_sentinel_onboarded() {
     [ "$state" = "default" ]
 }
 
-# Every scheduled rule from infra/modules/monitoring must exist and be enabled.
+# expect_sentinel_rules_enabled <ws-id> <prefix>
+#   Every scheduled rule from infra/modules/monitoring must exist and be
+#   enabled. Checks all rules (prints each) before failing. Used by 6.19.
 expect_sentinel_rules_enabled() {
     local ws_id="$1" prefix="$2" name rule enabled ok=0
     for name in $SENTINEL_RULES; do
@@ -351,8 +486,11 @@ expect_sentinel_rules_enabled() {
     return $ok
 }
 
-# Runs each rule's own KQL. Sentinel does not flag a rule whose table does not
-# exist (it just never fires), so this is the only place that would show it.
+# expect_sentinel_rule_queries_run <ws-id> <ws-guid> <prefix>
+#   Runs each rule's own KQL (as deployed, read back from ARM) over the last
+#   day. Sentinel does not flag a rule whose table does not exist (it just
+#   never fires), so this is the only place that would show it. Rows are not
+#   required. Used by 6.20.
 expect_sentinel_rule_queries_run() {
     local ws_id="$1" ws_guid="$2" prefix="$3" name rule query ok=0
     for name in $SENTINEL_RULES; do
@@ -373,8 +511,11 @@ expect_sentinel_rule_queries_run() {
     return $ok
 }
 
-# Sends 25 unauthenticated requests through APIM (25 x 401) and waits for the
-# brute-force rule's alert in SecurityAlert.
+# sentinel_brute_force_drill <ws-guid> <apim-url>
+#   Sends 25 unauthenticated requests through APIM (25 x 401) and waits up to
+#   20 min for the brute-force rule's alert ("APIM Brute Force Detection") in
+#   SecurityAlert, counting only alerts after the first request. Creates a
+#   real alert and incident. Used by 6.21 (opt-in, SENTINEL_DRILL=1).
 sentinel_brute_force_drill() {
     local ws_guid="$1" apim_url="$2" start i
     start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -387,8 +528,11 @@ sentinel_brute_force_drill() {
         1200
 }
 
-# Azure Monitor log search alerts (scheduledQueryRules): each must exist, be
-# enabled, and its query must run. <rg-id> is the resource group's ARM ID.
+# expect_log_alerts_live <rg-id> <ws-guid> <prefix>
+#   Azure Monitor log search alerts (scheduledQueryRules <prefix>-<name> for
+#   each of LOG_ALERTS): each must exist, be enabled, and its first
+#   criterion's query must run on the workspace. <rg-id> is the resource
+#   group's ARM ID. Used by 6.25.
 expect_log_alerts_live() {
     local rg_id="$1" ws_guid="$2" prefix="$3" name url enabled query ok=0
     for name in $LOG_ALERTS; do
@@ -411,11 +555,104 @@ expect_log_alerts_live() {
 }
 
 # ---------------------------------------------------------------------------
+# Helpers: Unified Audit Envelope (backend/audit_envelope/)
+# ---------------------------------------------------------------------------
+# One stored record per conversation turn. Checks that need it deployed
+# (8.6–8.9) fail until the images and the Terraform module are rolled out.
+# Used by Phase 8.
+# ---------------------------------------------------------------------------
+
+# expect_audit_envelopes_built <ws-guid>
+#   Runs kql/turn_envelopes.kql itself (not the deployed function) over the
+#   last 48 h, with turns derived from the supervisor's logs (--synthetic, so
+#   no turn hooks need to be deployed), and expects at least one envelope
+#   carrying spans ("Spans": <n >= 1> in run_kql.py's output): the joins work
+#   on the real schema. Prints the first line of the output. Used by 8.5.
+expect_audit_envelopes_built() {
+    local ws="$1" out
+    out=$(python3 backend/audit_envelope/scripts/run_kql.py \
+        --workspace "$ws" --hours 48 --synthetic) || return 1
+    echo "$out" | head -1
+    echo "$out" | grep -q '"Spans": [1-9]'
+}
+
+# expect_turn_id_echoed <apim-url> <token> <turn-id> <conversation-id>
+#   One REAL turn through APIM ("What is the PTO policy?", task_id
+#   smoke-audit) with its own X-Turn-Id / X-Conversation-Id: expects 200 and
+#   the same X-Turn-Id back. The agent app echoes it on errors too, so the
+#   printed line shows whether a 4xx/5xx still carried it; the check itself
+#   passes only on 200. 180 s timeout. Used by 8.6 (8.7-8.9, 8.11 then look
+#   for this turn in Log Analytics).
+expect_turn_id_echoed() {
+    local apim="$1" token="$2" turn="$3" conv="$4" headers status echoed
+    headers=$(mktemp)
+    status=$(curl -s -m 180 -o /dev/null -D "$headers" -w '%{http_code}' \
+        -X POST "$apim/supervisor/a2a/tasks" \
+        -H "Authorization: Bearer $token" \
+        -H "Content-Type: application/json" \
+        -H "X-Turn-Id: $turn" \
+        -H "X-Conversation-Id: $conv" \
+        -d '{"task_id": "smoke-audit", "message": {"role": "user", "content": "What is the PTO policy?"}}' \
+        || true)
+    echoed=$(grep -i '^x-turn-id:' "$headers" | tr -d '\r' | awk '{print $2}')
+    rm -f "$headers"
+    echo "  HTTP $status, X-Turn-Id sent $turn, echoed ${echoed:-none}"
+    [ "$status" = "200" ] && [ "$echoed" = "$turn" ]
+}
+
+# expect_audit_infra <rg> <prefix> <law-name> <ws-guid>
+#   The envelope's storage and curator are deployed and work: table
+#   IgmTurnEnvelope_CL, data collection rule dcr-<prefix>-turn-envelope,
+#   job caj-<prefix>-turn-curator with a Schedule trigger whose latest run
+#   (by start time) Succeeded, and the three workspace functions
+#   (IgmTurnEnvelopes, IgmTurnEnvelope, IgmTurnTimeline) run. Checks every
+#   part before failing. Used by 8.10.
+expect_audit_infra() {
+    local rg="$1" prefix="$2" law="$3" ws="$4" ok=0 trigger status fn
+    if az monitor log-analytics workspace table show \
+        -g "$rg" --workspace-name "$law" -n IgmTurnEnvelope_CL -o none 2>/dev/null; then
+        echo "  table IgmTurnEnvelope_CL: present"
+    else
+        echo "  table IgmTurnEnvelope_CL: missing"
+        ok=1
+    fi
+    if az resource show -g "$rg" -n "dcr-$prefix-turn-envelope" \
+        --resource-type Microsoft.Insights/dataCollectionRules -o none 2>/dev/null; then
+        echo "  data collection rule: present"
+    else
+        echo "  data collection rule dcr-$prefix-turn-envelope: missing"
+        ok=1
+    fi
+    trigger=$(az containerapp job show -g "$rg" -n "caj-$prefix-turn-curator" \
+        --query properties.configuration.triggerType -o tsv 2>/dev/null || true)
+    status=$(az containerapp job execution list -g "$rg" -n "caj-$prefix-turn-curator" \
+        --query "sort_by([], &properties.startTime)[-1].properties.status" -o tsv 2>/dev/null || true)
+    echo "  curator job: trigger ${trigger:-missing}, latest run ${status:-none}"
+    [ "$trigger" = "Schedule" ] && [ "$status" = "Succeeded" ] || ok=1
+    for fn in "IgmTurnEnvelopes(ago(1h), now())" "IgmTurnEnvelope" "IgmTurnTimeline('none')"; do
+        if expect_kql_runs "$ws" "$fn | count" 2>/dev/null; then
+            echo "  function $fn: runs"
+        else
+            echo "  function $fn: FAILED"
+            ok=1
+        fi
+    done
+    return $ok
+}
+
+# ---------------------------------------------------------------------------
 # Phase 1: Static Analysis & Compilation Checks
 # ---------------------------------------------------------------------------
 # Purpose: Catch syntax errors, type errors, lint issues, formatting
-# problems, and pytest warnings before any tests are run. These are fast
-# checks that validate the codebase is structurally sound.
+# problems and build failures before any tests are run. These are fast
+# checks that validate the codebase is structurally sound. (Pytest warnings
+# are checked in 2.10.)
+#
+# Needs: local only. python3 with ruff (.venv), npm install in frontend/,
+# terraform with `terraform init` done in infra/ (1.6 loads the providers;
+# no Azure call, no plan).
+# Checks: 1.1-1.7
+# Location: backend/ (Python), frontend/ (TypeScript), infra/ (Terraform)
 # ---------------------------------------------------------------------------
 
 phase1() {
@@ -425,8 +662,11 @@ phase1() {
 
     # 1.1 Python syntax check
     # Compiles all Python files to catch syntax errors without executing them.
+    # $py_files is unquoted on purpose: one argument per file (no backend
+    # path contains spaces).
     local py_files
     py_files=$(find backend -name '*.py' -not -path '*__pycache__*')
+    # shellcheck disable=SC2086
     check "1.1 Python syntax" \
         python3 -m py_compile $py_files
 
@@ -453,14 +693,16 @@ phase1() {
         bash -c 'cd frontend && npx tsc --noEmit'
 
     # 1.5 Vite production build
-    # Builds the frontend for production. Validates that all imports resolve
-    # and the bundle can be generated successfully.
+    # Builds the frontend for production (`tsc && vite build` in
+    # frontend/package.json). Validates that all imports resolve and the
+    # bundle can be generated successfully; writes frontend/dist/.
     check "1.5 Vite build" \
         npm --prefix frontend run build
 
     # 1.6 Terraform validate
     # Validates the Terraform configuration is syntactically valid and
-    # references are correct.
+    # references are correct. Local only (no state, no Azure), but needs the
+    # providers from `terraform init` in infra/.
     check "1.6 Terraform validate" \
         terraform -chdir=infra validate
 
@@ -480,25 +722,33 @@ phase1() {
 # configuration loading, and utility functions.
 #
 # Framework: pytest + pytest-asyncio
+# Needs: local only (.venv with the backend dev dependencies).
+# Checks: 2.1-2.9 run as ONE check (109 tests); 2.10 separately.
 # Location: backend/tests/
 #
-# Test files (Phase 2.1–2.9):
-#   test_config.py        — Settings defaults, env var overrides, caching
-#   test_message_bus.py   — TaskMessage creation & JSON round-trip
-#   test_auth.py          — CallerContext, local-mode token validation,
-#                           tenant-mode JWKS validation, FastAPI Depends
-#   test_rate_limiter.py  — TokenBucket consume/refill, burst cap,
-#                           zero rate, singleton, FastAPI middleware
-#   test_content_safety.py— ModerationResult, local-dev skip, API
-#                           moderation (safe/blocked/auth fail-open/errors)
-#   test_a2a.py           — AgentSkill, AgentCard, A2AMessage,
-#                           A2ATaskRequest/Response, A2AClient
-#   test_obo.py           — OBO token exchange (success/failure/payload),
-#                           scope resolution for ABAC model
-#   test_telemetry.py     — setup_telemetry (provider, resource attrs,
-#                           connection string), get_tracer, add_span_attributes
-#   test_delegation.py    — delegation policy: open/group-restricted targets,
-#                           unknown targets and invalid policy denied
+# Test files (Phase 2.1–2.9, test count in brackets):
+#   2.1 test_config.py        [15] — Settings defaults, env var overrides,
+#                                    caching
+#   2.2 test_message_bus.py   [10] — TaskMessage creation & JSON round-trip
+#   2.3 test_auth.py          [12] — CallerContext, local-mode token
+#                                    validation, tenant-mode JWKS
+#                                    validation, FastAPI Depends
+#   2.4 test_rate_limiter.py  [14] — TokenBucket consume/refill, burst cap,
+#                                    zero rate, singleton, FastAPI middleware
+#   2.5 test_content_safety.py[13] — ModerationResult, local-dev skip, API
+#                                    moderation (safe/blocked/auth
+#                                    fail-open/errors)
+#   2.6 test_a2a.py           [17] — AgentSkill, AgentCard, A2AMessage,
+#                                    A2ATaskRequest/Response, A2AClient
+#   2.7 test_obo.py           [15] — OBO token exchange
+#                                    (success/failure/payload), scope
+#                                    resolution for ABAC model
+#   2.8 test_telemetry.py     [7]  — setup_telemetry (provider, resource
+#                                    attrs, connection string), get_tracer,
+#                                    add_span_attributes
+#   2.9 test_delegation.py    [6]  — delegation policy: open/group-restricted
+#                                    targets, unknown targets and invalid
+#                                    policy denied
 # ---------------------------------------------------------------------------
 
 phase2() {
@@ -523,7 +773,11 @@ phase2() {
 
     # 2.10 Pytest warning check
     # Runs a quick pytest smoke test to ensure no deprecation or other
-    # warnings are emitted. Fails if any warnings appear.
+    # warnings are emitted. -W error:: turns Deprecation/User/FutureWarning
+    # into errors, so any such warning fails a test; the check passes only
+    # if pytest's last summary line says "passed". Runs inside bash -c so
+    # the pipe into grep is the check's own exit code (see expect_http).
+    # Calls .venv/bin/python3 directly, so it needs the repo's .venv.
     check "2.10 Pytest warnings" \
         bash -c '.venv/bin/python3 -m pytest backend/tests/test_config.py -W error::DeprecationWarning -W error::UserWarning -W error::FutureWarning -q 2>&1 | tail -1 | grep -q "passed"'
 
@@ -539,20 +793,25 @@ phase2() {
 # retry logic without requiring actual cloud resources.
 #
 # Framework: pytest + pytest-asyncio + unittest.mock
+# Needs: local only; no Azure resources or credentials (every SDK and HTTP
+# call is mocked; Service Bus mocks in backend/tests/sb_mocks.py).
+# Checks: 3.1-3.11, one pytest run per file; the test counts in the check
+# names must match test-plan.md (verify with pytest --collect-only -q).
 # Location: backend/tests/
 #
-# Test files (Phase 3.1–3.7):
-#   test_aoai_client.py           — AoaiClient chat() and embed() with
+# Test files (Phase 3.1–3.11):
+#   3.1 test_aoai_client.py       — AoaiClient chat() and embed() with
 #                                   mocked httpx (URL, headers, kwargs,
 #                                   error handling, managed identity mode)
-#   test_mcp_client.py            — McpClient list_tools() and call_tool()
+#   3.2 test_mcp_client.py        — McpClient list_tools() and call_tool()
 #                                   with mocked httpx (URL normalization,
 #                                   OBO token, caller groups, errors)
-#   test_key_vault.py             — KeyVaultClient get_secret() and
+#   3.3 test_key_vault.py         — KeyVaultClient get_secret() and
 #                                   list_secrets() with mocked httpx
 #                                   (MSI token acquisition, secret
 #                                   retrieval, not-found, no-vault)
-#   test_message_bus_integration.py— MessageBusPublisher publish() with
+#   3.4-3.7 test_message_bus_integration.py
+#                                 — MessageBusPublisher publish() with
 #                                   mocked ServiceBusSender (properties,
 #                                   lifecycle), SessionConsumer session
 #                                   management (accept by ID, accept next,
@@ -562,20 +821,29 @@ phase2() {
 #                                   WorkflowOrchestrator fan_out (publish
 #                                   tasks, collect replies, no-ServiceBus
 #                                   fallback, timeout)
-#   test_message_bus_security.py  — trace context injected on publish and
+#   3.8 test_message_bus_security.py
+#                                 — trace context injected on publish and
 #                                   extracted on receive, worker token
 #                                   verification (identity from token, not
 #                                   message body), delegation policy on
 #                                   both supervisor and specialist side,
 #                                   user token never published, stale
-#                                   tasks dropped
-#   test_task_token.py            — MCP token sealed per specialist
+#                                   tasks dropped, error logging, task
+#                                   outcome metrics, task-token security
+#                                   events
+#   3.9 test_task_token.py        — MCP token sealed per specialist
 #                                   (AES-GCM + Key Vault wrap): round
 #                                   trip, cross-specialist and tampering
 #                                   rejected, fail-closed in Azure
-#   test_observability.py         — prompt/answer redaction, security
+#   3.10 test_observability.py    — prompt/answer redaction, security
 #                                   event fields (Sentinel/alert contract),
-#                                   LLM token metrics, auth events
+#                                   LLM token metrics, auth events,
+#                                   user-token auth (validate_user_token)
+#   3.11 test_ingestion.py        — document ACL group names in the
+#                                   manifest -> Entra object IDs
+#                                   (DOCUMENT_GROUP_IDS): public kept,
+#                                   unmapped names fail, non-map rejected,
+#                                   shipped sample manifest resolves
 # ---------------------------------------------------------------------------
 
 phase3() {
@@ -618,7 +886,17 @@ phase3() {
 # (auth, rate limiting, telemetry) for all agent apps.
 #
 # Framework: pytest + httpx TestClient
+# Needs: local only. LLM, MCP, Service Bus and moderation calls are mocked;
+# OTEL_SDK_DISABLED=true (backend/tests/conftest.py) so importing several
+# agent apps in one run does not deadlock the instrumentation.
+# Checks: 4.1-4.10 run as ONE check (49 tests); 4.11 separately (12 tests).
 # Location: backend/tests/
+#   4.1-4.2  test_supervisor.py          [5]
+#   4.3-4.4  test_specialist_hr.py       [4]
+#   4.5-4.6  test_specialist_research.py [4]
+#   4.7-4.9  test_mcp_server.py          [31]
+#   4.10     test_agent_app.py           [5]
+#   4.11     test_gateway.py             [12]
 # ---------------------------------------------------------------------------
 
 phase4() {
@@ -628,16 +906,19 @@ phase4() {
 
     # Run FastAPI endpoint tests using httpx TestClient.
     # Tests cover:
-    #   - Supervisor POST / (task routing)
-    #   - Supervisor GET /healthz
-    #   - HR specialist POST / (HR query processing)
-    #   - HR specialist GET /healthz
-    #   - Research specialist POST / (research query processing)
-    #   - Research specialist GET /healthz
-    #   - MCP server GET /tools (tool listing)
-    #   - MCP server POST /tools/call (tool execution)
-    #   - MCP server GET /healthz
-    #   - Agent card endpoint GET /.well-known/agent-card.json
+    #   - Supervisor GET /healthz, POST /a2a/tasks (aggregated answer,
+    #     routing falls back to hr, no results, aggregation failure returns
+    #     the raw answers)
+    #   - HR specialist GET /healthz, POST /a2a/tasks (answer, MCP error,
+    #     empty search results)
+    #   - Research specialist GET /healthz, POST /a2a/tasks (web answer,
+    #     grounded answer with sources, empty web results)
+    #   - MCP server GET /healthz, GET /tools, POST /tools/call (each tool,
+    #     unknown tool, moderation, body caller groups ignored), key_vault
+    #     secret policy, ai_search ACL filter, storage_docs ACL,
+    #     web_search Foundry agent
+    #   - Agent app factory: GET /healthz, GET /.well-known/agent-card.json,
+    #     POST /a2a/tasks with input/output moderation
     check "4.1-4.10 Agent app endpoint tests" \
         python3 -m pytest \
         backend/tests/test_supervisor.py \
@@ -664,7 +945,13 @@ phase4() {
 # component tests and jsdom for DOM simulation.
 #
 # Framework: vitest + @testing-library/react + jsdom
+# Needs: local only (npm install in frontend/); MSAL and the API client are
+# mocked, so no sign-in or network.
+# Checks: 5.1-5.6 run as ONE check (26 tests, 3 files).
 # Location: frontend/src/__tests__/
+#   5.1-5.3, 5.6  App.test.tsx        [16]
+#   5.4           api.test.ts         [7]
+#   5.5           authConfig.test.ts  [3]
 # ---------------------------------------------------------------------------
 
 phase5() {
@@ -674,12 +961,14 @@ phase5() {
 
     # Run vitest tests for the frontend.
     # Tests cover:
-    #   - App component renders without crashing
-    #   - Chat input updates on typing
-    #   - Send message triggers API call and shows loading/response
-    #   - Conversation history persists in sessionStorage
-    #   - Auth config structure is valid
-    #   - Markdown content renders correctly
+    #   - App component renders (header, welcome screen, suggestion chips,
+    #     sign-in and new-chat buttons)
+    #   - Chat input updates on typing; send disabled when empty or busy
+    #   - Send message triggers the API call and shows the reply or an error
+    #   - Conversation history in sessionStorage (save, update, delete,
+    #     clear, corrupt data handled)
+    #   - Auth config exports, MSAL instance, apiBaseUrl default /supervisor
+    #   - Markdown content renders (bold, inline code, code blocks, lists)
     check "5.1-5.6 Frontend tests" \
         bash -c 'cd frontend && npx vitest run'
 
@@ -693,8 +982,27 @@ phase5() {
 # all components are reachable and functioning. Requires the infrastructure
 # to be deployed and accessible.
 #
-# These tests are manual/semi-automated and require environment variables
-# or terraform output values to be set.
+# WARNING: sends REAL requests. Every run calls the static site, Front Door,
+# APIM and the supervisor directly; with a token it also asks real questions
+# (6.14, 6.26/6.27, 6.28, 6.29, 6.31: LLM calls, Service Bus traffic,
+# telemetry). SENTINEL_DRILL=1 (6.21) creates a real Sentinel incident.
+#
+# Needs: `az login`, read access to the resource group, Graph read (group
+# lookups), Log Analytics Reader on the workspace and the log-analytics CLI
+# extension (else 6.15-6.25 skip and 6.26/6.27 skip). Endpoints default to
+# the current Terraform outputs; override with the env vars in the header.
+#
+# Checks:
+#   6.1-6.3    static site, Front Door, APIM gateway reachable
+#   6.4-6.8    APIM routing and auth: /supervisor and /openai need a token;
+#              the old key-based tool APIs are gone (404)
+#   6.9-6.10   Service Bus topic, AI Search index populated
+#   6.11-6.14  APIM bypass refused, /openai Agent-role rule, HR end to end
+#   6.15-6.25  telemetry arrives; Sentinel rules and Azure Monitor alerts
+#   6.26-6.31  routing to research, document ACLs, agent user groups
+#   6.32-6.34  secretless access: app assignment, OpenAI trusts only APIM,
+#              MCP roles narrowly scoped
+# Location: this file (no pytest); the helpers above.
 # ---------------------------------------------------------------------------
 
 phase6() {
@@ -717,6 +1025,8 @@ phase6() {
     # AGENT_TOKEN defaults to an Azure CLI token for the agents API (the CLI is
     # pre-authorized on it). Without a token the authenticated checks skip, and
     # so do the telemetry checks that wait for the traffic they generate.
+    # The token is fetched once and reused by Phase 8 in an `all` run (it is
+    # a global, not local).
     if [ -z "${AGENT_TOKEN:-}" ]; then
         AGENT_TOKEN=$(az account get-access-token \
             --resource api://igm-pilot-agents \
@@ -731,6 +1041,8 @@ phase6() {
     # A token issued before the user joined the agent user groups has no
     # group claim for them: every specialist then refuses (delegation_denied)
     # and 6.14/6.26-6.28 fail for a reason that is not a bug. Warn up front.
+    # Warning only: nothing is counted. A group that cannot be looked up (no
+    # Graph access, not deployed) is not reported here; 6.30 covers that.
     if [ -n "${AGENT_TOKEN:-}" ]; then
         local token_groups agent gid missing=""
         token_groups=$(jwt_claim "$AGENT_TOKEN" groups)
@@ -761,7 +1073,8 @@ phase6() {
 
     # 6.3 APIM gateway health
     # Built-in gateway status endpoint — confirms the gateway is up,
-    # independent of any API configuration.
+    # independent of any API configuration. Needs no token, so a failure
+    # here explains any 6.4-6.8 failure.
     check "6.3 APIM gateway health" \
         expect_http 200 "$apim_url/internal-status-0123456789abcdef"
 
@@ -780,13 +1093,16 @@ phase6() {
     fi
 
     # 6.5 /openai is routed and needs a token (validate-jwt; no subscription key
-    # exists). A 404 means the API has no matching operation.
+    # exists). A 404 means the API has no matching operation. Sent without
+    # any token or body: validate-jwt rejects it before the backend is
+    # called, so no LLM call is made.
     check "6.5 Azure OpenAI via APIM requires a token" \
         expect_http 401 "$apim_url/openai/deployments/$embedding/embeddings?api-version=2024-06-01" \
         -X POST
     # 6.6–6.8 The tool backends are not exposed through APIM: the MCP server
     # calls them directly with its managed identity. A 401 here would mean an
     # old key-only APIM API (search/secrets/storage) is still deployed.
+    # So 404 (no API matches the path) is the pass. No token is sent.
     check "6.6 AI Search not exposed through APIM" \
         expect_http 404 "$apim_url/search/indexes?api-version=2024-07-01"
     check "6.7 Key Vault not exposed through APIM" \
@@ -795,7 +1111,8 @@ phase6() {
         expect_http 404 "$apim_url/storage/?comp=list"
 
     # 6.9 Service Bus topic exists
-    # Subscriptions are managed by terraform (module.messaging).
+    # Subscriptions are managed by terraform (module.messaging). Control
+    # plane read only (az servicebus topic show); no message is sent.
     check "6.9 Service Bus topic exists" \
         bash -c "az servicebus topic show -g '$rg' --namespace-name '$sb_namespace' --name '$sb_topic' --query name -o tsv | grep -qx '$sb_topic'"
 
@@ -810,6 +1127,9 @@ phase6() {
     # The supervisor's ingress is public, so it also requires APIM's managed
     # identity token (X-Gateway-Authorization, Gateway app role). Calling it
     # directly with a valid user token must be rejected with 401.
+    # Needs a real user token: without one a 401 would come from the missing
+    # user token and prove nothing about the gateway check. The rejection
+    # also logs the gateway_bypass security event that 6.24 looks for.
     if [ -n "${AGENT_TOKEN:-}" ]; then
         check "6.11 Direct supervisor call rejected (APIM bypass)" \
             expect_http 401 "$supervisor_url/a2a/tasks" \
@@ -826,7 +1146,8 @@ phase6() {
     # role (agent identities, the GitHub deploy identity, `ingestion_user_ids`);
     # everything else gets 403, so users reach the LLM only through the agents.
     # 6.12 expects 200 or 403 from AGENT_TOKEN's own roles claim, and also proves
-    # the policy expression runs (a broken expression returns 500).
+    # the policy expression runs (a broken expression returns 500). The 200
+    # case makes one tiny embeddings call ("ping").
     local embed_url="$apim_url/openai/deployments/$embedding/embeddings?api-version=2024-06-01"
     if [ -n "${AGENT_TOKEN:-}" ]; then
         local expected=403 holder="without"
@@ -863,6 +1184,8 @@ phase6() {
     # (unseal, MCP search, /openai with its managed identity) -> reply. Fails
     # if HR could not answer; check the HR container logs for which step
     # failed (403 on /openai points at the Agent role check in policies/aoai.xml).
+    # A real question: Service Bus round trip, AI Search and LLM calls. Its
+    # traffic also feeds 6.15, 6.22 and 6.23.
     if [ -n "${AGENT_TOKEN:-}" ]; then
         check "6.14 HR question answered end to end" \
             expect_answer "$apim_url/supervisor/a2a/tasks" \
@@ -903,13 +1226,15 @@ phase6() {
             skip_count=$((skip_count + 1))
         fi
 
-        # 6.16 Container console logs reach Log Analytics.
+        # 6.16 Container console logs reach Log Analytics. No token needed:
+        # the supervisor logs on its own (startup, health probes).
         check "6.16 Container logs reach Log Analytics" \
             expect_la_rows "$law_guid" \
             "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(30m) | where ContainerAppName_s == 'ca-$prefix-supervisor' | count"
 
         # 6.17 APIM requests reach Application Insights (its logger). The
-        # Sentinel brute-force rule queries exactly this.
+        # Sentinel brute-force rule queries exactly this. No token needed:
+        # 6.3-6.8 above already sent requests through APIM.
         check "6.17 APIM requests reach Application Insights" \
             expect_la_rows "$law_guid" \
             "AppRequests | where TimeGenerated > ago(30m) | where AppRoleName contains 'apim-$prefix' | count"
@@ -960,6 +1285,7 @@ phase6() {
         fi
 
         # 6.25 Azure Monitor log search alerts on app telemetry are live.
+        # Read only: the alerts are not triggered.
         local rg_id
         rg_id=$(az group show -n "$rg" --query id -o tsv 2>/dev/null || true)
         check "6.25 Azure Monitor log alerts enabled and queries run" \
@@ -986,6 +1312,7 @@ phase6() {
     # 6.26–6.31 Routing, research, document ACLs and agent user groups.
     # Compensation figures appear only in confidential/compensation-bands.md
     # (ACL: hr-admins), so they show whether that document reached the answer.
+    # comp_regex matches those band figures written as 110,000 or 110k.
     local comp_question="What is the salary range for Level 3 (Senior) in the compensation bands?"
     local comp_regex='(60|80|110|150|200),000|\b(60|80|110|150|200)[kK]\b'
     local group_prefix="${AGENT_GROUP_PREFIX:-igm-pilot}"
@@ -998,6 +1325,10 @@ phase6() {
         # 6.26 reads the routing decision (span `supervisor.route`, attribute
         # `targets`), which is made before the delegation check, so routing is
         # tested even when the caller may not use research.
+        # The question itself is sent once here and not counted as a check
+        # (its reply is only printed); the task ID is unique per run so the
+        # queries find this run's task only. 6.27 waits 120 s at most: by
+        # then 6.26 has already waited for ingestion of the same task.
         local research_task="smoke-research-$(date +%s)"
         echo -e "\n${CYAN}[SEND]${NC} research question ($research_task)"
         ask_supervisor "$apim_url" "$AGENT_TOKEN" "$research_task" \
@@ -1040,6 +1371,8 @@ phase6() {
     # <group-prefix>-hr-agent-users (so HR answers) but in NO document group.
     # Get it in a separate CLI profile so your own login is untouched:
     #   AZURE_CONFIG_DIR=$(mktemp -d) sh -c 'az login && az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv'
+    # The check needs a real HR answer: a fallback (HR refused or failed)
+    # fails it, since an empty answer would hide nothing.
     if [ -n "${LIMITED_TOKEN:-}" ]; then
         check "6.29 Restricted HR document hidden from non-members" \
             expect_answer_lacks "$apim_url" "$LIMITED_TOKEN" "smoke-acl-denied" \
@@ -1071,6 +1404,8 @@ phase6() {
 
     # 6.32–6.34 Secretless access: no keys, and each service trusts only the
     # identity that should call it.
+    # All three are read-only az queries (Entra and Azure RBAC); no request
+    # goes through APIM.
     # 6.32 Only assigned users and apps get a token for the agents API.
     check "6.32 Agents app requires assignment" \
         bash -c "az ad sp show --id api://igm-pilot-agents --query appRoleAssignmentRequired -o tsv | grep -qx true"
@@ -1090,11 +1425,18 @@ phase6() {
 # Phase 7: Kill Switch (backend/kill_switch/)
 # ---------------------------------------------------------------------------
 # Purpose: The kill switch's suite: state, manifest, enforcement, controller,
-# CLI, the APIM policy files and every choke point in the services. Runs
-# locally; no Azure needed.
+# CLI, the APIM policy files, every choke point in the services, and killed
+# turns in the Unified Audit Envelope. Runs locally; no Azure needed.
 #
 # Framework: pytest
+# Needs: local only (.venv). test_audit_envelope.py reads the envelope's
+# schema (backend/audit_envelope/schema/) and KQL
+# (infra/modules/audit_envelope/kql/) from the repo.
+# Checks: 7.1, ONE check for the whole directory (128 tests, none skip).
 # Location: backend/tests/kill_switch/
+#   test_state.py [39], test_manifest.py [19], test_controller.py [17],
+#   test_enforcer.py [16], test_choke_points.py [15],
+#   test_audit_envelope.py [14], test_apim_policies.py [8]
 # ---------------------------------------------------------------------------
 
 phase7() {
@@ -1102,6 +1444,9 @@ phase7() {
     echo -e "${YELLOW}  Phase 7: Kill Switch${NC}"
     echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
 
+    # 7.1 The whole directory in one pytest run (128 tests): state,
+    # manifest, enforcer, controller and CLI, APIM policy files, choke
+    # points in the services, killed turns in the audit envelope.
     check "7.1 Kill switch: state, manifest, enforcement, controller, choke points" \
         python3 -m pytest backend/tests/kill_switch -v --tb=short
 
@@ -1109,7 +1454,159 @@ phase7() {
 }
 
 # ---------------------------------------------------------------------------
+# Phase 8: Unified Audit Envelope (backend/audit_envelope/)
+# ---------------------------------------------------------------------------
+# Purpose: One stored record per conversation turn (IgmTurnEnvelope_CL).
+#   8.1–8.4   local: lint, Terraform format, curator and schema tests,
+#             turn context hooks
+#   8.5       Log Analytics only: the envelope KQL on live data
+#   8.6–8.9   one real turn through APIM: needs the hooks deployed and
+#             AGENT_TOKEN
+#   8.10      the audit_envelope Terraform module and curator deployed
+#   8.11      opt-in (AUDIT_ENVELOPE_WAIT=1): that turn's stored envelope
+#
+# WARNING: 8.6 sends ONE REAL turn through APIM (an HR question, so LLM
+# calls) whenever a token is available, and AGENT_TOKEN defaults to an Azure
+# CLI token: running phase8 while signed in to az sends it, even before the
+# hooks are deployed. 8.6-8.10 fail until the images and the Terraform
+# module are rolled out.
+#
+# Needs: 8.1-8.4 local (.venv, terraform). 8.5, 8.7-8.11 need az, the
+# log-analytics extension and Log Analytics Reader (else they skip).
+# Uses Phase 6's defaults (APIM_URL, RESOURCE_GROUP, NAME_PREFIX,
+# LOG_ANALYTICS_WORKSPACE).
+# Framework: pytest, az CLI
+# Location: backend/tests/audit_envelope/ (8.3 [11 tests], 8.4 [24 tests]),
+# backend/audit_envelope/scripts/run_kql.py (8.5)
+# ---------------------------------------------------------------------------
+
+phase8() {
+    echo -e "\n${YELLOW}════════════════════════════════════════════════════════════${NC}"
+    echo -e "${YELLOW}  Phase 8: Unified Audit Envelope${NC}"
+    echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
+
+    # Same defaults and overrides as Phase 6. Unlike Phase 6, no group-claim
+    # warning is printed for AGENT_TOKEN.
+    local apim_url="${APIM_URL:-https://apim-igmpilot.azure-api.net}"
+    local rg="${RESOURCE_GROUP:-rg-igm-architecture-design}"
+    local prefix="${NAME_PREFIX:-igmpilot}"
+    local law_name="${LOG_ANALYTICS_WORKSPACE:-log-$prefix}"
+    local law_guid=""
+    if az extension show --name log-analytics -o none 2>/dev/null; then
+        law_guid=$(az monitor log-analytics workspace show \
+            -g "$rg" -n "$law_name" --query customerId -o tsv 2>/dev/null || true)
+    fi
+    if [ -z "${AGENT_TOKEN:-}" ]; then
+        AGENT_TOKEN=$(az account get-access-token \
+            --resource api://igm-pilot-agents \
+            --query accessToken -o tsv 2>/dev/null || true)
+    fi
+
+    # 8.1–8.2 Static (1.6 validates the module as part of infra/). Local;
+    # 1.2/1.3/1.7 already cover these paths, 8.1/8.2 report them on their own.
+    check "8.1 Audit envelope: Ruff lint and format" \
+        bash -c 'python3 -m ruff check backend/audit_envelope backend/tests/audit_envelope && python3 -m ruff format --check backend/audit_envelope backend/tests/audit_envelope'
+    check "8.2 Audit envelope: Terraform format" \
+        terraform fmt -recursive -check infra/modules/audit_envelope
+
+    # 8.3 Curator logic (window, query, trimming to the column limit, upload /
+    # dry run) and the envelope's columns kept identical in the KQL, Terraform
+    # table, JSON Schema and curator.
+    check "8.3 Audit envelope: curator and schema consistency (11 tests)" \
+        python3 -m pytest \
+        backend/tests/audit_envelope/test_curator.py \
+        backend/tests/audit_envelope/test_schema_consistency.py \
+        -v --tb=short
+
+    # 8.4 Hooks in igm_shared: turn IDs on spans and logs, across the Service
+    # Bus hop (baggage), turn events with outcome, X-Turn-Id on answers and
+    # errors.
+    check "8.4 Audit envelope: turn IDs on spans, logs, Service Bus and agent app (24 tests)" \
+        python3 -m pytest backend/tests/audit_envelope/test_turn_context.py -v --tb=short
+
+    # 8.5 The envelope KQL itself (not the deployed function) on live data.
+    if [ -n "$law_guid" ]; then
+        check "8.5 Envelope KQL builds turn envelopes from live data" \
+            expect_audit_envelopes_built "$law_guid"
+    else
+        echo -e "  ${SKIP} — 8.5 Envelope KQL (workspace $law_name not readable or log-analytics extension missing)"
+        skip_count=$((skip_count + 1))
+    fi
+
+    # 8.6–8.9 and 8.11 share one turn with fresh IDs. The IDs are generated
+    # even when 8.6 skips; then nothing carries them and 8.7-8.9, 8.11 skip
+    # too (same AGENT_TOKEN condition).
+    local audit_turn audit_conv
+    audit_turn=$(python3 -c 'import uuid; print(uuid.uuid4())')
+    audit_conv=$(python3 -c 'import uuid; print(uuid.uuid4())')
+    if [ -n "${AGENT_TOKEN:-}" ]; then
+        check "8.6 Turn ID echoed by the supervisor" \
+            expect_turn_id_echoed "$apim_url" "$AGENT_TOKEN" "$audit_turn" "$audit_conv"
+    else
+        echo -e "  ${SKIP} — 8.6 Turn ID echoed (AGENT_TOKEN not set)"
+        skip_count=$((skip_count + 1))
+    fi
+
+    if [ -n "${AGENT_TOKEN:-}" ] && [ -n "$law_guid" ]; then
+        # 8.7 turn_started and turn_completed, from the entry agent. The
+        # summarize keeps a row (Count = 2) only when both event types are
+        # there; expect_la_rows reads that Count (see la_count).
+        check "8.7 Turn events reach Log Analytics" \
+            expect_la_rows "$law_guid" \
+            "AppTraces | where TimeGenerated > ago(30m) | where tostring(Properties.event_category) == 'turn' and tostring(Properties.turn_id) == '$audit_turn' | summarize Count = dcount(tostring(Properties.event_type)) | where Count == 2"
+        # 8.8 Spans stamped in the supervisor AND a specialist (the baggage
+        # crossed Service Bus), and the conversation ID too. Count is the
+        # specialist span count, so the row's Count > 0 only when all three
+        # conditions hold.
+        check "8.8 Turn IDs on spans across Service Bus" \
+            expect_la_rows "$law_guid" \
+            "union AppRequests, AppDependencies | where TimeGenerated > ago(30m) | where tostring(Properties['turn.id']) == '$audit_turn' | summarize Sup = countif(AppRoleName == 'igm-pilot.supervisor'), Count = countif(AppRoleName startswith 'igm-pilot.specialist'), Conv = countif(tostring(Properties['conversation.id']) == '$audit_conv') | where Sup > 0 and Count > 0 and Conv > 0"
+        # 8.9 Console lines carry [turn=<id> trace=<id>].
+        check "8.9 Container console lines tagged with the turn" \
+            expect_la_rows "$law_guid" \
+            "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(30m) | where Log_s has '[turn=$audit_turn ' | count"
+    else
+        local n
+        for n in \
+            "8.7 Turn events reach Log Analytics" \
+            "8.8 Turn IDs on spans across Service Bus" \
+            "8.9 Container console lines tagged with the turn"; do
+            echo -e "  ${SKIP} — $n (needs AGENT_TOKEN and Log Analytics)"
+            skip_count=$((skip_count + 1))
+        done
+    fi
+
+    # 8.10 Read only (az and Log Analytics); needs no token and does not use
+    # the 8.6 turn.
+    if [ -n "$law_guid" ]; then
+        check "8.10 Envelope storage and curator deployed (table, rule, job, functions)" \
+            expect_audit_infra "$rg" "$prefix" "$law_name" "$law_guid"
+    else
+        echo -e "  ${SKIP} — 8.10 Envelope storage and curator (workspace $law_name not readable)"
+        skip_count=$((skip_count + 1))
+    fi
+
+    # 8.11 The curator writes a turn 15–25 min after it ends (15 min lag +
+    # 10 min schedule), so this waits up to 35 min (2100 s). Opt-in because
+    # of that wait.
+    if [ "${AUDIT_ENVELOPE_WAIT:-}" = "1" ] && [ -n "${AGENT_TOKEN:-}" ] && [ -n "$law_guid" ]; then
+        check "8.11 Turn envelope stored by the curator" \
+            expect_la_rows "$law_guid" \
+            "IgmTurnEnvelope | where TurnId == '$audit_turn' and ConversationId == '$audit_conv' and array_length(Spans) > 0 | count" \
+            2100
+    else
+        echo -e "  ${SKIP} — 8.11 Turn envelope stored (opt-in: AUDIT_ENVELOPE_WAIT=1, about 30 min)"
+        skip_count=$((skip_count + 1))
+    fi
+
+    summary "Phase 8"
+}
+
+# ---------------------------------------------------------------------------
 # Run all phases
+# ---------------------------------------------------------------------------
+# Runs 1-8 in order, each regardless of earlier failures (unless FAIL_FAST),
+# then prints the totals. Includes Phases 6 and 8: real requests to Azure.
 # ---------------------------------------------------------------------------
 
 run_all() {
@@ -1120,6 +1617,7 @@ run_all() {
     phase5
     phase6
     phase7
+    phase8
 
     echo -e "\n${CYAN}════════════════════════════════════════════════════════════${NC}"
     echo -e "${CYAN}  ALL PHASES COMPLETE${NC}"
@@ -1159,8 +1657,11 @@ main() {
         phase7|7)
             phase7
             ;;
+        phase8|8)
+            phase8
+            ;;
         *)
-            echo "Usage: $0 [all|phase1|phase2|phase3|phase4|phase5|phase6|phase7]"
+            echo "Usage: $0 [all|phase1|phase2|phase3|phase4|phase5|phase6|phase7|phase8]"
             exit 1
             ;;
     esac

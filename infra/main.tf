@@ -300,6 +300,24 @@ module "kill_switch" {
   )
 }
 
+# Unified Audit Envelope: one stored record per conversation turn
+# (custom table, ingestion rule, curator job, workspace functions).
+module "audit_envelope" {
+  source                       = "./modules/audit_envelope"
+  name_prefix                  = local.name_prefix
+  location                     = var.location
+  resource_group_name          = data.azurerm_resource_group.rg.name
+  tags                         = var.tags
+  log_analytics_id             = module.core.log_analytics_id
+  log_analytics_workspace_guid = module.core.log_analytics_workspace_guid
+  aca_environment_id           = module.container_apps.aca_environment_id
+  acr_id                       = module.core.acr_id
+  acr_login_server             = module.core.acr_login_server
+  openai_account_id            = module.ai.openai_account_id
+  # Its diagnostic settings target the container apps by name.
+  depends_on = [module.container_apps]
+}
+
 module "waf" {
   source              = "./modules/waf"
   name_prefix         = local.name_prefix

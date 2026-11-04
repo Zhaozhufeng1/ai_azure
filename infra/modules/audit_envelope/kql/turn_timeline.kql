@@ -1,0 +1,35 @@
+// IgmTurnTimeline(turn_id:string, lookback:timespan = 1d)
+//
+// Everything recorded for one conversation turn, in time order, straight from
+// the source tables: no curator lag, exact correlation only (the turn's trace
+// and its tagged console lines). For the stored, enriched record use
+// IgmTurnEnvelope. The turn ID is the X-Turn-Id response header.
+let traceId = toscalar(
+    AppTraces
+    | where TimeGenerated > ago(lookback)
+    | where tostring(Properties.event_category) == "turn" and tostring(Properties.turn_id) == turn_id
+    | take 1
+    | project OperationId);
+union
+    (AppRequests
+        | where TimeGenerated > ago(lookback) and OperationId == traceId
+        | project TimeGenerated, Source = "request", Role = AppRoleName, Event = Name, DurationMs,
+                  Success, Detail = ResultCode, Properties),
+    (AppDependencies
+        | where TimeGenerated > ago(lookback) and OperationId == traceId
+        | project TimeGenerated, Source = "dependency", Role = AppRoleName, Event = Name, DurationMs,
+                  Success, Detail = Target, Properties),
+    (AppTraces
+        | where TimeGenerated > ago(lookback) and OperationId == traceId
+        | project TimeGenerated, Source = "log", Role = AppRoleName, Event = Message,
+                  Detail = tostring(SeverityLevel), Properties),
+    (AppExceptions
+        | where TimeGenerated > ago(lookback) and OperationId == traceId
+        | project TimeGenerated, Source = "exception", Role = AppRoleName, Event = ExceptionType,
+                  Detail = OuterMessage, Properties),
+    (ContainerAppConsoleLogs_CL
+        | where TimeGenerated > ago(lookback) and Log_s has strcat("[turn=", turn_id, " ")
+        | project TimeGenerated, Source = "console", Role = ContainerAppName_s, Event = Log_s,
+                  Detail = ContainerGroupName_s)
+| extend TurnId = turn_id, TraceId = traceId
+| order by TimeGenerated asc

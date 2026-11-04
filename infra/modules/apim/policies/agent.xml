@@ -8,6 +8,7 @@
     supervisor requires it (Gateway app role), so its public ingress cannot be
     used to bypass APIM. The user's Authorization header is forwarded as is.
   - Kill switch (fragment, backend/kill_switch): 503 when killed.
+  - Sets the conversation turn headers X-Turn-Id / X-Conversation-Id (see below).
   - Forwards to the target agent container app.
   Rendered with templatefile(): $${...} are Terraform variables, {{...}} APIM named values.
 -->
@@ -35,6 +36,24 @@
     <set-header name="X-User-Id" exists-action="override">
       <value>@(((Jwt)context.Variables["jwt"]).Claims.GetValueOrDefault("oid", "anonymous"))</value>
     </set-header>
+    <!-- Conversation turn IDs for the Unified Audit Envelope (backend/audit_envelope/).
+         Same rule as igm_shared.turn_context.valid_id: a malformed X-Turn-Id is
+         replaced with a new one, a malformed X-Conversation-Id is blanked. A
+         client's `baggage` is dropped: the supervisor sets the turn's baggage. -->
+    <set-header name="X-Turn-Id" exists-action="override">
+      <value>@{
+        var id = context.Request.Headers.GetValueOrDefault("X-Turn-Id", "");
+        return System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9._:-]{1,64}$")
+          ? id : Guid.NewGuid().ToString();
+      }</value>
+    </set-header>
+    <set-header name="X-Conversation-Id" exists-action="override">
+      <value>@{
+        var id = context.Request.Headers.GetValueOrDefault("X-Conversation-Id", "");
+        return System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9._:-]{1,64}$") ? id : "";
+      }</value>
+    </set-header>
+    <set-header name="baggage" exists-action="delete" />
   </inbound>
   <backend>
     <base />

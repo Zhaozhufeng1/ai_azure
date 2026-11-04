@@ -96,41 +96,54 @@ SERVICES := \
 ACR_NAME ?= crigmpilot
 RESOURCE_GROUP ?= rg-igm-architecture-design
 NAME_PREFIX ?= igmpilot
+# Turn-envelope curator (audit envelope): a scheduled Container Apps job, built
+# from its own folder (not backend/). Repository matches curator_image in
+# infra/modules/audit_envelope.
+CURATOR_DIR = $(BACKEND)/audit_envelope/curator
+CURATOR_REPO = audit/turn-curator
+CURATOR_JOB = caj-$(NAME_PREFIX)-turn-curator
 
 .PHONY: images
-images: ## Build backend images locally (linux/amd64, as Container Apps runs) + frontend
+images: ## Build backend images and the curator locally (linux/amd64, as Container Apps runs) + frontend
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
 		docker build --platform linux/amd64 -f "$(BACKEND)/$$file" -t "$(REGISTRY)/$$repo:$(TAG)" $(BACKEND); \
 	done
+	docker build --platform linux/amd64 -t "$(REGISTRY)/$(CURATOR_REPO):$(TAG)" $(CURATOR_DIR)
 	docker build -t igmpilot-frontend:$(TAG) frontend
 
 .PHONY: push
-push: ## Push locally built backend images to the registry
+push: ## Push locally built backend and curator images to the registry
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
 		docker push "$(REGISTRY)/$$repo:$(TAG)"; \
 	done
+	docker push "$(REGISTRY)/$(CURATOR_REPO):$(TAG)"
 
 .PHONY: acr-build
-acr-build: ## Build + push backend images in ACR (no local Docker): tags TAG and git SHA
+acr-build: ## Build + push backend and curator images in ACR (no local Docker): tags TAG and git SHA
 	sha=$$(git rev-parse --short HEAD); \
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
 		az acr build --registry $(ACR_NAME) \
 			--image "$$repo:$(TAG)" --image "$$repo:$$sha" \
 			--file "$(BACKEND)/$$file" $(BACKEND) || exit 1; \
-	done
+	done; \
+	az acr build --registry $(ACR_NAME) \
+		--image "$(CURATOR_REPO):$(TAG)" --image "$(CURATOR_REPO):$$sha" \
+		$(CURATOR_DIR)
 
 .PHONY: rollout
-rollout: ## Roll the container apps to REGISTRY/<repo>:TAG (new revision each time)
+rollout: ## Roll the container apps and the curator job to REGISTRY/<repo>:TAG
 	suffix="r$$(date +%m%d%H%M)"; \
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
 		az containerapp update -n "ca-$(NAME_PREFIX)-$$app" -g $(RESOURCE_GROUP) \
 			--image "$(REGISTRY)/$$repo:$(TAG)" --revision-suffix "$$suffix" \
 			--query properties.latestRevisionName -o tsv || exit 1; \
-	done
+	done; \
+	az containerapp job update -n "$(CURATOR_JOB)" -g $(RESOURCE_GROUP) \
+		--image "$(REGISTRY)/$(CURATOR_REPO):$(TAG)" --query name -o tsv
 
 .PHONY: min-replicas
 min-replicas: ## Keep 1 replica of each specialist (they pull from Service Bus; terraform apply resets to 0)

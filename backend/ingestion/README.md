@@ -13,9 +13,30 @@ tool), so **until ingestion has run, HR questions fail** (Phase 6 checks 6.10 an
 | [`index_schema.json`](index_schema.json) | Index definition (the `name` is replaced by `SEARCH_INDEX_NAME`). |
 | [`sample_docs/manifest.json`](sample_docs/manifest.json) | One entry per document: `id`, `title`, `path`, `group_ids`. |
 | `sample_docs/handbook/`, `policies/`, `confidential/` | Four short Markdown HR documents. |
-| [`requirements.txt`](requirements.txt) | `httpx`, `pydantic`, `azure-identity`, `azure-search-documents`, `azure-storage-blob`. `ingest.py` also imports `igm_shared` (it adds `../shared` to `sys.path`), so the shared library's dependencies must be installed too. |
+| [`requirements.txt`](requirements.txt) | `httpx`, `pydantic`, `azure-identity`, `azure-search-documents`, `azure-storage-blob`. `ingest.py` also imports `igm_shared` (it adds `../shared` to `sys.path`) for `AoaiClient` and `Settings`. Importing it loads the whole package (`igm_shared/__init__.py` imports `agent_app`, `message_bus`, ...), so the shared library's dependencies **and the kill switch package `igm_kill_switch`** must be installed too (`make install`, or `pip install -e ../shared -e ../kill_switch`); otherwise the run stops with `ModuleNotFoundError`. |
 
 ## What `ingest.py` does
+
+```
+1. create_index           index_schema.json ──► AI Search   PUT /indexes/hr-docs
+                                                            (direct: Entra token or api-key)
+2. upload_documents       load_manifest: manifest.json + DOCUMENT_GROUP_IDS
+                            group names ──► object IDs ("public" kept; unmapped ──► exit 1)
+                          per document:
+                            AoaiClient.embed ──► APIM /openai/deployments/
+                                                   text-embedding-3-small/embeddings
+                                                 (Bearer token with the Agent role;
+                                                  APIM kill switch: global, model ──► 503)
+                          batches of 100 ──► AI Search   POST /indexes/hr-docs/docs/index
+                                                            (mergeOrUpload, direct)
+3. upload_to_blob_storage load_manifest again, then per document:
+                            ──► Blob Storage  hr-docs/<manifest path>
+                                  metadata: document_id, title (percent-encoded), group_ids
+                                  (DefaultAzureCredential; skipped without STORAGE_DOCS_ENDPOINT)
+4. verify_index           ──► AI Search   GET /indexes/hr-docs/docs/$count   (> 0, else exit 1)
+```
+
+Which steps run depends on the flags (see [CLI](#cli)); `--all` runs all four.
 
 Steps 2 and 3 first load the manifest and resolve its group names to Entra object IDs
 (`load_manifest`, see [ACL model](#acl-model)); an unmapped name exits 1 before any document is
@@ -34,7 +55,16 @@ uploaded.
      user token (the Azure CLI is pre-authorized for the agents API), which has the role only if
      your user object ID is in the Terraform variable `ingestion_user_ids` (sign in again after
      the assignment so the token carries it); otherwise `/openai` returns 403. In the GitHub
-     deploy workflow it is the deploy identity, which has the `Agent` role.
+     deploy workflow it is the deploy identity, which has the `Agent` role. The token is fetched
+     once per run and passed as `AoaiClient(bearer_token=...)`; if it cannot be fetched, a warning
+     is printed and every embedding fails (the run then exits 1, see below).
+   - Kill switch: APIM `/openai` refuses a call with 503 while a global kill or a kill of the
+     model (`text-embedding-3-small`) is engaged; the embedding then counts as failed. In
+     process, `AoaiClient.embed` checks the same kill switch only if `KILL_SWITCH_STATE_URL` is set
+     in your environment (`make ingest` does not set it), and with no `AGENT_ROLE` only global and
+     model kills apply. If you set it, also set `KILL_SWITCH_TOKEN_SCOPE`
+     (`api://igm-pilot-agents/.default`), or the state cannot be read and every embedding is
+     refused (fail closed).
    - Each vector must have as many dimensions as `contentVector` in `index_schema.json` (1536);
      a mismatch is reported (check `AOAI_EMBEDDING_DEPLOYMENT`) and treated as a missing embedding.
    - Documents without an embedding are still uploaded (keyword search works), but the run then
@@ -68,7 +98,8 @@ Add `--allow-missing-embeddings` to accept documents without vectors (keyword se
 instead of failing. Add `--allow-unmapped-groups` to upload manifest group names that
 `DOCUMENT_GROUP_IDS` does not map (local dev only: a name matches no real user).
 
-`make ingest` installs `requirements.txt`, then runs `python ingest.py --all` with
+`make ingest` installs `requirements.txt` (not `igm_shared` or `igm_kill_switch`: run
+`make install` once first), then runs `python ingest.py --all` with
 `SEARCH_ENDPOINT`, `APIM_BASE_URL`, `STORAGE_DOCS_ENDPOINT` and `DOCUMENT_GROUP_IDS` taken from
 the Terraform outputs (`search_endpoint`, `apim_gateway_url`,
 `storage_docs_primary_blob_endpoint`, `document_group_ids`) unless
@@ -161,6 +192,7 @@ Or by hand:
 ```bash
 cd backend/ingestion
 pip install -e ../shared
+pip install -e ../kill_switch
 pip install -r requirements.txt
 
 export SEARCH_ENDPOINT="$(terraform -chdir=../../infra output -raw search_endpoint)"
@@ -175,3 +207,10 @@ python ingest.py --all
 - Documents are not chunked: each file is one search document.
 - The MCP `ai_search` tool uses keyword search with the ACL filter; vectors are stored for future
   vector or hybrid queries.
+- `mergeOrUpload` makes re-runs idempotent: a document with the same `id` is updated, blobs are
+  overwritten. Removing an entry from the manifest does **not** delete it from the index or the
+  container.
+- Ingestion calls no telemetry setup and runs outside any conversation turn, so it emits no
+  turn IDs or Application Insights data of its own.
+- The GitHub deploy workflow's `ingest` job (`.github/workflows/deploy.yml`) runs
+  `python ingest.py --all` as the deploy identity, with the settings from repository variables.

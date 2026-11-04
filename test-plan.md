@@ -2,7 +2,13 @@
 
 ## Summary
 
-Mirrors `scripts/test.sh` (one row per `check`; grouped checks list their files). Last Phase 6 run: **2026-10-31 20:12 UTC**, against the images built at 17:17–17:21 UTC (Foundry web search, `ai_search` filter, message body fixes) and rolled out at 20:09 UTC (revisions `…--r10311309`), after `terraform apply` of the web search module and the Entra groups. Phases 1–5 last ran locally after the `ai_search` filter fix found by that run and the Terraform-managed document groups: all passed, 263 backend tests.
+Mirrors `scripts/test.sh` (one row per `check`; grouped checks list their files).
+
+**Last full run: 2026-11-01 ~04:13–04:43 UTC** (`AUDIT_ENVELOPE_WAIT=1 ./scripts/test.sh all`), right after deploying everything on 2026-11-01: `terraform apply` of the [secretless change](#secretless-change-deployed-2026-11-01), the [kill switch](#phase-7-kill-switch) and the [Unified Audit Envelope](#unified-audit-envelope-deployed-2026-11-01) modules (03:5x UTC), then `make acr-build` (04:01–04:07 UTC, including the curator) and `make rollout` (04:10 UTC). **59 passed, 3 failed, 4 skipped** (all four opt-in). The 3 failures (6.14, 6.27, 6.28) have one cause: the MCP server's kill switch fails closed because its identity cannot get a token to read the kill switch state ([open issues](#open-issues-from-the-2026-11-01-run)).
+
+**Phase 6 rerun: 2026-11-02**, after the fix for that issue (`terraform apply` adding the `KillSwitch.Read` app role for the MCP identity, then `make min-replicas`; no image change): **30 passed, 0 failed, 4 skipped** (all four opt-in). 6.14, 6.27 and 6.28 pass again.
+
+Previous Phase 6 run: 2026-10-31 20:12 UTC, before the secretless change (27 passed, 4 skipped of 31 checks).
 
 | Phase | Checks | Result |
 |---|---|---|
@@ -12,7 +18,8 @@ Mirrors `scripts/test.sh` (one row per `check`; grouped checks list their files)
 | 4. Agent app tests | 2 (61 tests) | ✅ 2 passed |
 | 5. Frontend tests | 1 (26 tests) | ✅ 1 passed |
 | 6. End-to-end smoke tests | 34 | ✅ 30 passed, ⏭️ 4 skipped (opt-in: 6.13, 6.21, 6.29, 6.31); rerun 2026-11-02 |
-| 7. Kill switch | 1 (114 tests) | ✅ 1 passed |
+| 7. Kill switch | 1 (128 tests) | ✅ 1 passed |
+| 8. Unified Audit Envelope | 11 (35 tests) | ✅ 11 passed (8.11 opt-in, run with `AUDIT_ENVELOPE_WAIT=1`) |
 
 Run one phase with `./scripts/test.sh phase<N>`; `FAIL_FAST=true` stops at the first failure. Status: ✅ pass, ❌ fail, ⏭️ skipped, ⏳ changed or new, not yet run. "❌ expected" marks a check that fails only because its component is not deployed yet.
 
@@ -85,7 +92,9 @@ Service Bus tests use SDK-shaped mocks from `tests/sb_mocks.py` (synchronous `ge
 
 ## Phase 6: End-to-End Smoke Tests
 
-Last run: 2026-10-31 20:12 UTC (`./scripts/test.sh phase6`, fresh `AGENT_TOKEN`), images built 17:17–17:21 UTC — **27 passed, 0 failed, 4 skipped** (all four opt-in). Every app-traffic check passes: HR (6.14), research with Grounding with Bing Search (6.26–6.27), the document ACLs (6.28) and the delegation policy groups (6.30). `AGENT_TOKEN` defaults to `az account get-access-token --resource api://igm-pilot-agents`; ✅ pass, ❌ fail, ⏭️ skipped.
+Last run: **2026-11-02**, after the MCP kill switch fix: **30 passed, 0 failed, 4 skipped**; 6.14, 6.27 and 6.28 pass again ([open issue 1](#open-issues-from-the-2026-11-01-run), resolved). Run before it: **2026-11-01 ~04:13–04:43 UTC**, after deploying the secretless change, the kill switch and the audit envelope (see the summary) — **27 passed, 3 failed, 4 skipped** (all four opt-in). Every secretless check passed: `/openai` token-only (6.5) and `Agent`-role only (6.12), the key-based tool APIs gone (6.6–6.8), Azure OpenAI trusting only APIM (6.33), narrowly scoped MCP roles (6.34), assignment required (6.32), and routing on the supervisor's own identity (6.26). The three answer checks failed for one reason: the MCP server's kill switch fails closed (rows below). `AGENT_TOKEN` defaults to `az account get-access-token --resource api://igm-pilot-agents`; ✅ pass, ❌ fail, ⏭️ skipped, ⏳ not yet run.
+
+Previous run (2026-10-31 20:12 UTC, before the secretless change, 31 checks): 27 passed, 4 skipped.
 
 | # | Test | Command | Status | Notes |
 |---|------|---------|--------|-------|
@@ -123,6 +132,15 @@ Last run: 2026-10-31 20:12 UTC (`./scripts/test.sh phase6`, fresh `AGENT_TOKEN`)
 | 6.32 | Agents app requires assignment | `az ad sp show --id api://igm-pilot-agents --query appRoleAssignmentRequired` is `true` | ✅ | 2026-11-01: passed. Only assigned users (agent user group members, `ingestion_user_ids`) and apps holding an app role get a token for the agents API |
 | 6.33 | Azure OpenAI trusts only APIM | `expect_openai_apim_only`: `aoai-<prefix>` has `disableLocalAuth = true`, and APIM's managed identity is the only principal with an OpenAI role on it | ✅ | 2026-11-01: passed. A read-only dry run on 2026-10-31 (before the apply) showed `disableLocalAuth = false` and 5 OpenAI role holders (APIM, the 3 agents, MCP): the bypass of APIM this change closes |
 | 6.34 | MCP data roles narrowly scoped | `expect_mcp_scoped_roles`: the MCP identity's Search Index Data Reader is on an index, Storage Blob Data Reader on a container, Key Vault Secrets User only on individual secrets; both reader roles present | ✅ | 2026-11-01: passed after the apply (which replaced APIM's service-wide Search/Blob/Key Vault roles with these) |
+
+### Unified Audit Envelope (deployed 2026-11-01)
+
+One record per conversation turn in `IgmTurnEnvelope_CL`: the agent trace, app logs and metrics, and platform logs and metrics ([`backend/audit_envelope/README.md`](backend/audit_envelope/README.md)). The hooks are in the code (with the kill switch); deploy and test steps:
+
+1. `./scripts/test.sh phase1` through `phase5`, `phase7` and `phase8` locally (8.6–8.10 fail until deployed).
+2. `terraform -chdir=infra init` (registers `modules/audit_envelope` and `modules/kill_switch`), then `apply`: 17 resources in `module.audit_envelope`, the kill switch module, and in-place updates to the APIM policies and diagnostic. On 2026-11-01 the plan also contained the secretless change below (42 to add, 15 to change, 46 to destroy, no replacements). **Apply before rolling out images**: the new images read the kill switch state from the APIM governance API this creates, and fail closed (503) if they cannot.
+3. `make acr-build` (the four service images and the curator), `make rollout` (the four apps and the curator job), `make min-replicas`, `make deploy-frontend`.
+4. `./scripts/test.sh phase6` and `AUDIT_ENVELOPE_WAIT=1 ./scripts/test.sh phase8`: expect all of Phase 8 to pass.
 
 ### Secretless change (deployed 2026-11-01)
 
@@ -175,7 +193,32 @@ An earlier run from a terminal without `AGENT_TOKEN` failed 6.15 and 6.22–6.24
 
 | # | Check | Command | Status | Notes |
 |---|-------|---------|--------|-------|
-| 7.1 | Kill switch: state, manifest, enforcement, controller, choke points | `python3 -m pytest backend/tests/kill_switch` | ✅ | 2026-11-01: 114 passed, 0 skipped. Includes the choke points in the services (`test_choke_points.py`) |
+| 7.1 | Kill switch: state, manifest, enforcement, controller, choke points | `python3 -m pytest backend/tests/kill_switch` | ✅ | 2026-11-01: 128 passed, 0 skipped. Includes the choke points in the services (`test_choke_points.py`) and the kill switch with the audit envelope (`test_audit_envelope.py`: killed turns recorded as `killed`, block events stamped with the turn, the envelope contract) |
+
+## Phase 8: Unified Audit Envelope
+
+`./scripts/test.sh phase8`. One stored record per conversation turn in `IgmTurnEnvelope_CL` ([`backend/audit_envelope/README.md`](backend/audit_envelope/README.md)). 8.1–8.4 run locally; 8.5 needs only Log Analytics; 8.6–8.9 send one real turn and need the hooks deployed and `AGENT_TOKEN`; 8.10 needs the Terraform module and curator; 8.11 is opt-in. Uses Phase 6's defaults (`APIM_URL`, `RESOURCE_GROUP`, `NAME_PREFIX`, `LOG_ANALYTICS_WORKSPACE`). Last run **2026-11-01 ~04:13–04:43 UTC**, after deployment: **all 11 passed**, including 8.11: the curator stored the 8.6 turn's envelope (with its conversation ID and spans) in `IgmTurnEnvelope_CL`. The curator job's first scheduled run (04:00 UTC) failed with `InsufficientAccessError`: its new Log Analytics Reader role had not propagated yet; every run from 04:10 UTC succeeded.
+
+| # | Check | Command / files | Status | Notes |
+|---|-------|-----------------|--------|-------|
+| 8.1 | Audit envelope: Ruff lint and format | `python3 -m ruff check` and `ruff format --check` on `backend/audit_envelope` and `backend/tests/audit_envelope` | ✅ |  |
+| 8.2 | Audit envelope: Terraform format | `terraform fmt -recursive -check infra/modules/audit_envelope` (1.6 validates the module as part of `infra/`) | ✅ |  |
+| 8.3 | Audit envelope: curator (window, query skips stored turns, dynamic columns parsed, oversized lists and text trimmed under the 32 KB column limit and flagged in `TruncatedColumns`, dry run, upload) and schema consistency (KQL output + curator columns = Terraform table and ingestion stream, in order = JSON Schema; list columns = dynamic columns) | `backend/tests/audit_envelope/test_curator.py`, `backend/tests/audit_envelope/test_schema_consistency.py` | ✅ | 11 tests |
+| 8.4 | Audit envelope hooks: ID validation; `turn.id`/`conversation.id` on every span in a turn and none outside; IDs survive the Service Bus hop (inject → extract → attach) on the same trace; log records and the console format carry turn and trace IDs; `turn_started`/`turn_completed` with outcome (`blocked_input`, `error`, …) and duration; an internal call joins the bound turn without records; the agent app uses the gateway headers, generates a turn ID without them, and returns `X-Turn-Id` on answers, on a 400 and on a handler 503 (keeping `Retry-After`) | `backend/tests/audit_envelope/test_turn_context.py` | ✅ | 24 tests |
+| 8.5 | Envelope KQL builds turn envelopes from live data | `expect_audit_envelopes_built`: `backend/audit_envelope/scripts/run_kql.py --synthetic --hours 48` runs `kql/turn_envelopes.kql` itself (not the deployed function), with turns derived from the supervisor's `Task …` logs; at least one envelope with spans | ✅ | 2026-11-01: envelopes built from live data, each with the full trace across APIM, supervisor, specialists and MCP, plus tokens, tool calls, app logs, platform logs and metrics. Needs only Log Analytics, so it runs before anything is deployed |
+| 8.6 | Turn ID echoed by the supervisor | `expect_turn_id_echoed`: one turn POSTed to `$APIM_URL/supervisor/a2a/tasks` with fresh `X-Turn-Id`/`X-Conversation-Id`; expects 200 and the same `X-Turn-Id` back | ✅ | 2026-11-01: passed after deployment |
+| 8.7 | Turn events reach Log Analytics | `expect_la_rows`: AppTraces with `event_category == 'turn'` and that turn ID has both `turn_started` and `turn_completed` | ✅ | 2026-11-01: passed after deployment |
+| 8.8 | Turn IDs on spans across Service Bus | `expect_la_rows`: spans with `turn.id` = the turn from the supervisor **and** a specialist, and `conversation.id` = the conversation | ✅ | 2026-11-01: passed after deployment |
+| 8.9 | Container console lines tagged with the turn | `expect_la_rows`: `ContainerAppConsoleLogs_CL` lines containing `[turn=<id> ` | ✅ | 2026-11-01: passed after deployment |
+| 8.10 | Envelope storage and curator deployed | `expect_audit_infra`: table `IgmTurnEnvelope_CL`, rule `dcr-<prefix>-turn-envelope`, job `caj-<prefix>-turn-curator` scheduled with its latest run `Succeeded`, and the functions `IgmTurnEnvelopes`, `IgmTurnEnvelope` and `IgmTurnTimeline` run | ✅ | 2026-11-01: passed after deployment |
+| 8.11 | Turn envelope stored by the curator | `AUDIT_ENVELOPE_WAIT=1`: `expect_la_rows` (up to 35 min) for the 8.6 turn in `IgmTurnEnvelope`, with its conversation ID and spans | ✅ | Opt-in (passed 2026-11-01): the curator writes a turn 15–25 min after it ends (15 min lag + 10 min schedule). Exercises the job, the Logs Ingestion API and the data collection rule end to end |
+
+## Open issues from the 2026-11-01 run
+
+| # | Issue | Evidence | Fix | Owner |
+|---|---|---|---|---|
+| 1 | ✅ **Resolved 2026-11-02.** **MCP tools refuse every call (503): the MCP server's kill switch fails closed.** Every HR and research answer is the supervisor's fallback (6.14, 6.27, 6.28) | Audit timeline of each failing turn (`IgmTurnTimeline`): specialist → MCP `/tools/call` 503; MCP logs `Kill switch state could not be read` with `ManagedIdentityCredential … (invalid_scope) 400` for `api://igm-pilot-agents/.default`, then `kill_switch_blocked: Disabled by kill switch (global)` (8 between 04:15 and 04:21 UTC). Sentinel raised 3 *IGM: Kill switch failing closed (state unavailable)* alerts, so detection works | The MCP identity belongs to the MCP app and holds no role on the agents app, which now requires assignment (6.32), so Entra won't issue it that token. Give the MCP identity a role on the agents app that the governance API accepts (a read-only role, not `Agent`, which would open `/openai`), or let the governance API accept the MCP audience. Stop-gap: `KILL_SWITCH_FAIL_MODE=open` on `ca-igmpilot-mcp`. **Done:** new app role `KillSwitch.Read` (Application only) on the agents app, assigned to the MCP identity (`kill_switch_reader`, `mcp_kill_switch_reader` in `infra/modules/identity/main.tf`). Default access (`00000000-…`) was tried first and refused by Entra for a service principal on an app that declares roles. `/openai` still answers 403 to MCP (no `Agent`) | Kill switch |
+| 2 | Curator job's first run failed (`InsufficientAccessError` on the Log Analytics query) | Job execution 04:00 UTC failed; 04:10 UTC and later succeeded | Role propagation delay right after `terraform apply`; the catch-up window made up for it. No action needed; expect it on a fresh deploy | Audit envelope |
 
 ## Test Framework Setup
 
@@ -190,16 +233,21 @@ An earlier run from a terminal without `AGENT_TOKEN` failed 6.15 and 6.22–6.24
 - `tests/sb_mocks.py`: Service Bus mocks shaped like the real aio SDK (an `AsyncMock` for `get_subscription_receiver` once hid a production `TypeError`)
 - Observability assertions use `caplog` on record attributes (`event_type`, `prompt_redacted`, ...), which are the AppTraces Properties that Sentinel rules and alerts query
 
+### Audit envelope (`backend/tests/audit_envelope/`)
+- A subpackage of `backend/tests` (`__init__.py`), so `backend/tests/conftest.py` applies too (`OTEL_SDK_DISABLED=true`, autouse `_reset_globals`). Its own `conftest.py` puts `backend/audit_envelope/curator` on the path and adds the `agent_env` fixture. Span tests unset `OTEL_SDK_DISABLED` for a private in-memory tracer
+- 8.5 and 8.10 need only `az` and Log Analytics Reader. 8.6–8.9 also need `AGENT_TOKEN`. Like Phase 6, Phase 8 gets one from the Azure CLI when it is not set, so **8.6 sends one real turn through APIM** whenever `az` is signed in, even before deployment
+- Optional: `AUDIT_ENVELOPE_WAIT=1` (8.11, waits up to 35 min for the curator)
+
+### Kill switch (`backend/tests/kill_switch/`)
+- Same pytest setup; runs locally with no Azure access (Phase 7)
+- Every test runs; none skip. `test_audit_envelope.py` reads the audit envelope's schema (`backend/audit_envelope/schema/`) and KQL (`infra/modules/audit_envelope/kql/`)
+
 ### End-to-end (Phase 6)
 - Needs `az login` (`AGENT_TOKEN` defaults to an Azure CLI token for `api://igm-pilot-agents`), Log Analytics Reader on `log-igmpilot`, and the `log-analytics` CLI extension
 - 6.12 expects 200 only if `AGENT_TOKEN` carries the `Agent` role (your user in `ingestion_user_ids`, signed in again), else 403; 6.32–6.34 read Entra and Azure RBAC with `az`
 - Optional: `APP_ONLY_TOKEN` (6.13), `SENTINEL_DRILL=1` (6.21, creates a real Sentinel alert), `LIMITED_TOKEN` (6.29: user in `igm-pilot-hr-agent-users`, no document group), `OUTSIDER_TOKEN` (6.31: user in no agent user group, assigned to the agents app by hand). Get extra users' tokens in a separate CLI profile: `AZURE_CONFIG_DIR=$(mktemp -d) sh -c 'az login && az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv'`
 - Not covered end to end: the MCP `storage_docs` and `key_vault` tools. No specialist calls them, MCP has internal ingress only, and the Azure CLI cannot get a token for the MCP API, so they are tested only with mocks (4.7–4.9)
 - Specialists must have at least 1 replica (`--min-replicas 1`): they pull tasks from Service Bus and have no queue-based scale rule
-
-### Kill switch (`backend/tests/kill_switch/`)
-- Same pytest setup; runs locally with no Azure access (Phase 7)
-- Every test runs; none skip
 
 ### Frontend (`frontend/src/__tests__/`)
 - `vitest` + `@testing-library/react` + `@testing-library/jest-dom`

@@ -47,6 +47,9 @@ export function useChatApi() {
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
+        // One turn of the conversation, for the audit envelope (APIM validates both).
+        "X-Conversation-Id": convId,
+        "X-Turn-Id": taskId,
       },
       body: JSON.stringify({
         task_id: taskId,

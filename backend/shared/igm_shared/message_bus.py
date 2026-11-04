@@ -27,8 +27,9 @@ Session Architecture:
   - Supervisor accepts the specific session by ID to collect replies
 
 Security and tracing:
-  - The W3C trace context is carried in each message's application properties,
-    so a request is one end-to-end trace across the bus.
+  - The W3C trace context and baggage (the conversation turn's IDs) are carried
+    in each message's application properties, so a request is one end-to-end
+    trace across the bus.
   - The delegation policy (delegation.py) is checked by the supervisor before
     publishing and again by the specialist before processing.
   - Messages never carry the user's own token. The supervisor exchanges it
@@ -81,6 +82,7 @@ from .telemetry import (
     record_task,
     security_event,
 )
+from .turn_context import attached
 
 logger = logging.getLogger(__name__)
 
@@ -901,12 +903,14 @@ class AgentWorker:
     ) -> None:
         """Authorize, handle, and reply to one task message."""
         session_id = session_id_of(session)
-        # Continue the publisher's trace so the request is one end-to-end trace.
-        with self._tracer.start_as_current_span(
-            "agent_worker.process",
-            context=_trace_context(sb_msg),
-            kind=SpanKind.CONSUMER,
-        ) as task_span:
+        # Continue the publisher's trace so the request is one end-to-end trace,
+        # with its baggage (the conversation turn's IDs) current for logs and spans.
+        with (
+            attached(_trace_context(sb_msg)),
+            self._tracer.start_as_current_span(
+                "agent_worker.process", kind=SpanKind.CONSUMER
+            ) as task_span,
+        ):
             task_span.set_attribute("task.id", task.task_id)
             task_span.set_attribute("session.id", session_id)
             task_span.set_attribute("source", task.source)

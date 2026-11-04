@@ -1,0 +1,509 @@
+# Unified Audit Envelope
+
+The pipeline produces **one audit record per conversation turn**. A turn is one user prompt and its
+answer. Each record holds everything the platform recorded for that turn: the agent trace, application
+logs and metrics, and infrastructure logs and metrics. Records are stored in the Log Analytics table
+`IgmTurnEnvelope_CL`, which Sentinel can query directly.
+
+The implementation lives in two places:
+
+- **This directory:** the curator, the schema and scripts. Tests live with the other backend tests in
+  [`backend/tests/audit_envelope/`](../tests/audit_envelope/).
+- **[`infra/modules/audit_envelope/`](../../infra/modules/audit_envelope/):** the Terraform module and the
+  KQL it deploys, called from `infra/main.tf` as `module "audit_envelope"`.
+
+It also hooks into shared code (see [Hooks in shared code](#hooks-in-shared-code)).
+
+**Status: deployed** on 2026-11-01 (Terraform module, curator image, hooks in all four
+services). Phase 8 passed 11/11 end to end, including a real turn's envelope stored by the
+curator. It is a **batch** pipeline, not a stream: an envelope is stored 15–25 minutes after
+its turn ends; `IgmTurnTimeline` and `IgmTurnEnvelopes` read the source tables live in the
+meantime.
+
+## Contents
+
+- [Data flow](#data-flow)
+- [How a turn is identified](#how-a-turn-is-identified)
+- [What a turn's envelope contains](#what-a-turns-envelope-contains)
+- [Envelope columns](#envelope-columns)
+- [The curator](#the-curator)
+- [Layout](#layout)
+- [Hooks in shared code](#hooks-in-shared-code)
+- [Testing](#testing)
+- [Deploy](#deploy)
+- [Query](#query)
+- [Operations](#operations)
+- [Troubleshooting](#troubleshooting)
+- [Verification so far](#verification-so-far)
+- [Design notes and limits](#design-notes-and-limits)
+- [Mapping to the audit design session agenda](#mapping-to-the-audit-design-session-agenda)
+
+## Data flow
+
+```text
+ EMIT TIME (live, per request)
+ ─────────────────────────────
+ SPA (api.ts)          X-Turn-Id = task_id (UUID per message), X-Conversation-Id (per chat)
+   │
+   ▼
+ Front Door + WAF      /supervisor/* -> APIM (access log: AzureDiagnostics FrontDoorAccessLog)
+   │
+   ▼
+ APIM agent.xml        kill switch; validate-jwt; X-Turn-Id kept if ^[A-Za-z0-9._:-]{1,64}$
+   │                   else a new GUID; bad X-Conversation-Id blanked; client baggage dropped;
+   │                   App Insights logs both headers (request record = GatewayCalls)
+   ▼
+ supervisor            start_turn(): turn/conversation IDs as OTel baggage; logs turn_started,
+ (agent_app)           then turn_completed {outcome, duration_ms}; X-Turn-Id on the response
+   │   └─▶ APIM /openai/*  (llm.chat / llm.embed spans with token counts)
+   │ traceparent + baggage in the message's application properties
+   ▼
+ Service Bus ═════▶ hr / research AgentWorker: attached(context) -> same trace, same turn IDs
+                      │
+                      ▼
+                    MCP POST /tools/call (tool_<name> spans) ─▶ AI Search, Bing, Key Vault, Blob
+
+ Every service: TurnSpanProcessor (spans), TurnLogFilter (logs; console "[turn=<id> trace=<id>]")
+   │
+   ▼
+ Log Analytics workspace (source tables, 30-day retention)
+   AppRequests · AppDependencies · AppTraces · AppExceptions     exact: OperationId = trace ID
+   ContainerAppConsoleLogs_CL                                    exact: [turn=<id> ...] tag
+   ContainerAppSystemLogs_CL · AzureDiagnostics · AzureMetrics   window: turn ±1 min
+   │
+ STORE TIME (batch: every 10 min, 15 min behind)
+ ───────────────────────────────────────────────
+   ▼
+ IgmTurnEnvelopes(start, end)   workspace function = kql/turn_envelopes.kql
+   │
+   ▼
+ curator job caj-igmpilot-turn-curator (Container Apps job, cron */10 * * * *)
+   window [now-15m-120m, now-15m)  ->  leftanti join: drop TurnIds already stored
+   -> trim columns to 30 KB (TruncatedColumns)  ->  add CuratedAt, CuratorVersion
+   │ Logs Ingestion API (managed identity id-igmpilot-turn-curator)
+   ▼
+ DCE dce-igmpilot-audit ─▶ DCR dcr-igmpilot-turn-envelope (stream Custom-IgmTurnEnvelope_CL)
+   │
+   ▼
+ IgmTurnEnvelope_CL (90 days interactive, 365 total)
+   ├─ IgmTurnEnvelope      latest curation per TurnId (dedup view)
+   └─ Sentinel hunting query "IGM: conversation turns with security events, failures or ..."
+
+ IgmTurnTimeline(turn_id)   live drill-down straight from the source tables (no curator lag)
+```
+
+The supervisor's reply path (specialist → Service Bus reply session → supervisor) is part of
+the same trace. The supervisor's own `/openai` calls (routing and aggregation) use its managed
+identity; their spans carry the turn IDs like every other span.
+
+## How a turn is identified
+
+| Step | Where | What happens |
+| --- | --- | --- |
+| 1 | [`frontend/src/api.ts`](../../frontend/src/api.ts) | Each message gets a new `task_id` (`crypto.randomUUID()`), sent as both the body's `task_id` and `X-Turn-Id`. `X-Conversation-Id` is the chat's ID (generated on the first message, then reused while the chat is open). Other clients may send neither. |
+| 2 | [`agent.xml`](../../infra/modules/apim/policies/agent.xml) | After the kill switch and `validate-jwt`: `X-Turn-Id` is kept when it matches `^[A-Za-z0-9._:-]{1,64}$`, otherwise replaced with a new GUID; a malformed `X-Conversation-Id` is replaced with an empty value; a client `baggage` header is deleted. APIM's App Insights diagnostic logs both headers on the backend request (`headers_to_log` in [`apim/main.tf`](../../infra/modules/apim/main.tf)). |
+| 3 | `agent_app.handle_task` | After the gateway token, user token and rate limit checks, `start_turn()` validates the IDs again (same pattern; generates a UUID if needed), binds them as baggage (`igm.turn_id`, `igm.conversation_id`) and logs `turn_started`. An internal call inside a turn joins it instead of starting a new one. |
+| 4 | everywhere | Baggage travels with the W3C trace context over HTTP and in Service Bus application properties. Spans get `turn.id` / `conversation.id`; logs get `turn_id` / `conversation_id` / `trace_id`; console lines get `[turn=<id> trace=<id>]`. |
+| 5 | `agent_app.handle_task` | When the turn ends, `turn_completed` with `outcome` and `duration_ms`. `X-Turn-Id` is on the response, success or error (HTTPException). |
+
+Both turn records are `AppTraces` rows from logger `igm.turn` with `event_category = "turn"`,
+`event_type`, `turn_id`, `conversation_id`, `caller_oid`, `client_ip`, `agent`, `task_id` (and
+`outcome`, `duration_ms` on the second). The curator builds one envelope per `turn_completed`.
+
+Outcome, set by the entry agent:
+
+| Outcome | When |
+| --- | --- |
+| `completed` | Answer returned (including the supervisor's fallback answers when no specialist answered) |
+| `blocked_input` | The prompt failed Content Safety (400) |
+| `censored_output` | The answer failed Content Safety and was replaced |
+| `killed` | Refused by the kill switch inside the agent (`a2a_tasks`, or a `KillSwitchEngaged` raised by the handler): 503 |
+| `error` | Any other exception or HTTP error leaving the turn |
+| `incomplete` | Set by the KQL, not the agent: `turn_started` but no `turn_completed` within 10 minutes |
+
+Requests refused **before** the turn starts have no envelope: APIM's kill switch and
+`validate-jwt` (401), the supervisor's gateway token or token checks (401/403) and its rate
+limit (429). APIM's own request record still has them.
+
+## What a turn's envelope contains
+
+| Asked for | Envelope columns | Source | Correlation |
+|---|---|---|---|
+| Agent trace | `Spans` (every span, every service, with attributes), `Agents`, `RoutedTo`, `ToolCalls`, `GatewayCalls`, `LlmCalls`, token counts, `SpanCount`/`FailedSpanCount` | AppRequests, AppDependencies (APIM, supervisor, specialists, MCP, `/openai`) | **exact**: trace ID |
+| Application logs | `AppLogs`, `SecurityEvents`, `Exceptions`, `PromptRedacted`/`AnswerRedacted`, `ContainerLogs` | AppTraces, AppExceptions, ContainerAppConsoleLogs_CL | **exact**: trace ID, `[turn=…]` tag |
+| Application metrics | `TotalTokens`, `PromptTokens`, `CompletionTokens`, `LlmCalls`, `DurationMs`, per-span `durationMs` | span attributes | **exact** |
+| Infra logs | `PlatformLogs` (container system events, Key Vault, AI Search, OpenAI, Service Bus), `EdgeRequests` (Front Door) | ContainerAppSystemLogs_CL, AzureDiagnostics | **window**: the resources the turn used, during the turn ±1 min |
+| Infra metrics | `PlatformMetrics` (per-app CPU/memory/replicas/restarts, APIM, Service Bus, OpenAI, Search, Key Vault) | AzureMetrics | **window**: 1-minute bins overlapping the turn |
+
+Plus the turn's identity and outcome: `TurnId`, `ConversationId`, `TraceId`, `CallerOid` (from the
+validated token), `ClientIp`, `StartedAt`/`EndedAt`, and `Outcome` (`completed`, `blocked_input`,
+`censored_output`, `killed`, `error`, or `incomplete`). The full field list is in
+[`schema/envelope.schema.json`](schema/envelope.schema.json).
+
+**Exact correlation** means the row carries the turn's trace ID or turn ID. **Window correlation**
+means the row comes from a resource the turn used, during the turn. Platform logs and metrics carry
+no request IDs, so concurrent turns share those rows, and the envelope keeps them in separate,
+clearly named columns. App metrics (AppMetrics) are deliberately not tagged with the turn ID, because
+it would be an unbounded metric dimension. Per-turn numbers come from the spans instead.
+
+## Envelope columns
+
+`IgmTurnEnvelope_CL`, in table order. Types are the Log Analytics column types
+(`local.envelope_columns` in [`main.tf`](../../infra/modules/audit_envelope/main.tf)); the
+same columns, in the same order, are produced by `turn_envelopes.kql` plus the curator, and
+described in [`envelope.schema.json`](schema/envelope.schema.json) (test 8.3 keeps the KQL,
+the Terraform list, the schema and the curator's list columns identical; the DCR stream is
+generated from the same Terraform list). Lists keep at most the item count shown, in time order.
+
+| Column | Type | Content and source |
+| --- | --- | --- |
+| `TimeGenerated` | datetime | When the turn ended (= `EndedAt`) |
+| `SchemaVersion` | string | `1.0` |
+| `TurnId` | string | `X-Turn-Id` (validated or generated by APIM, else by the agent); `turn_id` of the turn records |
+| `ConversationId` | string | `X-Conversation-Id`; empty when the client sent none or a malformed one |
+| `TraceId` | string | W3C trace ID: `OperationId` of the turn records and of every span and log of the turn |
+| `TaskId` | string | `task_id` from the request body (client-chosen, not unique) |
+| `CallerOid` | string | Entra object ID of the user, from the validated token |
+| `ClientIp` | string | First `X-Forwarded-For` hop |
+| `EntryAgent` | string | Agent that served the turn (`supervisor`) |
+| `StartedAt`, `EndedAt` | datetime | `turn_started` / `turn_completed` times; for an incomplete turn `EndedAt` = start + 10 min |
+| `DurationMs` | real | `duration_ms` measured by the entry agent; `EndedAt - StartedAt` when absent |
+| `Outcome` | string | See [the outcomes](#how-a-turn-is-identified) |
+| `Agents` | dynamic | App Insights roles in the trace (`igm-pilot.supervisor`, `igm-pilot.specialist-hr`, `igm-pilot.specialist-research`, `igm-pilot.mcp-server`) |
+| `RoutedTo` | string | `targets` attribute of the `supervisor.route` span, e.g. `hr,research` |
+| `LlmCalls` | int | Count of `llm.chat` and `llm.embed` spans |
+| `PromptTokens`, `CompletionTokens` | long | Sum of `llm.tokens.prompt` / `llm.tokens.completion` over `llm.chat` spans |
+| `TotalTokens` | long | Sum of `llm.tokens.total` over chat and embedding spans |
+| `SpanCount`, `FailedSpanCount` | int | Spans in the trace; spans with `Success == false` |
+| `SecurityEventCount` | int | Length of `SecurityEvents` (so at most 50) |
+| `ExceptionCount` | int | Length of `Exceptions` (at most 50) |
+| `PromptRedacted` | string | `prompt_redacted` of the entry agent's "Task ... from" log |
+| `AnswerRedacted` | string | `answer_redacted` of its "Task ... answered" log (the replacement text if the answer was censored) |
+| `ToolCalls` | dynamic (50) | `tool_*` spans: `time`, `tool`, `durationMs`, `success`, `resultCount` |
+| `GatewayCalls` | dynamic (50) | APIM request records (role `apim-*`): `time`, `name`, `durationMs`, `resultCode`, `apimRequestId`, `api` |
+| `Spans` | dynamic (500) | Every span of the trace (AppRequests, AppDependencies): `time`, `kind`, `role`, `name`, `spanId`, `parentId`, `durationMs`, `success`, `resultCode`, `target`, `attributes` |
+| `AppLogs` | dynamic (300) | AppTraces of the trace: `time`, `role`, `severity`, `message`, `properties` (code location and the turn IDs removed) |
+| `SecurityEvents` | dynamic (50) | AppTraces with `event_category = security` (content safety, delegation, authorization, `kill_switch_blocked`, ...): `time`, `role`, `eventType`, `reason`, `severity` |
+| `Exceptions` | dynamic (50) | AppExceptions of the trace: `time`, `role`, `type`, `message`, `problemId` |
+| `ContainerLogs` | dynamic (300) | ContainerAppConsoleLogs_CL lines tagged `[turn=<TurnId> ...]`: `time`, `app`, `revision`, `replica`, `stream`, `log` |
+| `Replicas` | dynamic | Container replicas (`ContainerGroupName_s`) that logged for the turn |
+| `PlatformLogs` | dynamic (200) | Window: ContainerAppSystemLogs_CL of the apps in the trace, and AzureDiagnostics from Key Vault, AI Search, Azure OpenAI and Service Bus: `time`, `source`, `resource`, `operation`, `result`, `detail`, `correlationId` |
+| `PlatformMetrics` | dynamic (200) | Window: AzureMetrics (1-minute bins overlapping the turn) of the apps in the trace, APIM, Service Bus, Azure OpenAI, AI Search, Key Vault, summarized per resource and metric: `maximum`, `average`, `total`, `bins` |
+| `EdgeRequests` | dynamic (10) | Window: Front Door access log entries for `/supervisor/` from the turn's `ClientIp`: `time`, `uri`, `status`, `trackingReference`, `wafAction` |
+| `CuratedAt` | datetime | When the curator ran (added by the curator) |
+| `CuratorVersion` | string | `1.0` (added by the curator) |
+| `TruncatedColumns` | dynamic | Columns the curator trimmed, as `Column:kept/total` (text columns by name); empty when complete |
+
+## The curator
+
+[`curator/curator.py`](curator/curator.py) runs as the Container Apps job
+`caj-igmpilot-turn-curator` (cron `*/10 * * * *` UTC, one replica, 0.25 vCPU / 0.5 GiB, 600 s
+timeout, 1 retry), with its own user-assigned identity `id-igmpilot-turn-curator`. Each run:
+
+1. **Window.** `end = now - LAG_MINUTES` (15), `start = end - CATCHUP_MINUTES` (120): the turns
+   that **ended** between 2 h 15 min and 15 min ago. The lag lets platform logs and metrics
+   arrive; the 2-hour span lets a run catch up after missed or failed runs.
+2. **Query.** `IgmTurnEnvelopes(start, end)` with a `leftanti` join on `TurnId` against
+   `IgmTurnEnvelope_CL` rows whose `TimeGenerated` is within `[start - 1h, end + 1h]`, so turns
+   already stored are skipped. Runs through the Log Analytics query API (`LogsQueryClient`,
+   role Log Analytics Reader on the workspace); a partial result fails the run.
+3. **Shape.** Dates to ISO 8601, list columns returned as JSON text parsed back into lists,
+   `CuratedAt` and `CuratorVersion` added.
+4. **Trim.** Any list column whose JSON exceeds 30,000 bytes (Log Analytics truncates values
+   above 32 KB) keeps its longest prefix that fits, and is recorded in `TruncatedColumns` as
+   `Column:kept/total`. `PromptRedacted` / `AnswerRedacted` are cut at 30,000 bytes the same way.
+5. **Upload.** Logs Ingestion API (`LogsIngestionClient`, which splits batches under the 1 MB
+   request limit) to the data collection endpoint `dce-igmpilot-audit`, rule
+   `dcr-igmpilot-turn-envelope`, stream `Custom-IgmTurnEnvelope_CL` (role Monitoring Metrics
+   Publisher on the rule). The rule's transform is `source` (no change).
+
+It logs one line per run, `Window <start> .. <end>: N new envelope(s), M trimmed`, then
+`Uploaded N envelope(s) to IgmTurnEnvelope_CL`. Nothing is uploaded when there is nothing new.
+
+| Environment variable | Default | Set by Terraform to |
+| --- | --- | --- |
+| `LOG_ANALYTICS_WORKSPACE_ID` | required | Workspace (customer) ID |
+| `LOGS_INGESTION_ENDPOINT` | required (not for `--dry-run`) | The DCE's logs ingestion endpoint |
+| `DCR_IMMUTABLE_ID` | required (not for `--dry-run`) | The DCR's immutable ID |
+| `DCR_STREAM_NAME` | `Custom-IgmTurnEnvelope_CL` | same |
+| `ENVELOPE_FUNCTION` | `IgmTurnEnvelopes` | not set |
+| `LAG_MINUTES` | `15` | `curator_lag_minutes` |
+| `CATCHUP_MINUTES` | `120` | `curator_catchup_minutes` |
+| `AZURE_CLIENT_ID` | none | The job identity's client ID (`DefaultAzureCredential`) |
+
+Options: `--dry-run` prints the envelopes as JSON lines and uploads nothing; `--start` and
+`--end` (ISO 8601, both required together) replace the window, for backfill. The Logs Ingestion
+API rejects `TimeGenerated` values more than 2 days old, so backfill is limited to that.
+
+The image ([`curator/Dockerfile`](curator/Dockerfile)): `python:3.11-slim`, the three packages
+of [`requirements.txt`](curator/requirements.txt) (`azure-identity`, `azure-monitor-query`,
+`azure-monitor-ingestion`), `curator.py`, run as `nobody`. It is built from this folder only,
+as `audit/turn-curator` in `crigmpilot` (`make acr-build`); `make rollout` points the job at the
+new tag. Terraform's default image is `crigmpilot.azurecr.io/audit/turn-curator:latest`.
+
+## Layout
+
+| Path | What |
+|---|---|
+| [`infra/modules/audit_envelope/`](../../infra/modules/audit_envelope/) | Custom table, data collection endpoint and rule, the three workspace functions, a Sentinel hunting query, the curator job and its identity and roles, and per-container-app metrics plus OpenAI `RequestResponse` diagnostic settings |
+| [`…/audit_envelope/kql/turn_envelopes.kql`](../../infra/modules/audit_envelope/kql/turn_envelopes.kql) | `IgmTurnEnvelopes(start, end)`: assembles envelopes from the source tables. This is the single definition: the curator runs it, and people can too |
+| [`…/audit_envelope/kql/turn_timeline.kql`](../../infra/modules/audit_envelope/kql/turn_timeline.kql) | `IgmTurnTimeline(turn_id, lookback = 1d)`: a live, time-ordered drill-down for one turn (requests, dependencies, logs, exceptions, console lines), with no curator lag |
+| [`…/audit_envelope/kql/turn_envelope_latest.kql`](../../infra/modules/audit_envelope/kql/turn_envelope_latest.kql) | `IgmTurnEnvelope`: the stored envelopes, one per turn (latest curation) |
+| [`curator/`](curator/) | The curator job (Python, Dockerfile): window → query → trim to the column size limit → Logs Ingestion API |
+| [`schema/envelope.schema.json`](schema/envelope.schema.json) | Envelope schema for consumers |
+| [`scripts/run_kql.py`](scripts/run_kql.py) | Runs the envelope KQL file (not the deployed function) against a workspace with `az monitor log-analytics query`: `--workspace <customer id>` (required), `--hours` (default 24), `--synthetic` derives turns from the supervisor's "Task ..." logs (turn ID = trace ID), `--full` prints whole envelopes instead of a summary with list lengths. Check 8.5 uses it (`--hours 48 --synthetic`) |
+| [`backend/tests/audit_envelope/`](../tests/audit_envelope/) | Pytest files for turn context, the curator and schema consistency, next to the other backend tests. Run by `scripts/test.sh` Phase 8 |
+
+## Hooks in shared code
+
+| File | What |
+|---|---|
+| [`backend/shared/igm_shared/turn_context.py`](../shared/igm_shared/turn_context.py) | Turn IDs as OTel baggage; `TurnSpanProcessor` stamps `turn.id`/`conversation.id` on every span, `TurnLogFilter` stamps logs and console lines, `start_turn()` logs `turn_started`/`turn_completed` with outcome and duration |
+| [`backend/shared/igm_shared/telemetry.py`](../shared/igm_shared/telemetry.py) | Registers the span processor and log filter; console format `[turn=<id> trace=<id>]` |
+| [`backend/shared/igm_shared/agent_app.py`](../shared/igm_shared/agent_app.py) | `handle_task` starts the turn from `X-Turn-Id`/`X-Conversation-Id` (after the gateway, token and rate limit checks), sets the outcome (`blocked_input`, `censored_output`, `killed` for kill switch refusals, `error`) and returns `X-Turn-Id`, also on `HTTPException` error responses (`_turn_id_on_errors`) |
+| [`backend/shared/igm_shared/message_bus.py`](../shared/igm_shared/message_bus.py) | `AgentWorker._process` attaches the extracted context, so the turn's baggage reaches the specialist's logs and child spans (before, only the trace crossed Service Bus) |
+| [`frontend/src/api.ts`](../../frontend/src/api.ts) | The SPA sends `X-Conversation-Id` and `X-Turn-Id` (its per-message task ID) |
+| [`infra/modules/apim/policies/agent.xml`](../../infra/modules/apim/policies/agent.xml) | Validates or generates `X-Turn-Id`, blanks a malformed `X-Conversation-Id`, drops client `baggage` |
+| [`infra/modules/apim/main.tf`](../../infra/modules/apim/main.tf) | APIM's App Insights diagnostic logs both headers |
+| [`infra/main.tf`](../../infra/main.tf) | `module "audit_envelope"` |
+
+## Testing
+
+All checks are Phase 8 of [`scripts/test.sh`](../../scripts/test.sh) (`./scripts/test.sh phase8`),
+documented with results in [`test-plan.md`](../../test-plan.md#phase-8-unified-audit-envelope):
+
+| Check | What |
+|---|---|
+| 8.1–8.2 | Ruff lint and format of `backend/audit_envelope` and its tests; `terraform fmt -check` of the module |
+| 8.3 | Curator (8 tests: window, query skips stored turns, record shaping, list and text trimming, dry run, upload, nothing to upload) and schema consistency (3 tests) |
+| 8.4 | Turn context hooks (24 tests: IDs on spans and logs, baggage across Service Bus, turn events with outcome, `X-Turn-Id` on answers and errors) |
+| 8.5 | `run_kql.py --hours 48 --synthetic` builds envelopes with spans from live data (needs only Log Analytics) |
+| 8.6 | One real turn through APIM (`What is the PTO policy?`, fresh `X-Turn-Id` and `X-Conversation-Id`): 200 and the same `X-Turn-Id` back |
+| 8.7–8.9 | That turn in Log Analytics: `turn_started` and `turn_completed`; `turn.id` on spans in the supervisor and a specialist, and `conversation.id`; console lines with `[turn=<id> ` |
+| 8.10 | Table `IgmTurnEnvelope_CL`, rule `dcr-igmpilot-turn-envelope`, job with a Schedule trigger whose latest run succeeded, and the three functions run |
+| 8.11 | Opt-in (`AUDIT_ENVELOPE_WAIT=1`, waits up to 35 min): `IgmTurnEnvelope` has that turn with its conversation ID and spans |
+
+8.6–8.9 and 8.11 need `AGENT_TOKEN` (taken from `az account get-access-token --resource
+api://igm-pilot-agents` when unset); 8.5 and 8.7–8.11 need the `log-analytics` CLI extension
+and read access to `log-igmpilot`. Overrides: `APIM_URL`, `RESOURCE_GROUP`, `NAME_PREFIX`,
+`LOG_ANALYTICS_WORKSPACE`. Locally, `pytest backend/tests/audit_envelope` runs all 35 tests.
+
+## Deploy
+
+Run from the repo root. Order matters: the curator job needs its image in the registry, and
+the service images need the kill switch's governance API (deployed together with this module).
+
+```bash
+# 1. Run the local phases.
+for p in phase1 phase2 phase3 phase4 phase5 phase7 phase8; do ./scripts/test.sh $p; done
+
+# 2. Infrastructure first: the new images need the kill switch's APIM governance API.
+#    Review the plan: it contains whatever else is uncommitted in infra/.
+make tf-plan                                  # terraform -chdir=infra plan
+bash infra/tf-script.sh --init --foreground   # init (new module) + unattended apply with the
+                                              # environment's IDs; log in infra/tf-apply.log
+                                              # (works from any directory; --help for usage)
+
+# 3. Build and roll out the four service images and the curator job, then the SPA.
+#    acr-build also builds audit/turn-curator; rollout points the job at the new tag.
+make acr-build rollout min-replicas deploy-frontend
+
+# 4. Verify end to end (Phase 8). AUDIT_ENVELOPE_WAIT=1 also waits about 30 min for the stored record.
+AUDIT_ENVELOPE_WAIT=1 ./scripts/test.sh phase8
+```
+
+Without `--foreground`, `tf-script.sh` returns at once and applies in the background
+(`tail -f infra/tf-apply.log`). The module creates 17 resources: the table, DCE, DCR, three
+functions, the hunting query, the curator identity and its three role assignments, the job,
+per-app metric diagnostic settings for the four container apps, and the Azure OpenAI
+`RequestResponse` diagnostic setting.
+
+If the job's first scheduled run comes before the image is pushed, it fails to pull; and right
+after the apply its first run may fail with `InsufficientAccessError` while the new role
+assignments propagate (see [Troubleshooting](#troubleshooting)). Both heal on later runs: the
+2-hour catch-up window covers the missed turns.
+
+## Query
+
+```kusto
+// Stored envelopes (Sentinel or Log Analytics)
+IgmTurnEnvelope | where TimeGenerated > ago(1d) | project TimeGenerated, TurnId, CallerOid, Outcome, DurationMs, TotalTokens, RoutedTo
+
+// One turn, live (the turn ID is the X-Turn-Id response header); older than a day: add a lookback
+IgmTurnTimeline("3f2a9c1e-…")
+IgmTurnTimeline("3f2a9c1e-…", 7d)
+
+// Everything for one conversation
+IgmTurnEnvelope | where ConversationId == "…" | order by StartedAt asc
+
+// Ad hoc assembly for any window, before the curator has run
+IgmTurnEnvelopes(ago(2h), now())
+
+// Turns that did not complete normally
+IgmTurnEnvelope | where TimeGenerated > ago(7d) and Outcome != "completed"
+| summarize Turns = count() by Outcome, bin(TimeGenerated, 1d)
+
+// Kill switch refusals inside turns
+IgmTurnEnvelope | where TimeGenerated > ago(7d)
+| mv-expand e = SecurityEvents | where tostring(e.eventType) == "kill_switch_blocked"
+| project TimeGenerated, TurnId, Outcome, Role = tostring(e.role), Reason = tostring(e.reason)
+
+// Tokens per user per day
+IgmTurnEnvelope | where TimeGenerated > ago(30d)
+| summarize Turns = count(), Tokens = sum(TotalTokens), AvgMs = avg(DurationMs) by CallerOid, bin(TimeGenerated, 1d)
+
+// The slowest spans of one turn
+IgmTurnEnvelope | where TurnId == "…"
+| mv-expand s = Spans | project Role = tostring(s.role), Name = tostring(s.name), Ms = todouble(s.durationMs), Success = tobool(s.success)
+| top 10 by Ms
+
+// Tool calls and their results
+IgmTurnEnvelope | where TimeGenerated > ago(1d)
+| mv-expand t = ToolCalls | summarize Calls = count(), Failed = countif(tobool(t.success) == false) by Tool = tostring(t.tool)
+
+// Envelopes that are not complete (trimmed columns)
+IgmTurnEnvelope | where array_length(TruncatedColumns) > 0 | project TimeGenerated, TurnId, TruncatedColumns
+
+// Curator runs (its console lines)
+ContainerAppConsoleLogs_CL | where TimeGenerated > ago(1d) and Log_s has "igm.turn_curator"
+| project TimeGenerated, Log_s | order by TimeGenerated desc
+```
+
+Use `IgmTurnEnvelope` (one row per turn), not the raw `IgmTurnEnvelope_CL`, which can hold two
+rows for a turn. The Sentinel hunting query *IGM: conversation turns with security events,
+failures or blocked content* (Sentinel > Hunting) lists turns with security events, exceptions
+or failed spans, or with outcome `blocked_input`, `censored_output`, `error` or `incomplete`.
+`killed` is not in that list, but a turn refused by the kill switch in-app carries its
+`kill_switch_blocked` event, so `SecurityEventCount > 0` includes it.
+
+## Operations
+
+All commands use the defaults `rg-igm-architecture-design` and prefix `igmpilot`.
+
+```bash
+# Run the curator now (outside its schedule), then list executions and their status
+az containerapp job start -n caj-igmpilot-turn-curator -g rg-igm-architecture-design
+az containerapp job execution list -n caj-igmpilot-turn-curator -g rg-igm-architecture-design \
+    --query "sort_by([], &properties.startTime)[].{name:name, status:properties.status, start:properties.startTime}" -o table
+
+# The job's settings (image, schedule, environment)
+az containerapp job show -n caj-igmpilot-turn-curator -g rg-igm-architecture-design \
+    --query "{image:properties.template.containers[0].image, cron:properties.configuration.scheduleTriggerConfig.cronExpression, env:properties.template.containers[0].env}"
+
+# Preview what the next run would store, from a workstation (needs Log Analytics Reader)
+export LOG_ANALYTICS_WORKSPACE_ID=$(az monitor log-analytics workspace show \
+    -g rg-igm-architecture-design -n log-igmpilot --query customerId -o tsv)
+python backend/audit_envelope/curator/curator.py --dry-run
+
+# Backfill a window (at most 2 days back). Uploading from a workstation also needs
+# LOGS_INGESTION_ENDPOINT, DCR_IMMUTABLE_ID (see the job's env above) and Monitoring Metrics
+# Publisher on the DCR, which Terraform grants only to the job's identity.
+python backend/audit_envelope/curator/curator.py --start 2026-11-01T00:00:00Z --end 2026-11-01T06:00:00Z
+
+# Try a change to the envelope KQL before applying it
+python backend/audit_envelope/scripts/run_kql.py --workspace "$LOG_ANALYTICS_WORKSPACE_ID" --hours 24
+```
+
+Running the curator locally needs `pip install -r backend/audit_envelope/curator/requirements.txt`.
+Change the schedule, lag, window or retention with the module variables `curator_schedule`,
+`curator_lag_minutes`, `curator_catchup_minutes`, `envelope_retention_days` and
+`envelope_total_retention_days`. Adding a column means changing four places in step (the KQL
+`project`, `local.envelope_columns`, the JSON Schema and, for lists, `LIST_COLUMNS` in the
+curator); 8.3 fails until they agree. Bump `SchemaVersion` in the KQL when you do.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| A job execution fails with `InsufficientAccessError` on the query (seen on the first run after the 2026-11-01 deploy, 04:00 UTC) | The curator's Log Analytics Reader role had not propagated yet | None: later runs succeed (04:10 UTC onwards did) and the 2-hour window catches up. Expect it on a fresh deploy |
+| Execution fails to start / image pull error | `audit/turn-curator` not pushed, or the job's identity has no AcrPull yet | `make acr-build rollout`; wait for role propagation |
+| Upload fails with 403 | Monitoring Metrics Publisher on the DCR missing or not yet propagated (also when uploading from a workstation) | Check `curator_ingest`; wait, or use `--dry-run` locally |
+| No envelope 25 minutes after a turn | The turn has no `turn_completed` yet (still running, or it will appear as `incomplete` about 25 min after it started), the job is not running, or the turn never started (refused before the turn, see [above](#how-a-turn-is-identified)) | Check `AppTraces \| where Properties.event_category == "turn" and Properties.turn_id == "<id>"`, then the job executions; `IgmTurnTimeline("<id>")` shows the live data |
+| `IgmTurnTimeline` returns nothing for a turn older than a day | Default `lookback` is `1d` | Pass a longer one: `IgmTurnTimeline("<id>", 7d)` |
+| `Spans` empty, or only the supervisor's | Trace ID missing on the turn records, or the specialist ran a stale image without the hooks | Roll out current images (`make acr-build rollout`); check 8.8 |
+| `ConversationId` empty | The client sent no or a malformed `X-Conversation-Id` (curl, scripts) | Expected; the SPA always sends one |
+| `TruncatedColumns` not empty | A column exceeded 30 KB (very long turns) | The full detail is still in the source tables for 30 days: `IgmTurnTimeline` or `TraceId` |
+| `EdgeRequests` always empty | No Front Door access log rows in the workspace | Check the `ds-igmpilot-frontdoor` diagnostic setting and that requests come through Front Door |
+| A turn appears twice in `IgmTurnEnvelope_CL` | A run started before the previous run's rows were queryable | Query `IgmTurnEnvelope` (latest per turn) |
+| Backfill rejected | `TimeGenerated` older than 2 days | Not possible through Logs Ingestion; use `IgmTurnEnvelopes(start, end)` while the source tables still hold the data |
+
+## Verification so far
+
+Results are recorded per check in [`test-plan.md`](../../test-plan.md#phase-8-unified-audit-envelope).
+In short:
+
+- Deployed 2026-11-01: `terraform apply` (17 resources in `module.audit_envelope`, plus in-place
+  updates to the APIM agent policy and diagnostic) at about 03:5x UTC, `make acr-build`
+  (including the curator) and `make rollout` by 04:10 UTC.
+- Phase 8, 2026-11-01 ~04:13–04:43 UTC: **11 of 11 passed**, including 8.11: the curator
+  stored the 8.6 turn's envelope, with its conversation ID and spans, in `IgmTurnEnvelope_CL`.
+- The curator's first scheduled run (04:00 UTC) failed with `InsufficientAccessError` (role
+  propagation); every run from 04:10 UTC succeeded.
+- Before deployment, 8.5 already built 16 envelopes from the live workspace, each with the full
+  trace across APIM, the supervisor, the specialists and MCP, plus tokens, tool calls, app logs,
+  platform logs and metrics.
+- The envelope also diagnosed the 2026-11-01 kill switch incident: the failing turns'
+  `IgmTurnTimeline` showed MCP `/tools/call` answering 503 because the MCP server's kill switch
+  failed closed (see [`backend/kill_switch/README.md`](../kill_switch/README.md#troubleshooting)).
+- `pytest backend/tests` passes with both features in place (432 tests).
+
+## Design notes and limits
+
+- **Lag:** an envelope is written 15–25 min after its turn ends. The 15 min lets platform logs and
+  metrics arrive, and the job runs every 10 min. The audit agenda agreed that lag is acceptable.
+  `IgmTurnTimeline` and `IgmTurnEnvelopes` give immediate access from the source tables.
+- **Catch-up and duplicates:** each run covers 2 h and skips turns already stored, so missed runs are
+  caught up. A turn can be written twice if a run starts before the previous run's rows are
+  queryable, and `IgmTurnEnvelope` keeps the latest. For backfill, run
+  `curator.py --start … --end …` (Logs Ingestion accepts data at most 2 days old).
+- **Size:** each list column is capped in the KQL (`Spans` 500, `AppLogs` and `ContainerLogs`
+  300, `PlatformLogs` and `PlatformMetrics` 200, `ToolCalls`, `GatewayCalls`, `SecurityEvents`
+  and `Exceptions` 50, `EdgeRequests` 10) and trimmed by the curator to 30 KB, under Log
+  Analytics' 32 KB value limit. Trimmed columns are listed in `TruncatedColumns`, so an envelope
+  never silently claims to be complete. The KQL caps are not recorded there; the counts
+  (`SpanCount`, ...) are computed before the cap, except `SecurityEventCount` and
+  `ExceptionCount`, which are list lengths. A 46-span turn is about 19 KB of spans.
+- **Incomplete turns:** a turn with `turn_started` but no `turn_completed` after 10 min (crashed
+  replica, timeout; the supervisor waits about 2 minutes for replies) is stored with
+  `Outcome = incomplete` and `EndedAt` = start + 10 min, by the first run whose window covers
+  that time (about 25 minutes after the start). If a `turn_completed` arrives later, it is not
+  stored: the turn is already in the table.
+- **Batch, not streaming:** nothing is pushed per turn; the job runs every 10 minutes and
+  writes whatever ended in its window. For alerting on the live signal, query the source
+  tables (Sentinel rules on `AppTraces` already do).
+- **APIM-level refusals:** a request stopped by APIM (kill switch, `validate-jwt`) or by the
+  supervisor's gateway, token or rate limit checks never starts a turn, so it has no envelope.
+- **Retention:** 90 days interactive, 365 total (`envelope_retention_days`,
+  `envelope_total_retention_days`). The source tables keep the workspace's 30 days, so the envelope
+  is the long-lived record.
+- **Integrity:**
+  - Turn IDs are correlation IDs, not identity. `CallerOid` always comes from the validated token.
+  - APIM does not reject malformed IDs: it replaces a malformed `X-Turn-Id` with a new GUID,
+    blanks a malformed `X-Conversation-Id`, and drops client `baggage`. A client can still
+    choose any well-formed ID, including one already used; `TraceId` and `StartedAt` tell
+    such turns apart, and `IgmTurnEnvelope` keeps one row per `TurnId`.
+  - A client can still send its own `traceparent`, and APIM continues it. Reusing one across requests
+    would merge traces. Turn events and spans carry `turn.id` as well, so this is detectable. Stripping
+    `traceparent` at Front Door would prevent it (not done here).
+- **Privacy:** prompts and answers appear only in redacted form, the same as the existing
+  conversation logs. Span attributes include `caller.groups` (group object IDs), as today.
+- **Gaps in the platform's own logs:**
+  - The APIM Consumption tier exports no GatewayLogs; APIM's App Insights records cover it instead.
+  - No Front Door access logs were present in the workspace, so `EdgeRequests` stays empty until
+    they flow.
+  - Azure OpenAI `RequestResponse` logs carry no trace ID, so they are window-correlated.
+
+## Mapping to the audit design session agenda
+
+| Agenda topic | Answer in this implementation |
+|---|---|
+| 1. What is an envelope | One per **conversation turn**, a level above spans and below the session. Lag is allowed |
+| 2. Auditable touchpoints | APIM, supervisor, Service Bus, specialists, MCP tools, `/openai`, Content Safety, Key Vault, AI Search, containers, Front Door |
+| 3. Event model | `turn_started` and `turn_completed` events, plus [`schema/envelope.schema.json`](schema/envelope.schema.json) (common fields plus per-category lists) |
+| 4. Envelope writers | Emit time: `igm_shared` (shared SDK) and the APIM policy. Store time: the central curator job |
+| 5. Governance fields | Caller from the token; turn and conversation IDs from APIM-validated headers; outcome from the entry agent. Manifest fields are not yet included |
+| 6. Consumers | Sentinel (same workspace, hunting query); the schema for others (for example Purview) |
+| 7. Correlation | `conversation_id` → `turn_id` → `trace_id` → span. Carried by W3C trace context plus baggage over HTTP and Service Bus |
+| 8. Native logs | The envelope is the curated record; native tables remain the diagnostic detail, reachable through `TraceId` or `IgmTurnTimeline` |
+| 9. Delivery and storage | Logs Ingestion API → `IgmTurnEnvelope_CL`; job retry, 2 h catch-up, dedup view |
+| 10. Gateway Control Manifest | Partly: the kill switch now has an agent manifest ([`agent_manifest.json`](../kill_switch/igm_kill_switch/data/agent_manifest.json), `schema_version` 0.1), but the envelope does not record it yet. Next: `ManifestVersion` and `PolicyVersion` (for example the kill switch state version in force) columns, envelope schema version 1.1 |

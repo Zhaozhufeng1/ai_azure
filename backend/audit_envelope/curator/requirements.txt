@@ -1,0 +1,3 @@
+azure-identity>=1.17
+azure-monitor-query>=1.4
+azure-monitor-ingestion>=1.0.4

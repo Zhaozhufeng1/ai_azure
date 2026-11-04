@@ -1,0 +1,235 @@
+// IgmTurnEnvelopes(start:datetime, end:datetime)
+//
+// One Unified Audit Envelope per conversation turn that ended in [start, end).
+// Saved as a workspace function by infra/modules/audit_envelope; the curator job
+// runs it and stores the rows in IgmTurnEnvelope_CL. Same columns as that
+// table (see backend/audit_envelope/schema/envelope.schema.json).
+//
+// Correlation:
+//   exact  - rows of the turn's trace (OperationId: APIM, every agent, MCP, the
+//            /openai calls, across Service Bus) and console lines tagged
+//            `[turn=<id> ...]`.
+//   window - platform logs and metrics of the resources the turn used, during
+//            [StartedAt - skew, EndedAt + skew]. Concurrent turns share them.
+//
+// A turn that started but never completed (crashed replica, lost reply) is
+// reported once `lookback` has passed, with Outcome "incomplete".
+let lookback = 10m;     // longer than any turn (the supervisor waits ~2 min for replies)
+let skew = 1m;          // clock skew between services, and 1-minute metric bins
+let rowsFrom = start - lookback - skew;
+let rowsTo = end + skew;
+// ---- turn events (begin) ----
+let turnEvents = AppTraces
+    | where TimeGenerated between (rowsFrom .. rowsTo)
+    | where tostring(Properties.event_category) == "turn"
+    | extend TurnId = tostring(Properties.turn_id), EventType = tostring(Properties.event_type);
+// ---- turn events (end) ----
+let turns = turnEvents
+    | summarize
+        StartedAt = minif(TimeGenerated, EventType == "turn_started"),
+        CompletedAt = maxif(TimeGenerated, EventType == "turn_completed"),
+        Outcome = take_anyif(tostring(Properties.outcome), EventType == "turn_completed"),
+        ReportedDurationMs = take_anyif(todouble(Properties.duration_ms), EventType == "turn_completed"),
+        ConversationId = take_anyif(tostring(Properties.conversation_id), isnotempty(tostring(Properties.conversation_id))),
+        CallerOid = take_any(tostring(Properties.caller_oid)),
+        ClientIp = take_any(tostring(Properties.client_ip)),
+        EntryAgent = take_any(tostring(Properties.agent)),
+        TaskId = take_any(tostring(Properties.task_id)),
+        TraceId = take_any(OperationId)
+        by TurnId
+    | where isnotempty(TurnId)
+    | where (isnotnull(CompletedAt) and CompletedAt >= start and CompletedAt < end)
+        or (isnull(CompletedAt) and StartedAt >= start - lookback and StartedAt < end - lookback)
+    | extend Outcome = iff(isnull(CompletedAt), "incomplete", Outcome)
+    | extend StartedAt = coalesce(StartedAt, CompletedAt)
+    | extend EndedAt = coalesce(CompletedAt, StartedAt + lookback);
+let traceIds = toscalar(turns | summarize make_set(TraceId));
+let turnIds = toscalar(turns | summarize make_set(TurnId));
+// Time windows, joined on a constant key (joins allow only equality) and filtered.
+let windows = turns | project TurnId, From = StartedAt - skew, To = EndedAt + skew, ClientIp, Window = 1;
+// Container app short name ("hr") of an App Insights role.
+let appOf = (role: string) {
+    case(
+        role == "igm-pilot.supervisor", "supervisor",
+        role == "igm-pilot.specialist-hr", "hr",
+        role == "igm-pilot.specialist-research", "research",
+        role == "igm-pilot.mcp-server", "mcp",
+        "")
+};
+// ---- exact: the agent trace (every span of the turn's trace) ----
+let spans = union
+    (AppRequests
+        | where TimeGenerated between (rowsFrom .. rowsTo) and OperationId in (traceIds)
+        | project TraceId = OperationId, TimeGenerated, Kind = "request", Role = AppRoleName, Name,
+                  SpanId = Id, ParentId, DurationMs, Success, ResultCode, Target = Url, Properties),
+    (AppDependencies
+        | where TimeGenerated between (rowsFrom .. rowsTo) and OperationId in (traceIds)
+        | project TraceId = OperationId, TimeGenerated, Kind = "dependency", Role = AppRoleName, Name,
+                  SpanId = Id, ParentId, DurationMs, Success, ResultCode, Target, Properties)
+    | extend Attributes = bag_remove_keys(Properties, dynamic(["_MS.ResourceAttributeId", "turn.id", "conversation.id"]));
+let agentTrace = spans
+    | summarize
+        Agents = make_set_if(Role, Role startswith "igm-pilot."),
+        Apps = make_set_if(appOf(Role), isnotempty(appOf(Role))),
+        SpanCount = count(),
+        FailedSpanCount = countif(Success == false),
+        LlmCalls = countif(Name in ("llm.chat", "llm.embed")),
+        PromptTokens = sumif(tolong(Attributes["llm.tokens.prompt"]), Name == "llm.chat"),
+        CompletionTokens = sumif(tolong(Attributes["llm.tokens.completion"]), Name == "llm.chat"),
+        TotalTokens = sumif(tolong(Attributes["llm.tokens.total"]), Name in ("llm.chat", "llm.embed")),
+        RoutedTo = take_anyif(tostring(Attributes.targets), Name == "supervisor.route"),
+        ToolCalls = make_list_if(
+            bag_pack("time", TimeGenerated, "tool", tostring(Attributes["tool.name"]), "durationMs", DurationMs,
+                     "success", Success, "resultCount", toint(Attributes["result.count"])),
+            Name startswith "tool_", 50),
+        GatewayCalls = make_list_if(
+            bag_pack("time", TimeGenerated, "name", Name, "durationMs", DurationMs, "resultCode", ResultCode,
+                     "apimRequestId", tostring(Properties["Request Id"]), "api", tostring(Properties["API Name"])),
+            Role startswith "apim-" and Kind == "request", 50),
+        Spans = make_list(
+            bag_pack("time", TimeGenerated, "kind", Kind, "role", Role, "name", Name, "spanId", SpanId,
+                     "parentId", ParentId, "durationMs", DurationMs, "success", Success,
+                     "resultCode", ResultCode, "target", Target, "attributes", Attributes),
+            500)
+        by TraceId;
+// ---- exact: application logs, security events, exceptions ----
+let appLogs = AppTraces
+    | where TimeGenerated between (rowsFrom .. rowsTo) and OperationId in (traceIds)
+    | extend Category = tostring(Properties.event_category)
+    | summarize
+        AppLogs = make_list(
+            bag_pack("time", TimeGenerated, "role", AppRoleName, "severity", SeverityLevel, "message", Message,
+                     "properties", bag_remove_keys(Properties, dynamic(["code.file.path", "code.function.name",
+                         "code.line.number", "_MS.ResourceAttributeId", "turn_id", "conversation_id", "trace_id"]))),
+            300),
+        SecurityEvents = make_list_if(
+            bag_pack("time", TimeGenerated, "role", AppRoleName, "eventType", tostring(Properties.event_type),
+                     "reason", tostring(Properties.reason), "severity", SeverityLevel),
+            Category == "security", 50),
+        // The entry agent's own records ("Task <id> from ..." / "Task <id> answered").
+        PromptRedacted = take_anyif(tostring(Properties.prompt_redacted), Category == "conversation" and Message startswith "Task "),
+        AnswerRedacted = take_anyif(tostring(Properties.answer_redacted), Category == "conversation" and Message startswith "Task ")
+        by TraceId = OperationId;
+let exceptions = AppExceptions
+    | where TimeGenerated between (rowsFrom .. rowsTo) and OperationId in (traceIds)
+    | summarize Exceptions = make_list(
+            bag_pack("time", TimeGenerated, "role", AppRoleName, "type", ExceptionType,
+                     "message", OuterMessage, "problemId", ProblemId),
+            50)
+        by TraceId = OperationId;
+// ---- exact: container console lines tagged with the turn ----
+let containerLogs = ContainerAppConsoleLogs_CL
+    | where TimeGenerated between (rowsFrom .. rowsTo)
+    | extend TurnId = extract(@"\[turn=([A-Za-z0-9._:-]+) ", 1, Log_s)
+    | where TurnId in (turnIds)
+    | summarize
+        ContainerLogs = make_list(
+            bag_pack("time", TimeGenerated, "app", ContainerAppName_s, "revision", RevisionName_s,
+                     "replica", ContainerGroupName_s, "stream", Stream_s, "log", Log_s),
+            300),
+        Replicas = make_set(ContainerGroupName_s)
+        by TurnId;
+// ---- window: platform logs of the resources the turn used ----
+let turnApps = turns | join kind=inner agentTrace on TraceId | project TurnId, Apps;
+let systemLogs = ContainerAppSystemLogs_CL
+    | where TimeGenerated between (rowsFrom .. rowsTo)
+    | project TimeGenerated, Source = "ContainerAppSystemLogs", Resource = ContainerAppName_s,
+              App = extract(@"-([a-z]+)$", 1, ContainerAppName_s),
+              Operation = Reason_s, Result = Type_s, Detail = Log_s, CorrelationId = "";
+let diagnostics = AzureDiagnostics
+    | where TimeGenerated between (rowsFrom .. rowsTo)
+    | where ResourceProvider in ("MICROSOFT.KEYVAULT", "MICROSOFT.SEARCH", "MICROSOFT.COGNITIVESERVICES", "MICROSOFT.SERVICEBUS")
+    | project TimeGenerated, Source = Category, Resource, App = "",
+              Operation = OperationName, Result = coalesce(column_ifexists("ResultSignature", ""), column_ifexists("ResultType", "")),
+              Detail = column_ifexists("ResultDescription", ""), CorrelationId = column_ifexists("CorrelationId", "");
+let platformLogs = union systemLogs, diagnostics
+    | extend Window = 1
+    | join kind=inner windows on Window
+    | where TimeGenerated between (From .. To)
+    | join kind=leftouter turnApps on TurnId
+    | where isempty(App) or set_has_element(Apps, App)
+    | summarize PlatformLogs = make_list(
+            bag_pack("time", TimeGenerated, "source", Source, "resource", Resource, "operation", Operation,
+                     "result", Result, "detail", Detail, "correlationId", CorrelationId),
+            200)
+        by TurnId;
+// ---- window: platform metrics of the resources the turn used ----
+let platformMetrics = AzureMetrics
+    | where TimeGenerated between (rowsFrom .. rowsTo)
+    | where ResourceProvider in ("MICROSOFT.APP", "MICROSOFT.APIMANAGEMENT", "MICROSOFT.SERVICEBUS",
+                                 "MICROSOFT.COGNITIVESERVICES", "MICROSOFT.SEARCH", "MICROSOFT.KEYVAULT")
+    | extend App = iff(ResourceProvider == "MICROSOFT.APP" and Resource startswith "CA-",
+                       tolower(extract(@"-([A-Z]+)$", 1, Resource)), "")
+    // Metric rows are 1-minute bins: keep those overlapping the turn.
+    | extend Window = 1
+    | join kind=inner windows on Window
+    | where TimeGenerated between (bin(From, 1m) .. To)
+    | join kind=leftouter turnApps on TurnId
+    | where isempty(App) or set_has_element(Apps, App)
+    | summarize Maximum = max(Maximum), Average = avg(Average), Total = sum(Total), Bins = count()
+        by TurnId, Resource, MetricName, UnitName
+    | summarize PlatformMetrics = make_list(
+            bag_pack("resource", Resource, "metric", MetricName, "unit", UnitName, "maximum", Maximum,
+                     "average", Average, "total", Total, "bins", Bins),
+            200)
+        by TurnId;
+// ---- window: the edge request (Front Door access log from the turn's client IP) ----
+let edgeRequests = AzureDiagnostics
+    | where TimeGenerated between (rowsFrom .. rowsTo)
+    | where Category == "FrontDoorAccessLog"
+    | extend ClientIp = coalesce(column_ifexists("clientIp_s", ""), column_ifexists("clientIP_s", "")),
+             Uri = column_ifexists("requestUri_s", "")
+    | where Uri has "/supervisor/"
+    | join kind=inner windows on ClientIp
+    | where TimeGenerated between (From .. To)
+    | summarize EdgeRequests = make_list(
+            bag_pack("time", TimeGenerated, "uri", Uri, "status", column_ifexists("httpStatusCode_s", ""),
+                     "trackingReference", column_ifexists("trackingReference_s", ""),
+                     "wafAction", column_ifexists("wafAction_s", "")),
+            10)
+        by TurnId;
+turns
+| join kind=leftouter agentTrace on TraceId
+| join kind=leftouter appLogs on TraceId
+| join kind=leftouter exceptions on TraceId
+| join kind=leftouter containerLogs on TurnId
+| join kind=leftouter platformLogs on TurnId
+| join kind=leftouter platformMetrics on TurnId
+| join kind=leftouter edgeRequests on TurnId
+| project
+    TimeGenerated = EndedAt,
+    SchemaVersion = "1.0",
+    TurnId,
+    ConversationId,
+    TraceId,
+    TaskId,
+    CallerOid,
+    ClientIp,
+    EntryAgent,
+    StartedAt,
+    EndedAt,
+    DurationMs = coalesce(ReportedDurationMs, (EndedAt - StartedAt) / 1ms),
+    Outcome,
+    Agents = coalesce(Agents, dynamic([])),
+    RoutedTo,
+    LlmCalls = coalesce(LlmCalls, 0),
+    PromptTokens = coalesce(PromptTokens, 0),
+    CompletionTokens = coalesce(CompletionTokens, 0),
+    TotalTokens = coalesce(TotalTokens, 0),
+    SpanCount = coalesce(SpanCount, 0),
+    FailedSpanCount = coalesce(FailedSpanCount, 0),
+    SecurityEventCount = array_length(coalesce(SecurityEvents, dynamic([]))),
+    ExceptionCount = array_length(coalesce(Exceptions, dynamic([]))),
+    PromptRedacted,
+    AnswerRedacted,
+    ToolCalls = coalesce(ToolCalls, dynamic([])),
+    GatewayCalls = coalesce(GatewayCalls, dynamic([])),
+    Spans = coalesce(Spans, dynamic([])),
+    AppLogs = coalesce(AppLogs, dynamic([])),
+    SecurityEvents = coalesce(SecurityEvents, dynamic([])),
+    Exceptions = coalesce(Exceptions, dynamic([])),
+    ContainerLogs = coalesce(ContainerLogs, dynamic([])),
+    Replicas = coalesce(Replicas, dynamic([])),
+    PlatformLogs = coalesce(PlatformLogs, dynamic([])),
+    PlatformMetrics = coalesce(PlatformMetrics, dynamic([])),
+    EdgeRequests = coalesce(EdgeRequests, dynamic([]))

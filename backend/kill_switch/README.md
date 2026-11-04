@@ -11,13 +11,20 @@ The kill switch package and CLI live in this directory. Two parts sit with their
 - its tests, in [`backend/tests/kill_switch/`](../tests/kill_switch).
 
 Its hooks in shared code are part of the codebase (see [Where it is wired in](#where-it-is-wired-in)).
-It is **not deployed yet** (see [Deploy](#deploy)).
+
+**Status: deployed** on 2026-11-01 (`terraform apply` of `module "kill_switch"`, then
+`make acr-build rollout`). The first run after deployment found the MCP server failing closed;
+it was fixed on 2026-11-02 (see [Troubleshooting](#troubleshooting)). Phase 7 (128 local tests)
+passes, and Phase 6 passes end to end with the kill switch enforcing.
 
 ## Contents
 
 - [How it works](#how-it-works)
+- [State document](#state-document)
+- [Refresh, staleness and fail modes](#refresh-staleness-and-fail-modes)
 - [Scopes](#scopes)
 - [Enforcement points](#enforcement-points)
+- [What a kill looks like to the user](#what-a-kill-looks-like-to-the-user)
 - [Agent manifest](#agent-manifest)
 - [Where it is wired in](#where-it-is-wired-in)
 - [Deploy](#deploy)
@@ -27,43 +34,138 @@ It is **not deployed yet** (see [Deploy](#deploy)).
 - [Configuration](#configuration)
 - [Layout](#layout)
 - [Tests](#tests)
+- [Troubleshooting](#troubleshooting)
 - [Limitations and open items](#limitations-and-open-items)
 
 ## How it works
 
+Control plane: where the state lives and who reads it.
+
 ```
- operator (az login)                                APIM (Mode 1 inline PEP)
- python -m igm_kill_switch engage agent hr ...      ┌──────────────────────────────────────┐
-        │  ARM PATCH (If-Match ETag)                │ named value  kill-switch-state       │
-        └──────────────────────────────────────────►│   base64 JSON {version, kills[]}     │
-                                                    │ fragment     igm-kill-switch ──► 503  │
-                                                    │   /supervisor/*  agent supervisor     │
-                                                    │   /openai/*      model, calling agent │
-                                                    │ API GET /governance/kill-switch       │
-                                                    └───────────────┬──────────────────────┘
-                                                                    │ polled every 5 s
-                                                                    │ (managed identity token)
-               ┌────────────────────────────┬───────────────────────┼──────────────────────┐
-               ▼                            ▼                       ▼                      ▼
-          supervisor                   hr specialist          research specialist     MCP server
-          /a2a/tasks, fan_out,         agent_worker,          agent_worker,           /tools/call,
-          aoai_client                  aoai_client,           aoai_client,            web_search model
-                                       mcp_client             mcp_client
+ operator (az login)
+ python -m igm_kill_switch engage agent hr --reason ... --incident INC...
+        │  1. ARM GET   namedValues/kill-switch-state     -> state + ETag
+        │  2. ARM PATCH value (base64), If-Match: <ETag>   412 -> re-read, retry (3x)
+        ▼
+ ┌─ APIM apim-igmpilot: the Mode 1 inline policy enforcement point ───────────────────┐
+ │ named value  kill-switch-state      base64 JSON {version, updated_at, kills[]},    │
+ │                                     resolved in the policy on every request        │
+ │ named value  kill-switch-agent-ids  "<MI client ID>=<agent_id>;..."                │
+ │ fragment     igm-kill-switch        killed -> 503, X-IGM-Kill-Switch: engaged,     │
+ │                                     Retry-After: 300, trace "Kill switch blocked"  │
+ │   included by /supervisor/*  global + agent supervisor, before validate-jwt        │
+ │               /openai/*      global + model (from the path) before validate-jwt,   │
+ │                              calling agent (token azp/appid) after it              │
+ │ API          GET /governance/kill-switch  validate-jwt (agents API); does not      │
+ │                                           include the fragment: always readable    │
+ └─────────────────────────────────────────┬──────────────────────────────────────────┘
+                                           │ polled at most once per 5 s per replica, with
+                                           │ its managed identity token for
+                                           │ api://igm-pilot-agents/.default
+       ┌───────────────────────┬───────────┴───────────┬───────────────────────┐
+       ▼                       ▼                       ▼                       ▼
+  supervisor              hr specialist           research specialist     MCP server
+  AGENT_ROLE=supervisor   AGENT_ROLE=hr           AGENT_ROLE=research     AGENT_ROLE=mcp
+  a2a_tasks, fan_out,     agent_worker,           agent_worker,           mcp.tools_call,
+  aoai_client             aoai_client,            aoai_client,            mcp.web_search
+                          mcp_client              mcp_client
+  (app role Agent)        (app role Agent)        (app role Agent)        (KillSwitch.Read)
 ```
 
-- **One source of truth**: the APIM named value `kill-switch-state`. APIM reads it on every
-  request (no propagation delay). The services read it through `GET /governance/kill-switch`
-  and cache it for `KILL_SWITCH_REFRESH_SECONDS` (default 5 s). That cache is the longest a
-  replica keeps serving after a kill.
+The bottom row is the app role each managed identity holds on the agents app
+(`api://igm-pilot-agents`), which is what lets Entra issue the token the governance API
+requires (the app requires assignment). `Agent` also opens `/openai`; `KillSwitch.Read` does not.
+
+Data plane: one user request and every point that can refuse it (`[point]`, then what it checks).
+
+```
+ SPA ─▶ Front Door ─▶ APIM /supervisor/*  [apim.agent_facade]    global, agent supervisor
+   │ then validate-jwt, gateway token, X-Turn-Id
+   ▼
+ supervisor POST /a2a/tasks  [a2a_tasks]                        global, agent supervisor
+   │ after the gateway token, user token and rate limit
+   ├─ route: AoaiClient.chat  [aoai_client]                     agent supervisor, model
+   │    └─▶ APIM /openai/*  [apim.aoai]                         global, model, calling agent
+   ├─ fan_out, per target  [fan_out]                            agent <target>,
+   │                                                            route supervisor:<target>
+   ▼ Service Bus topic (task message: trace context + baggage)
+ hr / research AgentWorker._process  [agent_worker]             agent <this>,
+   │ after the stale check, before authorization                route <task.source>:<this>
+   ├─ McpClient.call_tool  [mcp_client]                         agent <this>, route <this>:<tool>
+   │    └─▶ MCP POST /tools/call  [mcp.tools_call]              agent mcp, route *:<tool>
+   │         └─▶ web_search tool  [mcp.web_search]              model gpt-4.1-mini
+   ├─ AoaiClient.chat  [aoai_client]                            agent <this>, model
+   │    └─▶ APIM /openai/*  [apim.aoai]                         global, model, calling agent
+   ▼ reply over Service Bus
+ supervisor aggregation: AoaiClient.chat  [aoai_client]         agent supervisor, model
+        └─▶ APIM /openai/*  [apim.aoai]                         global, model, calling agent
+```
+
+A global kill matches at every point. Each in-process check is a call to
+`igm_kill_switch.enforce()` / `enforce_http()` against the replica's cached state.
+
+- **One source of truth**: the APIM named value `kill-switch-state`. APIM resolves it inside
+  the policy on every request, so the gateway enforces a change as soon as ARM has applied it
+  (`verify` measures this). The services read the same document through
+  `GET /governance/kill-switch` and cache it for `KILL_SWITCH_REFRESH_SECONDS` (default 5 s).
+  That cache is the longest a replica keeps serving after a kill.
 - **Fail closed**: if a service cannot read the state for `KILL_SWITCH_MAX_STALE_SECONDS`
-  (default 60 s), or has never read it, it behaves as if a global kill were engaged. If APIM
-  cannot decode the named value, the policy errors and APIM returns an error for every
-  request. Losing the control is treated as a kill.
+  (default 60 s), or has never read it, it behaves as if a global kill were engaged (see
+  [Refresh, staleness and fail modes](#refresh-staleness-and-fail-modes)). If APIM cannot
+  decode the named value, the fragment's expression throws and APIM answers every request that
+  includes it, and the governance API, with an error. Losing the control is treated as a kill.
 - **Narrowest effective scope**: kill one route before an agent, and one agent before a model.
   Use global only for systemic conditions. The CLI requires `--confirm-global`.
 - **Prove it**: `verify` measures how long the state took to propagate and probes APIM. The
-  services log which state version each replica enforces. Everything they refuse is logged as
-  `kill_switch_blocked`.
+  services log which state version each replica enforces (`kill_switch_state_changed`).
+  Everything they refuse is logged as `kill_switch_blocked`.
+
+## State document
+
+One small JSON document ([`state.py`](igm_kill_switch/state.py)), stored base64-encoded in the
+named value (base64 avoids XML escaping in the policy):
+
+```json
+{
+  "version": 7,
+  "updated_at": "2026-11-02T10:15:00+00:00",
+  "kills": [
+    {"scope": "agent", "target": "hr", "reason": "HR answers leaking restricted docs",
+     "incident_id": "INC0012345", "engaged_by": "ops@contoso.com",
+     "engaged_at": "2026-11-02T10:15:00+00:00"}
+  ]
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `version` | Incremented by every engage, release and release-all. Replicas log each new version they see; `verify` waits for it. Terraform creates version 0 with no kills. |
+| `updated_at` | Time of the last change (UTC, ISO 8601). |
+| `kills[].scope` / `target` | One of the [scopes](#scopes). Names match `[A-Za-z0-9._-]+`; a route is `<source>:<target>`, either side may be `*`; global's target is always `*`. Engaging a scope/target that is already engaged replaces that entry (new reason, incident, time). |
+| `kills[].reason` | Free text, truncated to 200 characters. Never shown to users. |
+| `kills[].incident_id` | `--incident`; the only kill detail a user-facing 503 carries (in-app only). |
+| `kills[].engaged_by` | UPN (else `unique_name`, else `oid`) from the operator's ARM token; `$USER` for the file store. |
+| `kills[].engaged_at` | Set by the CLI when engaging. |
+
+The encoded state must fit the APIM named value limit of 4096 characters; the CLI refuses a
+change that would exceed it ("Release kills or shorten reasons").
+
+## Refresh, staleness and fail modes
+
+[`enforcer.py`](igm_kill_switch/enforcer.py) keeps one `KillSwitch` per process
+(`get_kill_switch()`):
+
+| Situation | Behaviour |
+| --- | --- |
+| `KILL_SWITCH_STATE_URL` empty | Disabled: nothing is ever killed; a warning is logged at start-up (local dev). |
+| Within `KILL_SWITCH_REFRESH_SECONDS` of the last attempt | Cached state; no request. A failed read is not retried inside the interval either. |
+| Read succeeds | New state cached. A new `version` logs `kill_switch_state_changed`; recovery after failures logs "Kill switch state readable again". |
+| Read fails (HTTP error such as 401/403/500, 3 s timeout, token error, invalid document) | First failure logs "Kill switch state could not be read: ..."; the last good state is used while it is at most `KILL_SWITCH_MAX_STALE_SECONDS` old (counted from the last successful read). |
+| Still failing after that, or never read since start | Fail closed: a synthetic global kill, reason "Kill switch state unavailable (fail closed)", `engaged_by` `kill-switch`. Every call at every point is refused and logged as `kill_switch_blocked`. |
+| Same, with `KILL_SWITCH_FAIL_MODE=open` | Keeps the last good state (or nothing killed). Dev and break-glass only. |
+
+Reads send `Cache-Control: no-cache`, and the governance API answers `Cache-Control: no-store`.
+State URLs can also be `file:///path` (local dev and drills; a missing file is the empty state).
 
 ## Scopes
 
@@ -72,29 +174,70 @@ It is **not deployed yet** (see [Deploy](#deploy)).
 | `global` | `*` | Every governed call: user requests, LLM calls, delegations, tool calls. |
 | `agent` | `supervisor`, `hr`, `research`, `mcp` | The agent serving requests, receiving delegated work, calling models and calling tools. Other agents keep running. |
 | `route` | `<source>:<target>` | One path. Delegation: `supervisor:hr`. Tool: `hr:ai_search`. Either side may be `*`: `*:web_search` stops the tool for every caller, and `supervisor:*` stops all delegation. `*:*` is refused; use `global`. |
-| `model` | deployment, e.g. `gpt-5-mini` | Every call to that model, by any agent. No automatic fallback: no paired model is approved yet (`fallback: null` in the manifest). |
+| `model` | deployment: `gpt-5-mini`, `text-embedding-3-small`, `gpt-4.1-mini` | Every call to that model, by any agent. No automatic fallback: no paired model is approved yet (`fallback: null` in the manifest). |
 
-Matching rules are in [`igm_kill_switch/state.py`](igm_kill_switch/state.py). APIM uses the
-same rules in [`infra/modules/kill_switch/policies/kill_switch_fragment.xml`](../../infra/modules/kill_switch/policies/kill_switch_fragment.xml);
-keep the two identical.
+Matching rules are in [`igm_kill_switch/state.py`](igm_kill_switch/state.py)
+(`KillState.find`): global first, then agent and model by equality; a killed route `s:t`
+covers a call on `S:T` when `s` is `*` or `S`, and `t` is `*` or `T`. A call whose source is
+unknown is checked as `*:<target>`, so only kills with source `*` cover it. APIM uses the same
+rules in [`infra/modules/kill_switch/policies/kill_switch_fragment.xml`](../../infra/modules/kill_switch/policies/kill_switch_fragment.xml);
+keep the two identical (`test_apim_policies.py` checks that the fragment knows the same
+scopes and named values).
+
+Targets are validated against the [agent manifest](#agent-manifest) when engaging: agent and
+model targets must be listed, a route's source must be a listed agent (or `*`) and its target a
+listed agent or tool (or `*`).
 
 ## Enforcement points
 
 | Point | Where | Checks | When killed |
 | --- | --- | --- | --- |
-| `apim.agent_facade` | APIM `/supervisor/*`, before JWT validation | global, agent `supervisor` | 503, `X-IGM-Kill-Switch: engaged` |
-| `apim.aoai` | APIM `/openai/*`: before JWT (global, model in the path) and after it (calling agent, from the token's `azp`/`appid` → `kill-switch-agent-ids`) | global, model, agent | 503 |
-| `a2a_tasks` | `agent_app` `POST /a2a/tasks` | global, agent (this) | 503 with the incident ID only |
-| `fan_out` | `WorkflowOrchestrator`, per target, before publishing | agent (target), route `supervisor:<target>` | target reported as an error; nothing is published for it |
-| `agent_worker` | `AgentWorker._process`, after the stale check | agent (this), route `<source>:<this>` | error reply, message completed (not dead-lettered), `agent.tasks` outcome `killed` |
-| `aoai_client` | `AoaiClient.chat` / `embed` | agent (this), model | `KillSwitchEngaged` raised; no HTTP call is made |
-| `mcp_client` | `McpClient.call_tool` | agent (this), route `<this>:<tool>` | `KillSwitchEngaged` raised; no HTTP call is made |
-| `mcp.tools_call` | MCP `POST /tools/call` | agent `mcp`, route `*:<tool>` | 503 |
-| `mcp.web_search` | MCP `web_search` tool | model (`WEB_SEARCH_AGENT_MODEL`) | raised before the Foundry agent runs |
+| `apim.agent_facade` | APIM `/supervisor/*` ([`agent.xml`](../../infra/modules/apim/policies/agent.xml)), before JWT validation (`ksAgent=supervisor`) | global, agent `supervisor` | 503, `X-IGM-Kill-Switch: engaged`, `Retry-After: 300`, body `{"error": "Service disabled", "requestId": "..."}` |
+| `apim.aoai` | APIM `/openai/*` ([`aoai.xml`](../../infra/modules/apim/policies/aoai.xml)): before JWT (global, model from `/deployments/<name>/`) and again after it and the `Agent` role check (calling agent: the token's `azp`/`appid` looked up in `kill-switch-agent-ids`) | global, model, agent | 503, same headers and body |
+| `a2a_tasks` | `agent_app` `POST /a2a/tasks`, after the gateway token, user token and rate limit checks, inside the conversation turn | global, agent (this) | 503 `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}`, `X-IGM-Kill-Switch`, `Retry-After: 300`, `X-Turn-Id`; turn outcome `killed` |
+| `fan_out` | `WorkflowOrchestrator.fan_out`, per target, after the delegation policy, before publishing | agent (target), route `supervisor:<target>` | target reported as an error ("Disabled by kill switch (agent:hr, incident ...)"); nothing is published for it |
+| `agent_worker` | `AgentWorker._process`, after the stale check, before authorization | agent (this), route `<task.source>:<this>` | error reply, message completed (not dead-lettered), `agent.tasks` outcome `killed`, span attribute `kill_switch.blocked` |
+| `aoai_client` | `AoaiClient.chat` / `embed`, in every agent | agent (this), model (`chat_deployment` / `embedding_deployment`) | `KillSwitchEngaged` raised; no HTTP call is made |
+| `mcp_client` | `McpClient.call_tool`, in the specialists | agent (this), route `<this>:<tool>` (`*:<tool>` when `AGENT_ROLE` is unset) | `KillSwitchEngaged` raised; no HTTP call is made |
+| `mcp.tools_call` | MCP `POST /tools/call`, after user token validation and rate limit, before Content Safety | agent `mcp`, route `*:<tool>` | 503, same body as `a2a_tasks` (no turn header) |
+| `mcp.web_search` | MCP `web_search` tool, before the Foundry agent runs | model (`WEB_SEARCH_AGENT_MODEL`, `gpt-4.1-mini`) | `KillSwitchEngaged` is not caught in `/tools/call`, so the caller gets HTTP 500 |
 
-A request already in progress is stopped at the next point it reaches. For example, a
-supervisor killed during fan-out is stopped at the aggregation LLM call (503). Each process
-knows its agent ID from `AGENT_ROLE`, which Terraform sets on every container app.
+The in-process point names are prefixed with the agent in the manifest's `enforced_at` lists
+(`hr.agent_worker`, `supervisor.fan_out`, ...); the `enforcement_point` field of
+`kill_switch_blocked` carries the bare name. Each process knows its agent ID from `AGENT_ROLE`,
+which Terraform sets on every container app (`each.key` for the three agents, `mcp` for the MCP
+server) and `docker-compose.yml` sets locally; without it the agent app falls back to its card
+name.
+
+A request already in progress is checked again at the next point it reaches. How far that
+stops it depends on what the code around the point does with the refusal:
+
+- `agent_app` turns a `KillSwitchEngaged` raised by the handler into the same 503 (outcome
+  `killed`).
+- **But the supervisor's handler catches LLM errors itself.** Its routing call falls back to
+  `hr` on any exception, and its aggregation call falls back to returning the raw specialist
+  answers ("Here are the results from the specialists: ..."). A model or supervisor kill that
+  takes effect after `a2a_tasks` therefore does not produce a 503: the request finishes with
+  whatever it can do, with `200` and turn outcome `completed`, and the refusals are in the
+  logs (`kill_switch_blocked`) and in the turn's envelope (`SecurityEvents`). New requests
+  are refused at `apim.agent_facade` / `a2a_tasks`.
+- The specialists catch every exception in their handler and reply with `{"error": ...}`, so a
+  killed tool or model there becomes a missing specialist result, never a crash. Such a task is
+  counted in `agent.tasks` as `error`, not `killed`: only the `agent_worker` entry check records
+  `killed`.
+
+## What a kill looks like to the user
+
+What the SPA shows (see [`frontend/README.md`](../../frontend/README.md#error-handling)), and
+what the turn's [audit envelope](../audit_envelope/README.md) records:
+
+| Kill | Refused at | User sees | Envelope |
+| --- | --- | --- | --- |
+| `global`, or `agent supervisor` | APIM, before the supervisor | `**Error:** Request failed: 503` (APIM's body has no `detail`) | None: the request never reaches the supervisor, so no turn starts (APIM's own request record still shows the 503) |
+| Supervisor fails closed (state unreadable) | `a2a_tasks` | `**Error:** This assistant is temporarily disabled. Please try again later.` | `Outcome = killed` |
+| `agent hr` / `route supervisor:hr` (or `research`) | `fan_out` (or `agent_worker`) | An answer from the other specialist that mentions the error, if the router chose both; otherwise "I encountered an issue while processing your request. Please try again later." (HTTP 200) | `completed`, with the block events in `SecurityEvents` |
+| `model gpt-5-mini` | `aoai_client` in each agent (and `apim.aoai`) | Routing falls back to `hr`, HR's LLM call is refused, no result: "I encountered an issue ..." (200) | `completed`, block events |
+| `agent mcp`, `route *:<tool>`, `route hr:ai_search`, `model gpt-4.1-mini` | `mcp.tools_call`, `mcp_client`, `mcp.web_search` | The affected specialist replies with an error: partial answer or "I encountered an issue ..." (200) | `completed`, block events |
 
 ## Agent manifest
 
@@ -103,14 +246,43 @@ inventory the kill switch governs. Its JSON Schema
 ([`agent_manifest.schema.json`](igm_kill_switch/data/agent_manifest.schema.json)) is generated
 from the Pydantic models in [`manifest.py`](igm_kill_switch/manifest.py). Each agent records:
 
-`agent_id`, `display_name`, `owner`, `runtime`, `identity`, `sensitivity_tier`
+`agent_id`, `display_name`, `description`, `owner`, `runtime`, `identity`, `sensitivity_tier`
 (Public / Internal / Confidential / Restricted), `gateway_mode` (`mode1` / `mode2`),
-`control_of_record`, `models`, `routes` (`route_id`, `kind`, `enforced_at`), `enforced_at`, and
-`continuity` (what the business does while the agent is killed).
+`control_of_record`, `models`, `routes` (`route_id`, `kind` = `delegation` / `tool`,
+`description`, `enforced_at`), `enforced_at`, and `continuity` (what the business does while the
+agent is killed). The top level also has `schema_version` (`0.1`), `system`, `control_of_record`,
+and the `models` (`model_id`, `kind`, `used_by`, `fallback`, `enforced_at`) and `tools`
+(`tool_id`, `backend`, `sensitivity_tier`, `enforced_at`) lists. Unknown fields are rejected.
 
-The CLI refuses kills for agents, models, tools or routes that are not in the manifest. Tests
-keep the manifest in step with the code: MCP tool names, delegation targets and default
-deployments. `owner` is `TBD` everywhere; fill it in.
+Current inventory:
+
+| Agent | Runtime | Identity | Tier | Models | Routes | Continuity when killed |
+| --- | --- | --- | --- | --- | --- | --- |
+| `supervisor` | `ca-igmpilot-supervisor` | `id-igmpilot-supervisor` | Confidential | `gpt-5-mini` | `supervisor:hr`, `supervisor:research` | Users get 503; HR questions go to the HR service desk |
+| `hr` | `ca-igmpilot-hr` | `id-igmpilot-hr` | Confidential | `gpt-5-mini` | `hr:ai_search` | Supervisor answers from research only |
+| `research` | `ca-igmpilot-research` | `id-igmpilot-research` | Internal | `gpt-5-mini` | `research:web_search` | Supervisor answers from HR only |
+| `mcp` | `ca-igmpilot-mcp` | `id-igmpilot-mcp` | Restricted | `gpt-4.1-mini` (web search agent) | none | Specialists cannot ground answers |
+
+| Model | Kind | Used by | Checked at |
+| --- | --- | --- | --- |
+| `gpt-5-mini` | chat | supervisor, hr, research | `apim.aoai`, `aoai_client` |
+| `text-embedding-3-small` | embedding | ingestion | `apim.aoai`, `aoai_client` |
+| `gpt-4.1-mini` | chat | mcp (Foundry web search agent, not through APIM) | `mcp.web_search` |
+
+Tools: `ai_search` (Confidential), `web_search` (Public), `key_vault` (Restricted),
+`storage_docs` (Confidential), each checked at `mcp.tools_call` and `mcp_client`.
+
+The manifest is validated when it loads: agent IDs are unique, every model an agent uses is
+listed, each route sits under its source agent and targets a listed agent (delegation) or tool.
+The CLI refuses kills for agents, models, tools or routes that are not in it, so a typo cannot
+silently kill nothing (`release` does not check, so stale entries can always be removed).
+`verify` uses each model's `enforced_at` to decide whether APIM can be probed for it (only
+models with `apim.aoai`). Use `--manifest PATH` to try a modified copy.
+
+Tests keep the manifest in step with the code: MCP tool names, delegation targets and default
+deployments, and the schema file (regenerate it with
+`python -m igm_kill_switch manifest --schema > igm_kill_switch/data/agent_manifest.schema.json`
+from this directory). `owner` is `TBD` everywhere; fill it in.
 
 ## Where it is wired in
 
@@ -120,39 +292,66 @@ The checks are calls into `igm_kill_switch` from shared code (see
 - **Python**: `igm_shared` (`agent_app`, `message_bus`, `aoai_client`, `mcp_client`), the MCP
   server and its `web_search` tool. With the Unified Audit Envelope (`backend/audit_envelope/`),
   the `agent_app` checks run inside the conversation turn and set its outcome to `killed`.
-- **Terraform**: `module "kill_switch"` in `infra/main.tf`; the `igm-kill-switch` fragment is
-  included by `infra/modules/apim/policies/agent.xml` and `aoai.xml`; `container_apps` sets
-  `KILL_SWITCH_STATE_URL`, `KILL_SWITCH_TOKEN_SCOPE` and `AGENT_ROLE` (also `mcp`); `monitoring`
-  outputs `sentinel_workspace_id` for the Sentinel rules.
-- **Build and tooling**: the four Dockerfiles install this package; `make install`, CI and
+- **Terraform**: `module "kill_switch"` in `infra/main.tf` (inputs: APIM name, ID and gateway
+  URL, `sentinel_workspace_id` from `monitoring`, and `agent_client_ids`: the three agent
+  identities plus `mcp`, which become `kill-switch-agent-ids`); the `igm-kill-switch` fragment
+  is included by `infra/modules/apim/policies/agent.xml` (once) and `aoai.xml` (twice);
+  `container_apps` sets `KILL_SWITCH_STATE_URL`
+  (`https://apim-igmpilot.azure-api.net/governance/kill-switch`), `KILL_SWITCH_TOKEN_SCOPE`
+  (`api://igm-pilot-agents/.default`) and `AGENT_ROLE` on all four apps; `identity` defines the
+  `KillSwitch.Read` app role on the agents app and assigns it to the MCP identity
+  (`kill_switch_reader`, `mcp_kill_switch_reader`), since the MCP identity holds no `Agent`
+  role.
+- **Build and tooling**: the four Dockerfiles copy and install this package; `make install`
+  (`pip install -e backend/kill_switch`), CI (`.github/workflows/ci.yml`) and
   `docker-compose.yml` (`AGENT_ROLE`) include it; `.env.example` lists the settings;
-  `./scripts/test.sh phase7` runs the tests.
+  `make kill-switch-status` runs `status`; `./scripts/test.sh phase7` runs the tests.
 
 The package must be installed wherever `igm_shared` is: `make install` (or
-`pip install -e backend/kill_switch`) locally; the Dockerfiles in the images.
+`pip install -e backend/kill_switch`) locally; the Dockerfiles in the images. It depends on
+`fastapi`, `httpx`, `pydantic` and `azure-identity`, and imports `igm_shared` lazily (for
+`azure_token` and `security_event`). Installing it also adds an `igm-kill-switch` console
+script, equivalent to `python -m igm_kill_switch`.
 
 ## Deploy
 
-1. `make tf-apply`. The `module "kill_switch"` block creates:
-   - the two named values;
+Order matters: **Terraform before the images**. The images read the state from the governance
+API that Terraform creates, and fail closed (503 on everything) until they can.
+
+1. `make tf-apply`, or `bash infra/tf-script.sh --init --foreground` (unattended apply with the
+   environment's IDs; `--init` for a new module, log in `infra/tf-apply.log`). The
+   `module "kill_switch"` block creates:
+   - the two named values (`kill-switch-state`, `kill-switch-agent-ids`);
    - the `igm-kill-switch` policy fragment;
-   - the governance API;
-   - three Sentinel rules and a saved search.
+   - the governance API (`/governance`, operation `GET /kill-switch`, no subscription key) and
+     its release;
+   - three Sentinel scheduled rules and the saved search *Kill switch activity*.
 
-   The state starts empty. Terraform then ignores its value, so `terraform apply` never
-   releases an engaged kill.
+   The `identity` module adds `KillSwitch.Read` for the MCP identity; the APIM module re-renders
+   `agent.xml` and `aoai.xml` with the fragment.
 
-2. Rebuild and roll out all four images (`make acr-build rollout`), since `shared/` changed.
+   The state starts empty (version 0). Terraform then ignores its value
+   (`lifecycle { ignore_changes = [value] }`), so `terraform apply` never releases an engaged
+   kill.
+
+2. Rebuild and roll out all four images (`make acr-build rollout`, then `make min-replicas`,
+   since `terraform apply` resets the specialists to 0 replicas), since `shared/` changed.
+
+3. Check: `make kill-switch-status` shows version 0 and no kills, and no replica logs "Kill
+   switch state could not be read" (see [Troubleshooting](#troubleshooting)).
 
 ## Operating it
 
-The CLI runs as the signed-in operator (`az login`). Writing the state needs **API Management
-Service Contributor** on `apim-igmpilot`. Reading the governance endpoint uses an Azure CLI
-token for `api://igm-pilot-agents`.
+The CLI runs as the signed-in operator (`az login`; it uses `DefaultAzureCredential`). Every
+command except `manifest` reads the named value through ARM, so it needs read access to
+`apim-igmpilot`; writing the state needs **API Management Service Contributor** on it.
+`verify` reads the governance endpoint with an Azure CLI token for `api://igm-pilot-agents`
+(the Azure CLI is pre-authorized on the agents API; the signed-in user must be assigned to it,
+for example through an agent user group).
 
 ```bash
-cd backend/kill_switch
-python -m igm_kill_switch status
+cd backend/kill_switch            # or anywhere, once the package is installed
+python -m igm_kill_switch status   # = make kill-switch-status
 python -m igm_kill_switch engage agent hr --reason "HR answers leaking restricted docs" \
     --incident INC0012345 --verify
 python -m igm_kill_switch engage route '*:web_search' --reason "Bing grounding returning injected content" \
@@ -161,26 +360,58 @@ python -m igm_kill_switch engage model gpt-5-mini --reason "groundedness below t
 python -m igm_kill_switch engage global '*' --confirm-global --reason "AI control plane compromise" \
     --incident INC0012348 --verify
 python -m igm_kill_switch release agent hr --verify
-python -m igm_kill_switch verify            # every engaged kill
-python -m igm_kill_switch manifest          # the inventory
+python -m igm_kill_switch release-all
+python -m igm_kill_switch verify                         # every engaged kill
+python -m igm_kill_switch verify agent hr --released     # one scope, expected open
+python -m igm_kill_switch manifest                       # the inventory
+python -m igm_kill_switch manifest --schema              # its JSON Schema
 ```
 
-Defaults are `--resource-group rg-igm-architecture-design` and `--apim-name apim-igmpilot`. The
-subscription comes from `az account show`. Use `--file PATH` for a local state file.
+| Command | Arguments and flags |
+| --- | --- |
+| `status` | Prints the state document. |
+| `engage SCOPE TARGET` | `SCOPE` is `global`, `agent`, `route` or `model`. `--reason` (required), `--incident` (warns when missing), `--confirm-global` (required for `global`, else exit 2), `--verify`. The target is ignored for `global` (always `*`). |
+| `release SCOPE TARGET` | `--verify` (expects the scope open). Errors if the scope/target is not engaged. |
+| `release-all` | Clears every kill (new version). No `--verify`. |
+| `verify [SCOPE TARGET]` | Without a scope: every kill currently engaged. `--released` expects not blocked. `--timeout` seconds to wait for the version (default 90). Exit 1 if a probe fails. |
+| `manifest` | `--schema` prints the JSON Schema instead. |
 
-`verify` prints:
-- **Propagation time**: how long until the governance endpoint served the new version.
-- **APIM probes**: unauthenticated requests. A killed scope answers 503 with
-  `X-IGM-Kill-Switch: engaged`; an open one answers 401. APIM probes cover global, agent
-  `supervisor` and APIM-gated models. Other scopes are enforced only inside the services.
-- **A KQL query**: shows each replica acknowledging the version and the calls it refused.
+Global options go **before** the command:
+
+| Option | Default | Use |
+| --- | --- | --- |
+| `--file PATH` | none | Local state file instead of the APIM named value (no Azure calls, no probes). |
+| `--subscription-id` | `$AZURE_SUBSCRIPTION_ID`, else `az account show` | Subscription of the APIM instance. |
+| `--resource-group` | `$RESOURCE_GROUP`, else `rg-igm-architecture-design` | |
+| `--apim-name` | `$APIM_NAME`, else `apim-igmpilot` | |
+| `--gateway-url` | `$APIM_BASE_URL`, else `https://<apim-name>.azure-api.net` | Governance endpoint and probes. |
+| `--token-scope` | `$KILL_SWITCH_TOKEN_SCOPE`, else `api://igm-pilot-agents/.default` | Token for `GET /governance/kill-switch`. |
+| `--manifest PATH` | the packaged manifest | |
+
+Writes are optimistic: the CLI reads the named value and its ETag, applies the change and
+PATCHes with `If-Match`. If someone else changed it in between (412), it re-reads and retries,
+up to 3 times. ARM may answer 202; the CLI follows the long-running operation for up to 120 s.
+
+`verify` prints JSON with:
+- **`propagation_seconds`**: how long until the governance endpoint served the new version
+  (polled every 2 s, up to `--timeout`).
+- **`apim`**: unauthenticated probes. A killed scope answers 503 with
+  `X-IGM-Kill-Switch: engaged` (the fragment runs before `validate-jwt`); an open one answers
+  401. Probes exist for global (`GET /supervisor/healthz` and a chat completion on the first
+  APIM-gated model), agent `supervisor`, and models with `apim.aoai` in the manifest. Other
+  scopes are enforced only inside the services, and `apim` says so.
+- **`in_app_evidence_kql`**: a Log Analytics query that shows each replica acknowledging the
+  version (`kill_switch_state_changed`) and the calls it refused (`kill_switch_blocked`).
+
+`verify` without a scope after `release-all` has nothing to check (there are no kills left);
+name the scope to prove it is open again, for example `verify agent supervisor --released`.
 
 Each state entry records `reason`, `incident_id`, `engaged_by` (UPN from the operator's token)
 and `engaged_at`. The ARM Activity Log records every write to the named value and who made it.
 
 **Recovery** (design doc §13): releasing only reverses the technical command. Before
 releasing, confirm root cause, remediation and re-validation, and get the restoration
-authority's approval. Then release, verify with `--released`, and watch the
+authority's approval. Then release, verify the scope with `--released`, and watch the
 `kill_switch_blocked` / `agent.tasks` telemetry during the observation period.
 
 ## Drills
@@ -195,35 +426,57 @@ python -m pytest backend/tests/kill_switch/test_choke_points.py -v
 python -m igm_kill_switch --file /tmp/kill-switch.json release-all
 ```
 
-Against Azure (production-readiness evidence, Mode 1 route-kill drill):
+With `--file`, `verify` only waits for the file to show the version (no APIM probes).
 
-1. `engage route supervisor:research --incident DRILL-1 --verify`. Ask a web question. The
-   answer comes from HR only, and the research specialist logs nothing for it.
-2. `engage model gpt-5-mini --verify`. `/openai` probes return 503. The chatbot reports the
-   service is unavailable.
-3. `engage agent supervisor --verify`. The chatbot gets 503 immediately, from APIM.
-4. `release-all`, then `verify --released`. Record the propagation times and the KQL output.
+Against Azure (production-readiness evidence, Mode 1 route-kill drill). Expected results
+follow from [What a kill looks like to the user](#what-a-kill-looks-like-to-the-user):
+
+1. `engage route supervisor:research --reason drill --incident DRILL-1 --verify`. `apim` says
+   the scope is enforced in-app only. Ask a question the router sends to both specialists: the
+   answer comes from HR only and notes research is unavailable; the research specialist logs
+   nothing for it. A pure web question gets "I encountered an issue while processing your
+   request" (nothing left to ask).
+2. `engage model gpt-5-mini --reason drill --incident DRILL-1 --verify`. The `/openai` probe
+   returns 503. The chatbot answers "I encountered an issue while processing your request"
+   (routing falls back to HR, whose LLM call is refused).
+3. `engage agent supervisor --reason drill --incident DRILL-1 --verify`. The supervisor
+   probe returns 503; the chatbot shows `Error: Request failed: 503` immediately, from APIM.
+4. `release-all`, then `verify route supervisor:research --released`,
+   `verify model gpt-5-mini --released` and `verify agent supervisor --released`. Record the
+   propagation times and the KQL output.
 
 ## Telemetry and detection
 
-Security events go to `AppTraces` with `event_category = security`:
+Security events go through `igm_shared.telemetry.security_event()` to `AppTraces` with
+`event_category = security` (plus the `security.events` counter in `AppMetrics`). Every
+event also carries `reason` (the message), `agent` (the service name), `caller_oid` and
+`client_ip`:
 
 | `event_type` | When | Fields |
 | --- | --- | --- |
-| `kill_switch_state_changed` | A replica reads a new state version (its evidence of enforcement) | `version`, `previous_version`, `kills` (`agent:hr,model:...`), `incident_ids`, `enforcing_agent`, `state_updated_at` |
-| `kill_switch_blocked` | A call is refused | `enforcement_point`, `scope`, `target`, `incident_id`, `kill_reason`, `enforcing_agent`, `caller_oid` |
+| `kill_switch_state_changed` | A replica reads a new state version, including its first read after start-up (its evidence of enforcement). Warning level when kills are engaged, else info | `version`, `previous_version`, `kills` (`agent:hr,model:...`), `incident_ids`, `enforcing_agent`, `state_updated_at` |
+| `kill_switch_blocked` | A call is refused. `reason` is "Disabled by kill switch (agent:hr, incident INC...)" | `enforcement_point`, `scope`, `target`, `incident_id`, `kill_reason`, `enforcing_agent`, `caller_oid` |
 
-APIM writes a trace (`source igm-kill-switch`, message `Kill switch blocked ...`) for every
-call it refuses. The specialist metric `agent.tasks` gains the outcome `killed`. Note that the
-existing "specialist failures" alert counts it.
+Inside a conversation turn, both events are also stamped with `turn_id` and `conversation_id`,
+including across the Service Bus hop, so they appear in the turn's audit envelope
+(`SecurityEvents`) and in `IgmTurnTimeline`.
 
-Sentinel rules (in [`infra/modules/kill_switch/main.tf`](../../infra/modules/kill_switch/main.tf)):
-- **IGM: Kill switch engaged** (High): one incident per new state version with kills. Check it
-  against an approved containment action.
-- **IGM: Kill switch failing closed** (Medium): a service cannot read the state.
-- **IGM: Calls blocked by the kill switch** (Low): sustained traffic to a killed scope.
+APIM writes a trace (`source igm-kill-switch`, severity error, message `Kill switch blocked
+<method> <path>: <scope>`, metadata `kill_switch_scope`) for every call it refuses. The
+specialist metric `agent.tasks` gains the outcome `killed`. Note that the existing "specialist
+failures" alert counts it.
 
-Saved search: *Kill switch activity*.
+Sentinel scheduled rules (in [`infra/modules/kill_switch/main.tf`](../../infra/modules/kill_switch/main.tf),
+on `AppTraces` from roles `igm-pilot.*`, alert when the query returns any row):
+
+| Rule | Severity | Runs every / looks back | Fires when |
+| --- | --- | --- | --- |
+| **IGM: Kill switch engaged** | High | 5 min / 10 min | A `kill_switch_state_changed` with kills: one row per version, kills and incidents, with the replicas that acknowledged it. Check it against an approved containment action. |
+| **IGM: Kill switch failing closed (state unavailable)** | Medium | 5 min / 10 min | A `kill_switch_blocked` whose `kill_reason` contains "unavailable": a service cannot read the state and refuses all work. |
+| **IGM: Calls blocked by the kill switch** | Low | 15 min / 15 min | 10 or more `kill_switch_blocked` for one scope and agent: sustained traffic to a killed scope. |
+
+Saved search *Kill switch activity* (category *IGM Pilot*): the in-app events and APIM's
+`Kill switch blocked` traces in one time-ordered list.
 
 ## Configuration
 
@@ -234,7 +487,17 @@ Saved search: *Kill switch activity*.
 | `KILL_SWITCH_REFRESH_SECONDS` | `5` | State cache per replica | — |
 | `KILL_SWITCH_MAX_STALE_SECONDS` | `60` | Last good state kept while reads fail; then fail closed | — |
 | `KILL_SWITCH_FAIL_MODE` | `closed` | `open` keeps serving when the state is unreadable (dev only) | — |
-| `AGENT_ROLE` | empty | This process's `agent_id` | `supervisor`, `hr`, `research`, `mcp` |
+| `AGENT_ROLE` | empty | This process's `agent_id` (agent apps fall back to their card name) | `supervisor`, `hr`, `research`, `mcp` |
+
+The CLI reads `AZURE_SUBSCRIPTION_ID`, `RESOURCE_GROUP`, `APIM_NAME`, `APIM_BASE_URL` and
+`KILL_SWITCH_TOKEN_SCOPE` as defaults for its options (see [Operating it](#operating-it)).
+
+APIM named values:
+
+| Name | Written by | Value |
+| --- | --- | --- |
+| `kill-switch-state` | Terraform once (empty, version 0), then only the CLI | base64 of the state document, at most 4096 characters, not secret |
+| `kill-switch-agent-ids` | Terraform, on every apply | `<client ID>=<agent_id>` pairs separated by `;`, from the four user-assigned managed identities |
 
 ## Layout
 
@@ -245,17 +508,31 @@ Saved search: *Kill switch activity*.
 | [`igm_kill_switch/enforcer.py`](igm_kill_switch/enforcer.py) | Polls the state, caches it and fails closed; logs `kill_switch_state_changed`. |
 | [`igm_kill_switch/guards.py`](igm_kill_switch/guards.py) | `enforce` / `enforce_http` for the choke points; logs `kill_switch_blocked`. |
 | [`igm_kill_switch/controller.py`](igm_kill_switch/controller.py) | APIM named value and file stores (ETag concurrency), engage / release, verification probes. |
-| [`igm_kill_switch/cli.py`](igm_kill_switch/cli.py) | `python -m igm_kill_switch`. |
+| [`igm_kill_switch/cli.py`](igm_kill_switch/cli.py), [`__main__.py`](igm_kill_switch/__main__.py) | `python -m igm_kill_switch` (and the `igm-kill-switch` script). |
+| [`pyproject.toml`](pyproject.toml) | Package `igm-kill-switch` 0.1.0, Python 3.11+, ships `data/*.json`. |
 | [`infra/modules/kill_switch/`](../../infra/modules/kill_switch) | Terraform module (outside this directory): named values, policy fragment, governance API, Sentinel rules, saved search. |
+| [`…/policies/kill_switch_fragment.xml`](../../infra/modules/kill_switch/policies/kill_switch_fragment.xml) | The inline check (`ksAgent`, `ksModel`, `ksRoute` variables, or the agent from the validated JWT). |
+| [`…/policies/governance.xml`](../../infra/modules/kill_switch/policies/governance.xml) | `GET /governance/kill-switch`: validate-jwt, then returns the decoded state. |
 | [`backend/tests/kill_switch/`](../tests/kill_switch) | Tests (outside this directory). |
 
 ## Tests
 
 ```bash
-python -m pytest backend/tests/kill_switch -v
+python -m pytest backend/tests/kill_switch -v      # or ./scripts/test.sh phase7 (check 7.1)
 ```
 
 Result: 128 passed, 0 skipped (2026-11-01). The whole backend suite (`pytest backend/tests`): 432 passed.
+No Azure access is needed: ARM, the governance endpoint and APIM are mocked.
+
+| File | Tests | Covers |
+| --- | --- | --- |
+| `test_state.py` | 39 | Scopes, name and route validation, matching (wildcards, global first), engage / release / versions, base64 and the 4096-character limit |
+| `test_manifest.py` | 19 | The packaged manifest loads, schema file current, tools / delegation targets / deployments match the code, known and unknown targets, inconsistent manifests and unknown fields rejected |
+| `test_controller.py` | 17 | File and APIM stores (ETag conflicts and retries, long-running updates), operator identity, probes, `verify`, the CLI |
+| `test_enforcer.py` | 16 | Disabled, file state, caching, last good state, fail closed (stale, never read, invalid document), fail open, no retry inside the interval, evidence and block events, 503 mapping |
+| `test_choke_points.py` | 15 | Each service point: `a2a_tasks`, `aoai_client`, `mcp_client`, `fan_out`, `agent_worker`, `mcp.tools_call`, `mcp.web_search` |
+| `test_audit_envelope.py` | 14 | The kill switch with the Unified Audit Envelope (below) |
+| `test_apim_policies.py` | 8 | Policy XML well-formed, fragment response, named values and variables, scopes match Python, encoding round trip, governance policy never includes the fragment |
 
 [`test_audit_envelope.py`](../tests/kill_switch/test_audit_envelope.py) covers the kill switch and the
 Unified Audit Envelope together:
@@ -282,14 +559,51 @@ Coverage:
 
 The rest of the backend suite (`pytest backend/tests`) still passes with the hooks in place.
 
+End to end in Azure, the kill switch has no dedicated check in `scripts/test.sh`; Phase 6
+exercises it indirectly (every answer passes through all the points with nothing killed), and
+the [drills](#drills) are the evidence for engaged kills.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Every MCP tool call answers 503; every HR and research answer is the supervisor's fallback ("I encountered an issue ..."); Sentinel raises *IGM: Kill switch failing closed*; MCP logs `Kill switch state could not be read: ... ManagedIdentityCredential ... (invalid_scope) 400` and then `kill_switch_blocked: Disabled by kill switch (global)` | **Incident 2026-11-01.** The MCP identity could not get a token for `api://igm-pilot-agents/.default`: the agents app requires assignment, the MCP identity belongs to the MCP app and held no role on it, so Entra refused the token (`invalid_scope`). Unable to read the state, the MCP server failed closed (synthetic global kill) | **Fixed 2026-11-02**: app role `KillSwitch.Read` (Application only) on the agents app, assigned to the MCP identity (`kill_switch_reader`, `mcp_kill_switch_reader` in [`infra/modules/identity/main.tf`](../../infra/modules/identity/main.tf)); `terraform apply`, then `make min-replicas`; no image change. Default access (`00000000-...`) was tried first and is refused by Entra for a service principal on an app that declares roles. `Agent` was not used because it would open `/openai`; MCP still gets 403 there. Stop-gap while fixing: `KILL_SWITCH_FAIL_MODE=open` on `ca-igmpilot-mcp` |
+| Any service refuses everything right after a deploy; logs `Kill switch state could not be read` | Images rolled out before `terraform apply` created the governance API, or the identity has no role on the agents app | Apply Terraform first (see [Deploy](#deploy)); check the identity holds `Agent` (agents) or `KillSwitch.Read` (MCP) |
+| `Kill switch state could not be read: ... 401` | Token audience not accepted by `governance.xml` (`api://igm-pilot-agents` or the agents app client ID), or `KILL_SWITCH_TOKEN_SCOPE` empty | Set `KILL_SWITCH_TOKEN_SCOPE=api://igm-pilot-agents/.default` |
+| Every APIM request through `/supervisor` and `/openai` errors, and every service fails closed a minute later | `kill-switch-state` holds a value that is not base64 JSON (edited by hand in the portal) | The CLI cannot read it either. Restore it in the portal or with `az apim nv update --named-value-id kill-switch-state --value <base64>`, for example to the empty state `eyJ2ZXJzaW9uIjowLCJ1cGRhdGVkX2F0IjoiIiwia2lsbHMiOltdfQ==` (this releases every kill: re-engage what is still needed) |
+| `engage` fails with `Unknown agent` / `Unknown model` / `Unknown route ...` | Target not in the manifest | Use a listed ID (`python -m igm_kill_switch manifest`), or add it to the manifest |
+| `error: State kept changing; try again` | Three ETag conflicts in a row (concurrent operators) | Run `status`, then repeat |
+| `verify`: `TimeoutError ... did not serve version N` | The governance endpoint is unreachable or serves an old version; or the operator token is refused (not assigned to the agents app) | Check `curl -H "Authorization: Bearer $(az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv)" https://apim-igmpilot.azure-api.net/governance/kill-switch` |
+| `verify`: probes `passed: false`, status 401 while expecting blocked | APIM has not applied the change yet, or the scope is not enforced at APIM | Re-run `verify`; check the scope is global, agent `supervisor` or a `gpt-5-mini` / `text-embedding-3-small` model |
+| A 503 and you need to know which layer refused it | — | `X-IGM-Kill-Switch: engaged` on both. APIM's body is `{"error": "Service disabled", "requestId": ...}`; the services' body is `{"detail": {"error": "kill_switch", ...}}` and carries `X-Turn-Id` |
+| `Set --subscription-id or AZURE_SUBSCRIPTION_ID (or run az login)` | No subscription | `az login`, or pass `--subscription-id` |
+
 ## Limitations and open items
 
-- **Not deployed yet.** Check these on the first `terraform apply`:
-  - APIM Consumption accepts the policy fragment and `include-fragment`.
-  - The fragment's C# expression compiles. `JObject`, `Convert.FromBase64String`,
-    `Encoding.UTF8` and `Regex` are on APIM's allowed list, but only APIM can confirm.
-  - The managed identities can get a token for `api://igm-pilot-agents` without an app role,
-    which the governance API requires.
+- **Settled by the deployment (2026-11-01).** APIM Consumption accepts the fragment and
+  `include-fragment`, and the fragment's C# (`JObject`, `Convert.FromBase64String`,
+  `Encoding.UTF8`) compiles and runs on every `/supervisor` and `/openai` request (Phase 6
+  passes through it). A managed identity does **not** get a token for `api://igm-pilot-agents`
+  without an app role: the MCP server needed `KillSwitch.Read` (see
+  [Troubleshooting](#troubleshooting)).
+- **No engaged-kill drill in Azure is recorded yet.** Run the [drills](#drills) and record the
+  propagation times in `test-plan.md`.
+- **A killed web search model gives the caller 500, not 503**, because `/tools/call` does not
+  catch `KillSwitchEngaged` from inside a tool. The effect is the same (the research
+  specialist replies with an error).
+- **The engaged rule can fire twice for one version**: it runs every 5 minutes over 10 minutes
+  of data.
+- **The `ingest` job of `.github/workflows/deploy.yml` does not install this package.** It
+  installs only `backend/shared`, and `import igm_shared` imports `agent_app`, which imports
+  `igm_kill_switch`, so `ingest.py` fails to import there. Add
+  `pip install -e backend/kill_switch` to that job (CI and `make install` already do).
+- **Mid-request kills in the supervisor degrade rather than stop.** Routing and aggregation
+  swallow LLM errors, so a supervisor or model kill that lands after `a2a_tasks` lets the
+  request finish with a fallback (see [Enforcement points](#enforcement-points)). The next
+  request is refused.
+- **APIM-level refusals have no turn.** A request stopped by `apim.agent_facade` never reaches
+  the supervisor, so it has no `turn_started` / `turn_completed` and no audit envelope; it is
+  recorded by APIM's request log and the `Kill switch blocked` trace.
 - **Agent-specific tool routes (`hr:ai_search`) are enforced in the calling agent.** MCP cannot
   tell which agent called it (the OBO token's `azp` is the shared agents app). `*:<tool>` and
   agent `mcp` are enforced in MCP itself.

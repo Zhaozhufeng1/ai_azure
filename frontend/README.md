@@ -12,10 +12,24 @@ so a cross-origin call would be blocked) and never holds an APIM subscription ke
 `subscription_required = false`; the Entra token is the gate).
 
 ```
-Browser ──▶ Front Door (WAF) ──┬─ /*             ──▶ Storage static website ($web): the SPA
-                               └─ /supervisor/*  ──▶ APIM `supervisor` API ──▶ supervisor agent
-                                                     (validate-jwt, gateway token)
+                    login.microsoftonline.com (MSAL redirect sign-in, token for agent_access)
+                          ▲
+                          │
+Browser (SPA) ──▶ Front Door afd-igmpilot (WAF policy, HTTP -> HTTPS)
+                          ├─ /*            ──▶ Storage static website stigmpilotweb ($web):
+                          │                    index.html, assets (the built SPA)
+                          └─ /supervisor/* ──▶ APIM apim-igmpilot, API `supervisor`:
+                                               kill switch -> validate-jwt -> gateway token,
+                                               X-User-Id, X-Turn-Id / X-Conversation-Id
+                                                 │
+                                                 ▼
+                                               supervisor agent (POST /a2a/tasks)
+                                               ══ Service Bus ══▶ HR / research specialists
+                                                                  ──▶ MCP tools
 ```
+
+The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks to Front Door
+(same origin) and to Entra for sign-in.
 
 ## Stack
 
@@ -35,7 +49,7 @@ Browser ──▶ Front Door (WAF) ──┬─ /*             ──▶ Storage
 | `index.html` | HTML shell: `<div id="root">`, loads `/src/main.tsx`, title "IGM Pilot Chatbot" |
 | `src/main.tsx` | Entry point: renders `<App />` inside `<MsalProvider instance={msalInstance}>` (React `StrictMode`), imports `styles.css` |
 | `src/authConfig.ts` | MSAL configuration: `msalInstance` (`PublicClientApplication`), `loginRequest` (scopes), `apiScope`, `apiBaseUrl` |
-| `src/api.ts` | `useChatApi()` hook: token acquisition, `POST {apiBaseUrl}/a2a/tasks`, error mapping, conversation history in `sessionStorage`; `Message` and `Conversation` types |
+| `src/api.ts` | `useChatApi()` hook: token acquisition, `POST {apiBaseUrl}/a2a/tasks` with the turn headers (`X-Turn-Id`, `X-Conversation-Id`), error mapping, conversation history in `sessionStorage`; `Message` and `Conversation` types |
 | `src/App.tsx` | The whole UI: header (sign in/out, New Chat, sidebar toggle), history sidebar, chat bubbles (Markdown for assistant), welcome screen with suggestion chips, typing indicator, composer |
 | `src/styles.css` | All styling (layout, header, sidebar, bubbles, Markdown, code blocks, suggestion chips, typing indicator) |
 | `src/vite-env.d.ts` | Types for the four `VITE_*` variables on `import.meta.env` |
@@ -146,6 +160,8 @@ sign-in fails with `AADSTS50011` (redirect URI mismatch).
 POST {VITE_API_BASE_URL}/a2a/tasks
 Authorization: Bearer <access token>
 Content-Type: application/json
+X-Conversation-Id: <conversation ID>
+X-Turn-Id: <task_id>
 
 {
   "task_id": "<random UUID per request>",
@@ -153,17 +169,31 @@ Content-Type: application/json
 }
 ```
 
-Success (`200`), from the supervisor's `A2ATaskResponse`:
+Success (`200`), from the supervisor's `A2ATaskResponse`, with an `X-Turn-Id` response header:
 
 ```json
 { "task_id": "<same id>", "status": "completed", "content": "<Markdown answer>" }
 ```
 
-The SPA displays `content`. The conversation ID used for history is generated in the browser and
-is **not** sent; the supervisor treats each request independently.
+The SPA displays `content`. Only the current prompt is sent: the supervisor does not see
+earlier messages, so each answer is independent of the conversation so far.
 
-Behind that one call (all server side, for orientation): APIM validates the token and adds
-`X-Gateway-Authorization` and `X-User-Id`; the supervisor screens the prompt with Content Safety,
+The two headers identify the request for the
+[Unified Audit Envelope](../backend/audit_envelope/README.md) (one audit record per turn):
+
+| Header | Value | Lifetime |
+| --- | --- | --- |
+| `X-Turn-Id` | The request's `task_id` (`crypto.randomUUID()`) | One per message |
+| `X-Conversation-Id` | The conversation's ID: the active conversation's `id`, or a new UUID for the first message of a new chat (then saved as that conversation's `id` once the answer arrives) | All messages of one chat in the sidebar. If the first message of a new chat fails, nothing is saved and the next attempt gets a new ID |
+
+APIM keeps both when they match `^[A-Za-z0-9._:-]{1,64}$` (UUIDs do); otherwise it replaces the
+turn ID with a new GUID and blanks the conversation ID. The supervisor returns the turn ID in
+`X-Turn-Id` on answers and on its own error responses (400, 503, ...). The SPA does not read it
+or show it; to find a turn for support, take `X-Turn-Id` from the request in the browser's
+developer tools (Network tab) and query `IgmTurnTimeline("<id>")` in Log Analytics.
+
+Behind that one call (all server side, for orientation): APIM checks the kill switch, validates
+the token and adds `X-Gateway-Authorization` and `X-User-Id`; the supervisor screens the prompt with Content Safety,
 asks the LLM which specialists to use, fans the task out over Service Bus, collects the replies
 (up to about 2 minutes), aggregates them with the LLM, screens the answer, and responds. Expect
 answers to take several seconds; the browser `fetch` has no timeout of its own.
@@ -172,7 +202,10 @@ answers to take several seconds; the browser `fetch` has no timeout of its own.
 
 On a non-2xx response `sendMessage` reads the body and throws `Error(message)`, where message is,
 in order: `detail.message` (JSON), else `detail` (JSON string), else `Request failed: <status>`.
-`App.tsx` shows it as `**Error:** <message>`.
+`App.tsx` shows it as `**Error:** <message>`. There is no retry and no special handling per status
+(the SPA ignores `Retry-After`); the failed prompt stays in the chat, and the conversation is not
+saved. A `detail` that is an object without `message` (for example FastAPI's 422 validation list,
+which the SPA's own requests do not trigger) would show as `[object Object]`.
 
 | Status | Where it comes from | Body | What the user sees |
 | --- | --- | --- | --- |
@@ -181,12 +214,17 @@ in order: `detail.message` (JSON), else `detail` (JSON string), else `Request fa
 | 403 | APIM policy | `{"error": "Forbidden", ...}` | `Request failed: 403` |
 | 404 | `/supervisor` not routed (wrong origin, see [Troubleshooting](#troubleshooting)) | static-site `index.html` or APIM error | `Request failed: 404` |
 | 429 | Supervisor per-user rate limit (`Retry-After: 60`) | `{"detail": "Rate limit exceeded. Please try again later."}` | That message |
+| 503 | **Kill switch at APIM**: global kill or the supervisor agent killed ([`backend/kill_switch`](../backend/kill_switch/README.md)). Headers `X-IGM-Kill-Switch: engaged`, `Retry-After: 300` | `{"error": "Service disabled", "requestId": "..."}` (no `detail`) | `Request failed: 503` |
+| 503 | **Kill switch in the supervisor**: it refused the request itself, for example when it cannot read the kill switch state (fails closed). Same headers, plus `X-Turn-Id` | `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}` | `This assistant is temporarily disabled. Please try again later.` |
 | 5xx | Supervisor or APIM failure (APIM masks details) | `{"error": "Request failed", "requestId": "..."}` or plain text | `Request failed: <status>` |
 
 Two cases return **200** but still mean something went wrong: if no specialist answered, the
 supervisor replies "I encountered an issue while processing your request. Please try again
 later."; if the answer fails Content Safety, it is replaced with "I'm unable to provide a response
-to that query at this time...". The SPA shows these as normal answers.
+to that query at this time...". The SPA shows these as normal answers. Kills of a specialist,
+a tool or a model (rather than the supervisor) also end this way: the supervisor answers with
+what is left, or with the "I encountered an issue" text, and the status is 200 (see
+[What a kill looks like to the user](../backend/kill_switch/README.md#what-a-kill-looks-like-to-the-user)).
 
 `acquireTokenSilent` errors (for example `InteractionRequiredAuthError` after the session expires)
 are also shown as an error bubble; there is no automatic fallback to an interactive login, so the
@@ -270,7 +308,10 @@ Prerequisites:
 `https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net`). The static website URL
 (`https://stigmpilotweb.z13.web.core.windows.net/`) serves the same files, but it has no
 `/supervisor` route, so sign-in works and every chat request fails. Front Door also applies the
-WAF to all paths and redirects HTTP to HTTPS.
+WAF policy (`wafigmpilot`, Standard SKU, Prevention mode) to all paths and redirects HTTP to
+HTTPS; it forwards to both origins over HTTPS only. Managed WAF rule sets need the Premium SKU,
+so none are configured (`infra/modules/waf`). Front Door access and WAF logs go to Log Analytics
+(`ds-igmpilot-frontdoor`).
 
 Caching is not enabled on the Front Door routes, so uploaded files are served immediately;
 hard-refresh the browser if it still shows the old version.
@@ -300,6 +341,11 @@ npx vitest run                 # or: npm test
 | `src/__tests__/App.test.tsx` | 16 | 5.1 renders (header, welcome screen, suggestion chips, sign-in/new-chat buttons); 5.2 chat input (field, send button enable/disable, chips fill the input); 5.3 send message (user message shown, API error shown, input disabled while busy); 5.6 Markdown (bold, inline code, code blocks, lists) |
 | `src/__tests__/api.test.ts` | 7 | 5.4 conversation storage: empty, save new, update existing, list, delete one, clear all, corrupt `sessionStorage` handled |
 | `src/__tests__/authConfig.test.ts` | 3 | 5.5 exports (`apiScope`, `loginRequest`, `msalInstance`), `msalInstance` is a `PublicClientApplication`, `apiBaseUrl` defaults to `/supervisor` |
+
+26 tests in total (counted from the test files). Not covered: the request itself (`fetch`, the
+`X-Turn-Id` / `X-Conversation-Id` headers, error-body parsing), since `App.test.tsx` mocks
+`useChatApi` and `api.test.ts` tests only the storage functions. Phase 8 check 8.6 sends the
+same headers with curl against APIM.
 
 In `scripts/test.sh` the frontend is covered by:
 
@@ -342,5 +388,8 @@ production uses the static website.
 | `Request failed: 401` | Token missing, expired, or for the wrong audience; or a stale build with old `VITE_*` values | Sign out and in; check `VITE_API_SCOPE` and rebuild |
 | Blank page or MSAL `invalid_request` | `VITE_AAD_TENANT_ID` / `VITE_AAD_CLIENT_ID` empty in the build | Fill `.env.local` (for docker compose: your shell or the root `.env`), rebuild, redeploy |
 | `make deploy-frontend`: "You do not have the required permissions" | No Storage Blob Data Contributor on `stigmpilotweb` | `terraform apply` (`deployer_frontend_storage`), wait a few minutes |
-| Answer is "I encountered an issue while processing your request" | No specialist answered (server side) | Check the supervisor and specialist logs (Log Analytics `AppTraces`, "Specialist ... failed") |
+| Answer is "I encountered an issue while processing your request" | No specialist answered (server side): a specialist or MCP error, a timeout, or a kill switch on a specialist, tool or model (on 2026-11-01 the MCP server failing closed caused exactly this) | Check the supervisor and specialist logs (Log Analytics `AppTraces`, "Specialist ... failed", `kill_switch_blocked`), or the turn's `IgmTurnTimeline` |
 | History disappeared | It lives in `sessionStorage` | Expected after closing the tab or signing in from another tab |
+| `Request failed: 503` on every message | A kill switch is engaged at APIM (global or agent `supervisor`): response header `X-IGM-Kill-Switch: engaged` | Intended containment; operators check `make kill-switch-status` and release it when approved |
+| "This assistant is temporarily disabled. Please try again later." | The supervisor refused the request (kill switch), often because it cannot read the kill switch state and fails closed | See [Troubleshooting](../backend/kill_switch/README.md#troubleshooting) in the kill switch README |
+| Need to trace one answer server side | — | Copy `X-Turn-Id` from the request in the browser's Network tab; `IgmTurnTimeline("<id>")` in Log Analytics (live) or `IgmTurnEnvelope \| where TurnId == "<id>"` (stored 15–25 min later) |
