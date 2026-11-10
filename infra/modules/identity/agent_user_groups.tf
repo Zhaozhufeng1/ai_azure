@@ -37,13 +37,30 @@ resource "azuread_group" "agent_users" {
 }
 
 # The agents app requires assignment (main.tf), so every agent user is also
-# assigned to it (default access) to get a token for the chatbot. Assigned per
-# user, not per group: group assignment needs Entra ID P1. A user removed from
-# every group loses the assignment on the next apply.
+# assigned to it to get a token for the chatbot. Assigned per user, not per
+# group: group assignment needs Entra ID P1. A user removed from every group
+# loses the assignment on the next apply.
+#
+# Default access (the all-zeros role) is rejected because the app declares
+# roles ("Permission being assigned was not found on application"), so users
+# get this role. It grants nothing by itself: APIM /openai still requires Agent.
+resource "azuread_application_app_role" "user" {
+  application_id       = azuread_application_registration.agents.id
+  role_id              = uuid()
+  allowed_member_types = ["User"]
+  value                = "User"
+  display_name         = "IGM chatbot user"
+  description          = "Signs in to the IGM chatbot. Delegation is decided by the agent user groups."
+
+  lifecycle {
+    ignore_changes = [role_id]
+  }
+}
+
 resource "azuread_app_role_assignment" "agent_app_user" {
   for_each = toset(flatten(values(var.agent_user_group_members)))
 
-  app_role_id         = "00000000-0000-0000-0000-000000000000" # default access
+  app_role_id         = azuread_application_app_role.user.role_id
   principal_object_id = each.value
   resource_object_id  = azuread_service_principal.agents.object_id
 }
