@@ -42,43 +42,74 @@ resource "azurerm_key_vault" "kv" {
   tags                      = var.tags
 }
 
-# Blob Storage for HR sample documents (ingestion source).
-resource "azurerm_storage_account" "docs" {
-  name                     = "st${var.name_prefix}docs"
-  location                 = var.location
-  resource_group_name      = var.resource_group_name
-  account_tier             = "Standard"
-  account_replication_type = "LRS"
-  tags                     = var.tags
+# --- Storage accounts: secretless (Entra auth only, no account keys) ---
+#
+# All three are created through the control plane (azapi), not
+# azurerm_storage_account: azurerm 3.x reads the blob/queue data plane with
+# the account key on create and on every refresh, which fails with
+# KeyBasedAuthenticationNotPermitted once shared keys are disabled. Every
+# client (agents, MCP, ingestion, GitHub deploy) signs in with Entra and is
+# authorized by RBAC data roles.
+locals {
+  secretless_storage_body = {
+    kind = "StorageV2"
+    sku  = { name = "Standard_LRS" }
+    properties = {
+      accessTier                   = "Hot"
+      allowSharedKeyAccess         = false
+      defaultToOAuthAuthentication = true
+      allowBlobPublicAccess        = false
+      allowCrossTenantReplication  = false
+      minimumTlsVersion            = "TLS1_2"
+      supportsHttpsTrafficOnly     = true
+      publicNetworkAccess          = "Enabled" # APIM Consumption reaches them publicly
+    }
+  }
 }
 
-resource "azurerm_storage_container" "hrdocs" {
-  name                  = "hr-docs"
-  storage_account_name  = azurerm_storage_account.docs.name
-  container_access_type = "private"
+data "azurerm_resource_group" "rg" {
+  name = var.resource_group_name
+}
+
+# Blob Storage for HR sample documents (ingestion source).
+resource "azapi_resource" "docs" {
+  type      = "Microsoft.Storage/storageAccounts@2023-01-01"
+  name      = "st${var.name_prefix}docs"
+  location  = var.location
+  parent_id = data.azurerm_resource_group.rg.id
+  tags      = var.tags
+  body      = local.secretless_storage_body
+
+  response_export_values = ["properties.primaryEndpoints.blob"]
+}
+
+resource "azapi_resource" "hrdocs" {
+  type      = "Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01"
+  name      = "hr-docs"
+  parent_id = "${azapi_resource.docs.id}/blobServices/default"
+  body = {
+    properties = { publicAccess = "None" }
+  }
 }
 
 # Table Storage for asynchronous user requests: POST /a2a/tasks records the
-# task, the supervisor's inbox worker writes the answer, GET reads it. Entra
-# auth only (no shared keys); reached through APIM (/tables).
-resource "azurerm_storage_account" "state" {
-  name                            = "st${var.name_prefix}state"
-  location                        = var.location
-  resource_group_name             = var.resource_group_name
-  account_tier                    = "Standard"
-  account_replication_type        = "LRS"
-  shared_access_key_enabled       = false
-  default_to_oauth_authentication = true
-  min_tls_version                 = "TLS1_2"
-  tags                            = var.tags
+# task, the supervisor's inbox worker writes the answer, GET reads it.
+# Reached through APIM (/tables).
+resource "azapi_resource" "state" {
+  type      = "Microsoft.Storage/storageAccounts@2023-01-01"
+  name      = "st${var.name_prefix}state"
+  location  = var.location
+  parent_id = data.azurerm_resource_group.rg.id
+  tags      = var.tags
+  body      = local.secretless_storage_body
+
+  response_export_values = ["properties.primaryEndpoints.table"]
 }
 
-# Created through the control plane (azapi): azurerm 3.x creates tables with
-# the shared key, which this account disables.
 resource "azapi_resource" "supervisor_tasks" {
   type      = "Microsoft.Storage/storageAccounts/tableServices/tables@2023-01-01"
   name      = "supervisortasks"
-  parent_id = "${azurerm_storage_account.state.id}/tableServices/default"
+  parent_id = "${azapi_resource.state.id}/tableServices/default"
 }
 
 # Container Registry for agent/MCP/frontend images.
@@ -105,17 +136,34 @@ resource "azurerm_cognitive_account" "content_safety" {
 }
 
 # Storage Account for frontend static website hosting.
-resource "azurerm_storage_account" "frontend" {
-  name                     = "st${var.name_prefix}web"
-  location                 = var.location
-  resource_group_name      = var.resource_group_name
-  account_tier             = "Standard"
-  account_replication_type = "LRS"
-  static_website {
-    index_document     = "index.html"
-    error_404_document = "index.html"
+resource "azapi_resource" "frontend" {
+  type      = "Microsoft.Storage/storageAccounts@2023-01-01"
+  name      = "st${var.name_prefix}web"
+  location  = var.location
+  parent_id = data.azurerm_resource_group.rg.id
+  tags      = var.tags
+  body      = local.secretless_storage_body
+
+  response_export_values = ["properties.primaryEndpoints.web"]
+}
+
+# The static website switch is a data-plane setting (Blob service
+# properties) with no ARM property, so it is set once with the Azure CLI as
+# the deployer (Entra sign-in, never the account key). Idempotent; reruns
+# only if the account is replaced.
+resource "terraform_data" "frontend_static_website" {
+  triggers_replace = [azapi_resource.frontend.id]
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      az storage blob service-properties update \
+        --account-name ${azapi_resource.frontend.name} \
+        --auth-mode login \
+        --static-website \
+        --index-document index.html \
+        --404-document index.html
+    EOT
   }
-  tags = var.tags
 }
 
 data "azurerm_client_config" "current" {}
@@ -133,14 +181,14 @@ output "app_insights_connection_string" {
 }
 output "key_vault_id" { value = azurerm_key_vault.kv.id }
 output "key_vault_url" { value = azurerm_key_vault.kv.vault_uri }
-output "storage_docs_id" { value = azurerm_storage_account.docs.id }
-output "storage_docs_primary_blob_endpoint" { value = azurerm_storage_account.docs.primary_blob_endpoint }
-output "state_storage_id" { value = azurerm_storage_account.state.id }
-output "state_table_endpoint" { value = azurerm_storage_account.state.primary_table_endpoint }
+output "storage_docs_id" { value = azapi_resource.docs.id }
+output "storage_docs_primary_blob_endpoint" { value = azapi_resource.docs.output.properties.primaryEndpoints.blob }
+output "state_storage_id" { value = azapi_resource.state.id }
+output "state_table_endpoint" { value = azapi_resource.state.output.properties.primaryEndpoints.table }
 output "task_table_name" { value = azapi_resource.supervisor_tasks.name }
 output "acr_id" { value = azurerm_container_registry.acr.id }
 output "acr_login_server" { value = azurerm_container_registry.acr.login_server }
-output "frontend_storage_id" { value = azurerm_storage_account.frontend.id }
-output "frontend_storage_primary_web_endpoint" { value = azurerm_storage_account.frontend.primary_web_endpoint }
+output "frontend_storage_id" { value = azapi_resource.frontend.id }
+output "frontend_storage_primary_web_endpoint" { value = azapi_resource.frontend.output.properties.primaryEndpoints.web }
 output "content_safety_endpoint" { value = azurerm_cognitive_account.content_safety.endpoint }
 output "content_safety_id" { value = azurerm_cognitive_account.content_safety.id }
