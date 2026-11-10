@@ -83,28 +83,29 @@ module "messaging" {
 }
 
 module "container_apps" {
-  source                               = "./modules/container_apps"
-  name_prefix                          = local.name_prefix
-  location                             = var.location
-  resource_group_name                  = data.azurerm_resource_group.rg.name
-  log_analytics_id                     = module.core.log_analytics_id
-  supervisor_image                     = var.supervisor_image
-  research_image                       = var.research_image
-  hr_image                             = var.hr_image
-  mcp_image                            = var.mcp_image
-  apim_base_url                        = module.apim.gateway_url
-  search_endpoint                      = module.search.search_endpoint
+  source              = "./modules/container_apps"
+  name_prefix         = local.name_prefix
+  location            = var.location
+  resource_group_name = data.azurerm_resource_group.rg.name
+  log_analytics_id    = module.core.log_analytics_id
+  supervisor_image    = var.supervisor_image
+  research_image      = var.research_image
+  hr_image            = var.hr_image
+  mcp_image           = var.mcp_image
+  apim_base_url       = module.apim.gateway_url
+  # Outbound HTTP goes through APIM facades (apim_outbound.tf), not the services.
+  search_endpoint                      = "${module.apim.gateway_url}/search"
   search_index_name                    = var.search_index_name
   chat_deployment                      = var.aoai_chat_model
   embedding_deployment                 = var.aoai_embedding_model
   aoai_api_version                     = var.aoai_api_version
-  foundry_project_endpoint             = module.web_search.project_endpoint
+  foundry_project_endpoint             = replace(module.web_search.project_endpoint, "/^https://[^/]+/", "${module.apim.gateway_url}/foundry/")
   bing_connection_id                   = module.web_search.bing_connection_id
   web_search_agent_model               = module.web_search.model_deployment
   app_insights_connection_string       = module.core.app_insights_connection_string
-  key_vault_url                        = module.core.key_vault_url
-  content_safety_endpoint              = module.core.content_safety_endpoint
-  storage_docs_endpoint                = module.core.storage_docs_primary_blob_endpoint
+  key_vault_url                        = "${module.apim.gateway_url}/keyvault"
+  content_safety_endpoint              = "${module.apim.gateway_url}/content-safety"
+  storage_docs_endpoint                = "${module.apim.gateway_url}/blob"
   agents_app_client_id                 = module.identity.agents_app_id
   mcp_app_client_id                    = module.identity.mcp_app_id
   mcp_app_id_uri                       = module.identity.mcp_app_id_uri
@@ -114,17 +115,23 @@ module "container_apps" {
   servicebus_topic_name                = module.messaging.servicebus_topic_name
   delegation_policy                    = local.delegation_policy
   key_vault_secret_policy              = var.key_vault_secret_policy
-  task_token_keys                      = module.identity.task_token_keys
-  vnet_id                              = module.network.vnet_id
-  subnet_container_apps_id             = module.network.subnet_container_apps_id
-  kill_switch_state_url                = "${module.apim.gateway_url}/governance/kill-switch"
-  tags                                 = var.tags
+  task_token_keys = jsonencode({
+    for agent, key in module.identity.task_token_key_names : agent => "${module.apim.gateway_url}/keyvault/keys/${key}"
+  })
+  vnet_id                       = module.network.vnet_id
+  subnet_container_apps_id      = module.network.subnet_container_apps_id
+  kill_switch_state_url         = "${module.apim.gateway_url}/governance/kill-switch"
+  mcp_server_url                = "${module.apim.gateway_url}/mcp"
+  task_store_endpoint           = "${module.apim.gateway_url}/tables"
+  task_store_table              = module.core.task_table_name
+  supervisor_inbox_subscription = module.messaging.servicebus_supervisor_inbox_name
+  tags                          = var.tags
 }
 
-# User-facing agent API in APIM — created after container_apps so we know the
-# ACA domain. Only the supervisor is exposed: specialist and MCP calls are
-# internal (Service Bus / internal ingress), governed by token checks and the
-# delegation policy rather than APIM.
+# User-facing agent API in APIM, created after container_apps so we know the
+# ACA domain. Only the supervisor is exposed to users, and it only accepts and
+# queues requests: every agent receives its work from Service Bus. Outbound
+# HTTP from the agents and MCP goes through the facades in apim_outbound.tf.
 locals {
   aca_domain = module.container_apps.aca_env_default_domain
   agent_urls = {
@@ -211,26 +218,29 @@ module "web_search" {
 }
 
 module "identity" {
-  source                      = "./modules/identity"
-  name_prefix                 = local.name_prefix
-  location                    = var.location
-  resource_group_name         = data.azurerm_resource_group.rg.name
-  tags                        = var.tags
-  agent_principal_ids         = module.container_apps.agent_identity_ids
-  mcp_principal_id            = module.container_apps.mcp_identity_principal_id
-  openai_account_id           = module.ai.openai_account_id
-  search_service_id           = module.search.search_service_id
-  search_index_name           = var.search_index_name
-  key_vault_id                = module.core.key_vault_id
-  key_vault_secret_names      = keys(jsondecode(var.key_vault_secret_policy))
-  storage_docs_id             = module.core.storage_docs_id
-  frontend_storage_id         = module.core.frontend_storage_id
-  acr_id                      = module.core.acr_id
-  servicebus_topic_id         = module.messaging.servicebus_topic_id
-  servicebus_subscription_ids = module.messaging.servicebus_subscription_ids
-  apim_gateway_url            = module.apim.gateway_url
-  apim_principal_id           = module.apim.apim_principal_id
-  frontend_redirect_uris      = var.frontend_redirect_uris
+  source                         = "./modules/identity"
+  name_prefix                    = local.name_prefix
+  location                       = var.location
+  resource_group_name            = data.azurerm_resource_group.rg.name
+  tags                           = var.tags
+  agent_principal_ids            = module.container_apps.agent_identity_ids
+  mcp_principal_id               = module.container_apps.mcp_identity_principal_id
+  openai_account_id              = module.ai.openai_account_id
+  search_service_id              = module.search.search_service_id
+  search_index_name              = var.search_index_name
+  key_vault_id                   = module.core.key_vault_id
+  key_vault_secret_names         = keys(jsondecode(var.key_vault_secret_policy))
+  storage_docs_id                = module.core.storage_docs_id
+  frontend_storage_id            = module.core.frontend_storage_id
+  acr_id                         = module.core.acr_id
+  servicebus_topic_id            = module.messaging.servicebus_topic_id
+  servicebus_subscription_ids    = module.messaging.servicebus_subscription_ids
+  servicebus_supervisor_inbox_id = module.messaging.servicebus_supervisor_inbox_id
+  state_storage_id               = module.core.state_storage_id
+  task_table_name                = module.core.task_table_name
+  apim_gateway_url               = module.apim.gateway_url
+  apim_principal_id              = module.apim.apim_principal_id
+  frontend_redirect_uris         = var.frontend_redirect_uris
   frontend_public_urls = [
     module.waf.frontdoor_endpoint,
     trimsuffix(module.core.frontend_storage_primary_web_endpoint, "/"),

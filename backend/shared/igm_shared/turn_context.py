@@ -138,6 +138,9 @@ class Turn:
     outcome: str = "completed"
     # False for an internal call inside a turn another agent started.
     entry: bool = True
+    # True once the request was queued: the worker that finishes the turn logs
+    # turn_completed (record_turn_completed), not start_turn.
+    deferred: bool = False
 
 
 @contextmanager
@@ -164,15 +167,34 @@ def start_turn(conversation_id: str | None, turn_id: str | None, **fields: Any) 
                 turn.outcome = "error"
             raise
         finally:
-            _turn_record(
-                "turn_completed",
-                turn,
-                {
-                    **fields,
-                    "outcome": turn.outcome,
-                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
-                },
-            )
+            if not turn.deferred:
+                _turn_record(
+                    "turn_completed",
+                    turn,
+                    {
+                        **fields,
+                        "outcome": turn.outcome,
+                        "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                    },
+                )
+
+
+def record_turn_completed(
+    conversation_id: str, turn_id: str, outcome: str, duration_ms: float, **fields: Any
+) -> None:
+    """Log turn_completed for a deferred turn (one whose work was queued).
+
+    Called by the worker that finished the turn, possibly on another replica.
+    Same rule as start_turn: never pass tokens or unredacted user text.
+    """
+    turn = Turn(valid_id(conversation_id), valid_id(turn_id), outcome=outcome)
+    if not turn.turn_id:
+        return
+    _turn_record(
+        "turn_completed",
+        turn,
+        {**fields, "outcome": outcome, "duration_ms": round(duration_ms, 1)},
+    )
 
 
 def _turn_record(event_type: str, turn: Turn, fields: dict[str, Any]) -> None:

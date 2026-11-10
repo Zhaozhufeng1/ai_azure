@@ -38,6 +38,11 @@ def _reset_globals() -> Any:
 
     _auth_mod._JWKS_CACHE = None  # noqa: PLW0602
 
+    # In-process task store (no TASK_STORE_ENDPOINT in tests)
+    import igm_shared.task_store as _store_mod
+
+    _store_mod._memory.clear()
+
     yield
 
 
@@ -73,3 +78,99 @@ def mock_httpx_client() -> Any:
         mock.return_value.__aenter__.return_value = mock_instance
         mock.return_value.__aexit__ = AsyncMock()
         yield mock_instance
+
+
+# ---------------------------------------------------------------------------
+# Asynchronous intake: Service Bus between POST /a2a/tasks and the inbox worker
+# ---------------------------------------------------------------------------
+
+
+def user_token(oid: str = "test-oid", groups: list[str] | None = None) -> str:
+    """An unsigned delegated user token (accepted without a tenant, as in local dev)."""
+    from jose import jwt
+
+    claims = {"sub": oid, "oid": oid, "scp": "tool_access", "groups": groups or []}
+    return jwt.encode(claims, "test-secret", algorithm="HS256")
+
+
+class FakeInbox:
+    """Stands in for Service Bus: collects the tasks POST /a2a/tasks queues.
+
+    drain() hands them to a real InboxWorker (authorize, kill switch, handler,
+    moderation, task store, turn record), as the deployed worker would.
+    """
+
+    def __init__(self) -> None:
+        self.messages: list[Any] = []
+        # Application properties per task ID: trace context and baggage (turn IDs).
+        self.properties: dict[str, dict[str, str]] = {}
+
+    async def drain(self, handler: Any, agent: str = "supervisor") -> None:
+        from datetime import UTC, datetime
+        from unittest.mock import MagicMock
+
+        from igm_shared.task_intake import InboxWorker
+
+        worker = InboxWorker(handler, agent=agent, subscription="supervisor-inbox")
+        while self.messages:
+            task = self.messages.pop(0)
+            sb_msg = MagicMock()
+            sb_msg.enqueued_time_utc = datetime.now(UTC)
+            sb_msg.application_properties = self.properties.get(task.task_id, {})
+            await worker._process(AsyncMock(), MagicMock(), sb_msg, task)
+
+
+@pytest.fixture
+def inbox(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Service Bus configured, with publishing captured by a FakeInbox."""
+    from igm_shared.config import get_settings
+    from igm_shared.message_bus import TaskMessage
+
+    monkeypatch.setenv("SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE", "test.servicebus.windows.net")
+    get_settings.cache_clear()
+    fake = FakeInbox()
+
+    class _Publisher:
+        async def __aenter__(self) -> _Publisher:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def publish(self, message: TaskMessage) -> None:
+            from opentelemetry.propagate import inject
+
+            # Round-trip through the wire format, as Service Bus would, with the
+            # properties MessageBusPublisher adds (traceparent, baggage).
+            properties: dict[str, str] = {}
+            inject(properties)
+            fake.properties[message.task_id] = properties
+            fake.messages.append(TaskMessage.from_dict(message.to_dict()))
+
+    monkeypatch.setattr("igm_shared.task_intake.MessageBusPublisher", _Publisher)
+    yield fake
+    get_settings.cache_clear()
+
+
+def post_and_answer(
+    client: Any,
+    inbox: FakeInbox,
+    handler: Any,
+    *,
+    agent: str = "supervisor",
+    json: dict[str, Any],
+    headers: dict[str, str] | None = None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """POST /a2a/tasks, let the inbox worker answer, then GET the result.
+
+    Returns (POST response, final task JSON). The task JSON is None when the
+    POST was not accepted (not 202).
+    """
+    import asyncio
+
+    resp = client.post("/a2a/tasks", json=json, headers=headers or {})
+    if resp.status_code != 202:
+        return resp, None
+    asyncio.run(inbox.drain(handler, agent=agent))
+    final = client.get(f"/a2a/tasks/{resp.json()['task_id']}", headers=headers or {})
+    return resp, final.json()

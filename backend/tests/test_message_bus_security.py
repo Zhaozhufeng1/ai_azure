@@ -258,6 +258,7 @@ class TestOrchestratorDelegationPolicy:
         assert set(published["payload"]) == {"prompt", "mcp_token"}
         assert result["results"] == {"hr": "HR answer"}
         assert result["errors"]["research"].startswith("Not authorized")
+        assert result["denied"] == ["research"]
 
     @pytest.mark.asyncio
     async def test_all_targets_denied_publishes_nothing(self) -> None:
@@ -269,6 +270,7 @@ class TestOrchestratorDelegationPolicy:
         get_client.assert_not_called()
         assert result["results"] == {}
         assert result["errors"]["hr"].startswith("Not authorized")
+        assert result["denied"] == ["hr"]
 
 
 class TestWorkerTokenRules:
@@ -347,6 +349,29 @@ class TestOrchestratorTokenHandling:
         assert user_token not in body
         assert "mcp-token" not in body
         assert json.loads(body)["payload"]["mcp_token"] == sealed
+
+    @pytest.mark.asyncio
+    async def test_given_mcp_token_is_sealed_without_a_new_exchange(self) -> None:
+        """The inbox worker passes the MCP token obtained at intake: no second OBO."""
+        sender = AsyncMock()
+        sealed = {"alg": "RSA-OAEP-256+A256GCM", "ciphertext": "opaque"}
+        exchange = AsyncMock(return_value="other-token")
+
+        with (
+            patch(
+                "igm_shared.message_bus._get_servicebus_client", side_effect=self._clients(sender)
+            ),
+            patch("igm_shared.message_bus.exchange_token", exchange),
+            patch("igm_shared.message_bus.seal", AsyncMock(return_value=sealed)) as seal_mock,
+            patch("igm_shared.message_bus.timedelta", side_effect=lambda **_: timedelta(0)),
+        ):
+            await WorkflowOrchestrator().fan_out(
+                prompt="hi", targets=["hr"], mcp_token="intake-mcp-token"
+            )
+
+        exchange.assert_not_awaited()
+        seal_mock.assert_awaited_once_with("intake-mcp-token", "hr")
+        assert "intake-mcp-token" not in str(sender.send_messages.call_args[0][0])
 
     @pytest.mark.asyncio
     async def test_failed_exchange_publishes_nothing(self) -> None:

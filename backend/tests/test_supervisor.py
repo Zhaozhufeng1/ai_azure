@@ -47,84 +47,88 @@ class TestSupervisorHealthz:
 
 
 class TestSupervisorA2ATasks:
-    """Supervisor /a2a/tasks should route and aggregate."""
+    """POST /a2a/tasks queues; the inbox worker routes, fans out and aggregates."""
 
     @pytest.fixture(autouse=True)
-    def _mock_deps(self) -> None:
-        """Mock auth, content safety, rate limiter, AOAI, and orchestrator.
+    def _mock_deps(self, inbox: object) -> None:
+        """Mock auth, content safety, rate limiter, AOAI and the orchestrator.
 
-        Uses app.dependency_overrides for validate_token and check_rate_limit
-        (used via Depends() in route signatures) because unittest.mock.patch
-        on the importing module doesn't intercept FastAPI's Depends().
-        Uses unittest.mock.patch for moderate_text (called directly in the
-        handler body, not through Depends()).
+        Service Bus is the conftest FakeInbox: drain() runs the supervisor's
+        real handler in a real InboxWorker.
         """
         from igm_shared.auth import CallerContext, validate_token
         from igm_shared.rate_limiter import check_rate_limit
 
-        self._caller_context = CallerContext(
-            subject="test-user",
+        from tests.conftest import user_token
+
+        self._inbox = inbox
+        caller = CallerContext(
+            subject="test-oid",
             name="Test User",
             oid="test-oid",
             groups=["HR"],
-            raw_token="test-token",
+            raw_token=user_token("test-oid", ["HR"]),
         )
 
         async def _override_validate_token() -> CallerContext:
-            return self._caller_context
+            return caller
 
         async def _override_check_rate_limit() -> None:
             return None
 
-        self._override_validate_token = _override_validate_token
-        self._override_check_rate_limit = _override_check_rate_limit
-        self._validate_token = validate_token
-        self._check_rate_limit = check_rate_limit
-
-        # moderate_text is called directly (not via Depends), so patch works.
-        # Use AsyncMock so that ``await moderate_text(...)`` returns the
-        # ModerationResult directly (AsyncMock is awaitable and returns
-        # its return_value when awaited).
+        self._overrides = {
+            validate_token: _override_validate_token,
+            check_rate_limit: _override_check_rate_limit,
+        }
+        safe = ModerationResult(
+            approved=True, severity=ModerationSeverity.SAFE, reason="", categories=[]
+        )
         self._patchers = [
-            patch("igm_shared.agent_app.moderate_text", new_callable=AsyncMock),
+            patch("igm_shared.agent_app.moderate_text", AsyncMock(return_value=safe)),
+            patch("igm_shared.task_intake.moderate_text", AsyncMock(return_value=safe)),
             patch("agents.supervisor.app.AoaiClient"),
             patch("agents.supervisor.app.WorkflowOrchestrator"),
         ]
         self._mocks = [p.start() for p in self._patchers]
+        self._aoai_cls = self._mocks[2]
 
-        # Mock content safety (approve both input and output)
-        self._mocks[0].return_value = ModerationResult(
-            approved=True, severity=ModerationSeverity.SAFE, reason="", categories=[]
-        )
-
-        # Mock AOAI client for routing and aggregation
         self._mock_aoai = MagicMock()
         self._mock_aoai.chat = AsyncMock()
-        self._mocks[1].return_value = self._mock_aoai
+        self._aoai_cls.return_value = self._mock_aoai
 
-        # Mock orchestrator
         self._mock_orchestrator = MagicMock()
         self._mock_orchestrator.fan_out = AsyncMock()
-        self._mocks[2].return_value = self._mock_orchestrator
+        self._mocks[3].return_value = self._mock_orchestrator
 
         yield
         for p in self._patchers:
             p.stop()
 
-    def _apply_overrides(self, app: object) -> None:
-        """Apply dependency overrides to the given app instance."""
-        app.dependency_overrides[self._validate_token] = self._override_validate_token
-        app.dependency_overrides[self._check_rate_limit] = self._override_check_rate_limit
+    def _ask(self, content: str = "Test") -> dict:
+        """POST the prompt (202), let the inbox worker answer, return the final task."""
+        from agents.supervisor.app import app, handle_inbox_task
+
+        from tests.conftest import post_and_answer
+
+        app.dependency_overrides.update(self._overrides)
+        with TestClient(app) as client:
+            resp, final = post_and_answer(
+                client,
+                self._inbox,
+                handle_inbox_task,
+                json={"message": {"role": "user", "content": content}},
+                headers={"Authorization": "Bearer test-token"},
+            )
+        assert resp.status_code == 202
+        assert resp.json()["status"] == "submitted"
+        return final
 
     def test_a2a_tasks_returns_aggregated_answer(self) -> None:
-        """POST /a2a/tasks should route, fan out, and aggregate."""
-        # Routing LLM returns "hr, research"
+        """Route, fan out over Service Bus and aggregate."""
         self._mock_aoai.chat.side_effect = [
             "hr, research",  # Routing decision
             "Aggregated answer from both specialists.",  # Aggregation
         ]
-
-        # Orchestrator returns results from both specialists
         self._mock_orchestrator.fan_out.return_value = {
             "results": {
                 "hr": "PTO policy is 20 days.",
@@ -134,140 +138,104 @@ class TestSupervisorA2ATasks:
             "session_id": "session-123",
         }
 
-        from agents.supervisor.app import app
+        data = self._ask("What is the PTO policy?")
 
-        self._apply_overrides(app)
-
-        with TestClient(app) as client:
-            resp = client.post(
-                "/a2a/tasks",
-                json={
-                    "message": {"role": "user", "content": "What is the PTO policy?"},
-                    "task_id": "task-123",
-                },
-                headers={"Authorization": "Bearer test-token"},
-            )
-
-        assert resp.status_code == 200
-        data = resp.json()
         assert data["status"] == "completed"
         assert data["content"] == "Aggregated answer from both specialists."
 
-        # Verify routing was called
-        routing_call = self._mock_aoai.chat.call_args_list[0]
-
-        # chat(messages, **kwargs) - messages is the first positional arg
-        messages = routing_call[0][0]
-        # System message should contain routing instructions
+        messages = self._mock_aoai.chat.call_args_list[0][0][0]
         assert "hr" in messages[0]["content"].lower()
-        # User message should contain the original prompt
         assert "pto" in messages[1]["content"].lower()
 
-        # Verify fan_out was called with correct targets
         self._mock_orchestrator.fan_out.assert_called_once()
         fan_out_kwargs = self._mock_orchestrator.fan_out.call_args[1]
         assert fan_out_kwargs["targets"] == ["hr", "research"]
+        # Identity and MCP token come from the verified, unsealed task token.
         assert fan_out_kwargs["caller_oid"] == "test-oid"
+        assert fan_out_kwargs["caller_groups"] == ["HR"]
+        assert fan_out_kwargs["mcp_token"]
+        assert "bearer_token" not in fan_out_kwargs
 
         # Routing and aggregation call /openai as the supervisor's own identity
         # (Agent app role), never with the user's token.
-        for call in self._mocks[1].call_args_list:
+        for call in self._aoai_cls.call_args_list:
             assert call.kwargs == {"managed_identity": True}
 
     def test_a2a_tasks_defaults_to_hr_on_routing_failure(self) -> None:
-        """When routing LLM fails, should default to HR specialist."""
-        # Routing LLM raises an exception
         self._mock_aoai.chat.side_effect = [
             Exception("LLM unavailable"),  # Routing fails
             "Fallback answer from HR.",  # Aggregation
         ]
-
         self._mock_orchestrator.fan_out.return_value = {
             "results": {"hr": "HR policy answer."},
             "errors": {},
             "session_id": "session-456",
         }
 
-        from agents.supervisor.app import app
-
-        self._apply_overrides(app)
-
-        with TestClient(app) as client:
-            resp = client.post(
-                "/a2a/tasks",
-                json={
-                    "message": {"role": "user", "content": "What is PTO?"},
-                    "task_id": "task-456",
-                },
-                headers={"Authorization": "Bearer test-token"},
-            )
-
-        assert resp.status_code == 200
-        # Should have defaulted to HR only
-        self._mock_orchestrator.fan_out.assert_called_once()
+        assert self._ask("What is PTO?")["status"] == "completed"
         assert self._mock_orchestrator.fan_out.call_args[1]["targets"] == ["hr"]
 
     def test_a2a_tasks_handles_no_results(self) -> None:
-        """When no specialists return results, should return a fallback message."""
-        self._mock_aoai.chat.side_effect = [
-            "hr",  # Routing
-        ]
-
+        self._mock_aoai.chat.side_effect = ["hr"]
         self._mock_orchestrator.fan_out.return_value = {
             "results": {},
             "errors": {"hr": "Specialist unavailable"},
             "session_id": "session-789",
         }
 
-        from agents.supervisor.app import app
-
-        self._apply_overrides(app)
-
-        with TestClient(app) as client:
-            resp = client.post(
-                "/a2a/tasks",
-                json={
-                    "message": {"role": "user", "content": "Test"},
-                    "task_id": "task-789",
-                },
-                headers={"Authorization": "Bearer test-token"},
-            )
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "issue while processing" in data["content"]
+        assert "issue while processing" in self._ask()["content"]
 
     def test_a2a_tasks_returns_raw_answers_on_aggregation_failure(self) -> None:
-        """When aggregation LLM fails, should return raw specialist answers."""
-        self._mock_aoai.chat.side_effect = [
-            "hr",  # Routing
-            Exception("Aggregation failed"),  # Aggregation fails
-        ]
-
+        self._mock_aoai.chat.side_effect = ["hr", Exception("Aggregation failed")]
         self._mock_orchestrator.fan_out.return_value = {
             "results": {"hr": "PTO policy is 20 days."},
             "errors": {},
             "session_id": "session-abc",
         }
 
-        from agents.supervisor.app import app
+        assert "PTO policy is 20 days" in self._ask("What is PTO?")["content"]
 
-        self._apply_overrides(app)
+    def test_a2a_tasks_reports_missing_access(self) -> None:
+        """A user denied every needed specialist is told so, not "try again later"."""
+        self._mock_aoai.chat.side_effect = ["research"]
+        self._mock_orchestrator.fan_out.return_value = {
+            "results": {},
+            "errors": {"research": "Not authorized: Caller is not in a group allowed"},
+            "denied": ["research"],
+            "session_id": "s-1",
+        }
 
-        with TestClient(app) as client:
-            resp = client.post(
-                "/a2a/tasks",
-                json={
-                    "message": {"role": "user", "content": "What is PTO?"},
-                    "task_id": "task-abc",
-                },
-                headers={"Authorization": "Bearer test-token"},
-            )
+        content = self._ask("Latest industry news?")["content"]
 
-        assert resp.status_code == 200
-        data = resp.json()
-        # Should contain the raw HR answer
-        assert "PTO policy is 20 days" in data["content"]
-        data = resp.json()
-        # Should contain the raw HR answer
-        assert "PTO policy is 20 days" in data["content"]
+        assert "you lack permission or access to the research assistant" in content
+        assert "try again later" not in content
+        assert "group allowed" not in content
+
+    def test_a2a_tasks_reports_access_and_other_failure(self) -> None:
+        self._mock_aoai.chat.side_effect = ["hr, research"]
+        self._mock_orchestrator.fan_out.return_value = {
+            "results": {},
+            "errors": {"hr": "Timed out", "research": "Not authorized: no group"},
+            "denied": ["research"],
+            "session_id": "s-2",
+        }
+
+        content = self._ask()["content"]
+
+        assert "you lack permission or access to the research assistant" in content
+        assert "try again later" in content
+
+    def test_a2a_tasks_partial_denial_is_described_plainly(self) -> None:
+        self._mock_aoai.chat.side_effect = ["hr, research", "Combined answer."]
+        self._mock_orchestrator.fan_out.return_value = {
+            "results": {"hr": "PTO is 20 days."},
+            "errors": {"research": "Not authorized: Caller is not in a group allowed"},
+            "denied": ["research"],
+            "session_id": "s-3",
+        }
+
+        assert self._ask()["content"] == "Combined answer."
+
+        aggregation_prompt = self._mock_aoai.chat.call_args_list[1][0][0][1]["content"]
+        assert "does not have access to the research assistant" in aggregation_prompt
+        assert "group allowed" not in aggregation_prompt

@@ -32,6 +32,11 @@ variable "task_token_keys" { type = string }
 variable "vnet_id" { type = string }
 variable "subnet_container_apps_id" { type = string }
 variable "kill_switch_state_url" { type = string }
+# Outbound HTTP goes through APIM: these are APIM facade URLs (see infra/main.tf).
+variable "mcp_server_url" { type = string }
+variable "task_store_endpoint" { type = string }
+variable "task_store_table" { type = string }
+variable "supervisor_inbox_subscription" { type = string }
 variable "tags" { type = map(string) }
 
 locals {
@@ -79,7 +84,6 @@ data "azurerm_client_config" "current" {}
 locals {
   # Apps with internal ingress are served on <app>.internal.<env domain>.
   internal_domain = "internal.${azurerm_container_app_environment.env.default_domain}"
-  mcp_url         = "https://ca-${var.name_prefix}-mcp.${local.internal_domain}"
   agent_urls = {
     supervisor = "https://ca-${var.name_prefix}-supervisor.${azurerm_container_app_environment.env.default_domain}"
     research   = "https://ca-${var.name_prefix}-research.${local.internal_domain}"
@@ -107,7 +111,9 @@ resource "azurerm_container_app" "agent" {
   }
 
   template {
-    min_replicas = 0
+    # Work arrives on Service Bus, not HTTP: an agent scaled to zero would never
+    # wake up for it (the scale rule below is HTTP only), so keep one replica.
+    min_replicas = 1
     max_replicas = 3
 
     container {
@@ -126,7 +132,7 @@ resource "azurerm_container_app" "agent" {
       }
       env {
         name  = "MCP_SERVER_URL"
-        value = local.mcp_url
+        value = var.mcp_server_url
       }
       env {
         name  = "AZURE_CLIENT_ID"
@@ -211,6 +217,20 @@ resource "azurerm_container_app" "agent" {
       env {
         name  = "DELEGATION_POLICY"
         value = var.delegation_policy
+      }
+      env {
+        # Asynchronous user requests (supervisor): queued on this subscription,
+        # state in this table (through APIM /tables).
+        name  = "SUPERVISOR_INBOX_SUBSCRIPTION"
+        value = var.supervisor_inbox_subscription
+      }
+      env {
+        name  = "TASK_STORE_ENDPOINT"
+        value = var.task_store_endpoint
+      }
+      env {
+        name  = "TASK_STORE_TABLE"
+        value = var.task_store_table
       }
       env {
         # Only the supervisor is internet-reachable; it must also receive APIM's
@@ -360,7 +380,10 @@ resource "azurerm_container_app" "mcp" {
   }
 
   ingress {
-    external_enabled = false
+    # Reached through APIM /mcp (Consumption APIM is not VNet-integrated, so it
+    # needs a public endpoint). MCP validates the OBO token itself, and APIM
+    # admits only tokens issued to the agents app.
+    external_enabled = true
     target_port      = 8080
     transport        = "auto"
     traffic_weight {

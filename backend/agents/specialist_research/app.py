@@ -1,8 +1,8 @@
 """Research specialist agent: answers using the MCP `web_search` tool.
 
 Processes tasks from the message bus (Service Bus subscription).
-Bus tasks carry an MCP token the supervisor obtained by OBO; the HTTP A2A
-endpoint exchanges the caller's token itself.
+Service Bus is the only way in: there is no HTTP task endpoint. Bus tasks
+carry an MCP token the supervisor obtained by OBO.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from fastapi import FastAPI
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
-from igm_shared.auth import CallerContext
 from igm_shared.config import get_settings
 from igm_shared.mcp_client import McpClient
 from igm_shared.message_bus import AgentWorker, TaskMessage
@@ -84,25 +83,6 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
             return {"error": str(exc)}
 
 
-# Keep the A2A HTTP endpoint for backward compatibility
-async def handle(request, caller: CallerContext) -> str:
-    """A2A HTTP handler (legacy, for direct calls)."""
-    prompt = request.message.content
-    token = caller.raw_token
-
-    mcp = McpClient(settings.mcp_server_url, bearer_token=token, target_agent="mcp")
-    result = await mcp.call_tool("web_search", {"query": prompt, "count": 5})
-    snippets = _web_context(result)
-
-    llm = AoaiClient(managed_identity=True)
-    return await llm.chat(
-        [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": f"Web results:\n{snippets}\n\nQuestion: {prompt}"},
-        ]
-    )
-
-
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> None:  # noqa: ARG001
     """Start the background worker that processes messages from the 'research' subscription."""
@@ -115,4 +95,4 @@ async def _lifespan(app: FastAPI) -> None:  # noqa: ARG001
         task.cancel()
 
 
-app = create_agent_app(CARD, handle, lifespan=_lifespan)
+app = create_agent_app(CARD, lifespan=_lifespan)

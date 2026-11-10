@@ -1,0 +1,62 @@
+<!--
+  APIM inbound policy for the outbound facades (/content-safety, /keyvault,
+  /tables, /blob, /search, /foundry, /mcp): every HTTP call the agents and MCP
+  make goes through APIM.
+
+  - Validates the caller's own Entra token (v1 or v2) for this backend's
+    audience and admits only the listed callers (azp/appid = their client IDs):
+    the agents' and MCP's managed identities, or for /mcp the agents app (the
+    OBO client of the user's MCP token).
+  - Forwards the Authorization header unchanged. APIM does NOT call the
+    backend with its own identity: the backend still authorizes each caller's
+    own identity (Key Vault key per agent, the one table, the docs container,
+    the search index), so least privilege is unchanged.
+  - Kill switch (fragment, backend/kill_switch): global and the route
+    "*:${route}" before the JWT check, the calling agent after it.
+  - The backend is reached on its public endpoint (Consumption APIM is not
+    VNet-integrated), so its public network access must stay enabled.
+  Rendered with templatefile(): $${...} are Terraform variables, {{...}} APIM named values.
+-->
+<policies>
+  <inbound>
+    <base />
+    <set-variable name="ksRoute" value="*:${route}" />
+    <include-fragment fragment-id="${kill_switch_fragment}" />
+    <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
+      <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
+      <audiences>
+%{ for audience in audiences ~}
+        <audience>${audience}</audience>
+%{ endfor ~}
+      </audiences>
+      <issuers>
+        <!-- Managed identity tokens for Azure services are v1; app tokens may be v2. -->
+        <issuer>https://sts.windows.net/{{tenant-id}}/</issuer>
+        <issuer>https://login.microsoftonline.com/{{tenant-id}}/v2.0</issuer>
+      </issuers>
+    </validate-jwt>
+    <choose>
+      <when condition="@{
+        var claims = ((Jwt)context.Variables[&quot;jwt&quot;]).Claims;
+        string client = claims.GetValueOrDefault(&quot;azp&quot;, claims.GetValueOrDefault(&quot;appid&quot;, &quot;&quot;));
+        var allowed = new [] { ${join(", ", [for id in allowed_client_ids : "&quot;${id}&quot;"])} };
+        return Array.IndexOf(allowed, client) &lt; 0;
+      }">
+        <return-response>
+          <set-status code="403" reason="Forbidden" />
+        </return-response>
+      </when>
+    </choose>
+    <!-- Kill switch, after authentication: the calling agent. -->
+    <include-fragment fragment-id="${kill_switch_fragment}" />
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

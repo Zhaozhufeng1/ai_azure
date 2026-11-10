@@ -73,7 +73,7 @@ class TestVerifyGatewayToken:
 
 class TestAgentAppGatewayEnforcement:
     @pytest.fixture(autouse=True)
-    def _approve_content(self) -> None:
+    def _approve_content(self, inbox: object) -> None:  # noqa: ARG002
         patcher = patch(
             "igm_shared.agent_app.moderate_text",
             AsyncMock(return_value=ModerationResult(approved=True)),
@@ -82,11 +82,8 @@ class TestAgentAppGatewayEnforcement:
         yield
         patcher.stop()
 
-    def _post(self, headers: dict[str, str], handler: object = None) -> object:
-        async def echo(request: object, caller: object) -> str:
-            return "ok"
-
-        app = create_agent_app(CARD, handler or echo)
+    def _post(self, headers: dict[str, str]) -> object:
+        app = create_agent_app(CARD, accept_tasks=True)
         with TestClient(app) as client:
             return client.post("/a2a/tasks", json=TASK, headers=headers)
 
@@ -111,8 +108,8 @@ class TestAgentAppGatewayEnforcement:
                 "X-Gateway-Authorization": f"Bearer {GATEWAY_TOKEN}",
             }
         )
-        assert resp.status_code == 200
-        assert resp.json()["content"] == "ok"
+        assert resp.status_code == 202
+        assert resp.json()["status"] == "submitted"
 
     def test_gateway_token_does_not_replace_user_token(self) -> None:
         resp = self._post({"X-Gateway-Authorization": f"Bearer {GATEWAY_TOKEN}"})
@@ -134,38 +131,54 @@ class TestAgentAppGatewayEnforcement:
         os.environ["REQUIRE_GATEWAY_TOKEN"] = "false"
         _clear_settings()
         resp = self._post({"Authorization": f"Bearer {USER_TOKEN}"})
-        assert resp.status_code == 200
+        assert resp.status_code == 202
+
+    def test_polling_also_requires_the_gateway(self) -> None:
+        """GET /a2a/tasks/{id} is gated like POST: no bypass around APIM."""
+        app = create_agent_app(CARD, accept_tasks=True)
+        with TestClient(app) as client:
+            resp = client.get(
+                "/a2a/tasks/any-id", headers={"Authorization": f"Bearer {USER_TOKEN}"}
+            )
+        assert resp.status_code == 401
+        assert "API gateway" in resp.json()["detail"]
 
     def test_healthz_stays_open(self) -> None:
-        async def echo(request: object, caller: object) -> str:
-            return "ok"
-
-        with TestClient(create_agent_app(CARD, echo)) as client:
+        with TestClient(create_agent_app(CARD, accept_tasks=True)) as client:
             assert client.get("/healthz").status_code == 200
 
 
 class TestCallerIdentityFromToken:
-    def test_body_caller_fields_are_overwritten(self) -> None:
+    def test_body_caller_fields_are_overwritten(self, inbox: object) -> None:
         """caller_oid / caller_groups in the request body must not be trusted."""
+        import asyncio
+
         os.environ["REQUIRE_GATEWAY_TOKEN"] = "false"
         _clear_settings()
         seen: dict[str, object] = {}
 
-        async def handler(request: object, caller: object) -> str:
-            seen["oid"] = request.caller_oid
-            seen["groups"] = request.caller_groups
-            return "ok"
+        async def handler(task: object) -> dict:
+            seen["oid"] = task.caller_oid
+            seen["groups"] = task.caller_groups
+            return {"content": "ok"}
 
         body = {**TASK, "caller_oid": "forged", "caller_groups": ["Executives"]}
-        with patch(
-            "igm_shared.agent_app.moderate_text",
-            AsyncMock(return_value=ModerationResult(approved=True)),
+        with (
+            patch(
+                "igm_shared.agent_app.moderate_text",
+                AsyncMock(return_value=ModerationResult(approved=True)),
+            ),
+            patch(
+                "igm_shared.task_intake.moderate_text",
+                AsyncMock(return_value=ModerationResult(approved=True)),
+            ),
         ):
-            app = create_agent_app(CARD, handler)
+            app = create_agent_app(CARD, accept_tasks=True)
             with TestClient(app) as client:
                 resp = client.post(
                     "/a2a/tasks", json=body, headers={"Authorization": f"Bearer {USER_TOKEN}"}
                 )
+                asyncio.run(inbox.drain(handler, agent=CARD.name))
 
-        assert resp.status_code == 200
+        assert resp.status_code == 202
         assert seen == {"oid": "user-1", "groups": ["HR"]}

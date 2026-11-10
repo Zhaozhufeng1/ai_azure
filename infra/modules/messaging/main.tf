@@ -80,6 +80,24 @@ resource "azurerm_servicebus_subscription_rule" "supervisor_replies_filter" {
   sql_filter      = "message_type = 'reply'"
 }
 
+# Supervisor inbox: user requests accepted by POST /a2a/tasks (via APIM) and
+# queued for the supervisor's inbox worker. Service Bus is in front of every
+# agent: no agent answers a task over HTTP. The session ID is the task ID.
+resource "azurerm_servicebus_subscription" "supervisor_inbox" {
+  name                = "supervisor-inbox"
+  topic_id            = azurerm_servicebus_topic.agent_tasks.id
+  max_delivery_count  = 3
+  requires_session    = true
+  default_message_ttl = "PT5M"
+}
+
+resource "azurerm_servicebus_subscription_rule" "supervisor_inbox_filter" {
+  name            = "supervisor-inbox-filter"
+  subscription_id = azurerm_servicebus_subscription.supervisor_inbox.id
+  filter_type     = "SqlFilter"
+  sql_filter      = "target = 'supervisor' AND message_type = 'request'"
+}
+
 # No SAS authorization rule: agents authenticate with their managed identities
 # and get least-privilege data roles in the identity module.
 
@@ -106,6 +124,14 @@ output "servicebus_subscription_ids" {
     hr         = azurerm_servicebus_subscription.hr.id
     research   = azurerm_servicebus_subscription.research.id
   }
+}
+
+output "servicebus_supervisor_inbox_id" {
+  value = azurerm_servicebus_subscription.supervisor_inbox.id
+}
+
+output "servicebus_supervisor_inbox_name" {
+  value = azurerm_servicebus_subscription.supervisor_inbox.name
 }
 
 output "servicebus_fully_qualified_namespace" {

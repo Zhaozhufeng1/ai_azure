@@ -35,46 +35,63 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
 def _caller():
     from igm_shared.auth import CallerContext
 
-    return CallerContext(subject="u", name="User", oid="user-1", groups=["g"], raw_token="t")
+    from tests.conftest import user_token
+
+    return CallerContext(
+        subject="u", name="User", oid="user-1", groups=["g"], raw_token=user_token("user-1", ["g"])
+    )
 
 
 # ---------------------------------------------------------------------------
-# agent_app POST /a2a/tasks
+# agent_app POST /a2a/tasks (accept) and the inbox worker (answer)
 # ---------------------------------------------------------------------------
 
 
-def _agent_client(handler, agent: str = "supervisor") -> TestClient:
+def _agent_client(agent: str = "supervisor") -> TestClient:
     from igm_shared.a2a import AgentCard
     from igm_shared.agent_app import create_agent_app
     from igm_shared.auth import validate_token
     from igm_shared.rate_limiter import check_rate_limit
 
-    app = create_agent_app(AgentCard(name=agent, description="d", url="/"), handler)
+    app = create_agent_app(AgentCard(name=agent, description="d", url="/"), accept_tasks=True)
     app.dependency_overrides[validate_token] = _caller
     app.dependency_overrides[check_rate_limit] = lambda: None
     return TestClient(app)
 
 
 def _task() -> dict:
-    return {"task_id": "t1", "message": {"role": "user", "content": "What is the PTO policy?"}}
+    return {"message": {"role": "user", "content": "What is the PTO policy?"}}
 
 
 class TestAgentApp:
+    @pytest.fixture(autouse=True)
+    def _bus(self, inbox) -> None:
+        self.inbox = inbox
+
+    def _ask(self, handler, agent: str = "supervisor", card: str | None = None):
+        from tests.conftest import post_and_answer
+
+        return post_and_answer(
+            _agent_client(card or agent), self.inbox, handler, agent=agent, json=_task()
+        )
+
     @pytest.mark.parametrize("kills", [[("agent", "supervisor")], [("global", "*")]])
-    def test_killed_agent_returns_503_without_running(self, kill, kills) -> None:
+    def test_killed_agent_returns_503_without_queuing(self, kill, kills) -> None:
         kill(*kills, incident="INC77")
-        handler = AsyncMock(return_value="answer")
-        resp = _agent_client(handler).post("/a2a/tasks", json=_task())
+        handler = AsyncMock(return_value={"content": "answer"})
+        resp, _ = self._ask(handler)
         assert resp.status_code == 503
         assert resp.headers["X-IGM-Kill-Switch"] == "engaged"
         assert resp.json()["detail"]["incident_id"] == "INC77"
+        assert self.inbox.messages == []
         handler.assert_not_awaited()
 
     def test_other_agent_killed_still_serves(self, kill) -> None:
         kill(("agent", "hr"))
-        resp = _agent_client(AsyncMock(return_value="answer")).post("/a2a/tasks", json=_task())
-        assert resp.status_code == 200
-        assert resp.json()["content"] == "answer"
+        resp, final = self._ask(AsyncMock(return_value={"content": "answer"}))
+        assert resp.status_code == 202
+        assert final["status"] == "completed"
+        assert final["content"] == "answer"
 
     def test_agent_role_overrides_card_name(self, kill, monkeypatch) -> None:
         from igm_kill_switch import get_kill_switch
@@ -82,20 +99,37 @@ class TestAgentApp:
         monkeypatch.setenv("AGENT_ROLE", "hr")
         get_kill_switch.cache_clear()
         kill(("agent", "hr"))
-        resp = _agent_client(AsyncMock(), agent="specialist-hr").post("/a2a/tasks", json=_task())
+        resp, _ = self._ask(AsyncMock(), agent="hr", card="specialist-hr")
         assert resp.status_code == 503
 
-    def test_kill_raised_mid_request_is_503(self, kill) -> None:
+    def test_kill_engaged_after_acceptance_stops_the_worker(self, kill) -> None:
+        """Queued before the kill, picked up after it: refused by the worker."""
+        import asyncio
+
+        handler = AsyncMock(return_value={"content": "answer"})
+        client = _agent_client()
+        resp = client.post("/a2a/tasks", json=_task())
+        assert resp.status_code == 202
+        kill(("agent", "supervisor"))
+        asyncio.run(self.inbox.drain(handler, agent="supervisor"))
+        final = client.get(f"/a2a/tasks/{resp.json()['task_id']}").json()
+        assert final["status"] == "failed"
+        assert "temporarily unavailable" in final["content"]
+        handler.assert_not_awaited()
+
+    def test_kill_raised_mid_request_fails_the_task(self, kill) -> None:
         kill(("model", "gpt-5-mini"))
 
-        async def handler(request, caller) -> str:
+        async def handler(task) -> dict:
             from igm_kill_switch import enforce
 
             await enforce("aoai_client", model="gpt-5-mini")
-            return "unreachable"
+            return {"content": "unreachable"}
 
-        resp = _agent_client(handler).post("/a2a/tasks", json=_task())
-        assert resp.status_code == 503
+        resp, final = self._ask(handler)
+        assert resp.status_code == 202
+        assert final["status"] == "failed"
+        assert "temporarily unavailable" in final["content"]
 
 
 # ---------------------------------------------------------------------------

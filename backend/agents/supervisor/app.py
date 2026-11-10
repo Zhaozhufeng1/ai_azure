@@ -1,6 +1,9 @@
 """Supervisor agent: routes a user request to the right specialist(s) via async message bus.
 
-- Receives the user prompt (from the chatbot, via APIM).
+- Accepts the user prompt (from the chatbot, via APIM) asynchronously: POST
+  /a2a/tasks queues it on Service Bus and returns 202; GET /a2a/tasks/{id}
+  returns the answer (igm_shared.agent_app, task_intake).
+- Its inbox worker takes the queued request off the supervisor-inbox subscription.
 - Uses the LLM to decide which specialist(s) to delegate to.
 - Fans out tasks to specialists via Azure Service Bus (async, decoupled).
 - Collects replies asynchronously using session-based correlation.
@@ -14,14 +17,18 @@ session ID for correlation.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
-from igm_shared.a2a import A2ATaskRequest, AgentCard, AgentSkill
+from fastapi import FastAPI
+from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
-from igm_shared.auth import CallerContext
 from igm_shared.config import get_settings
-from igm_shared.message_bus import WorkflowOrchestrator
+from igm_shared.message_bus import TaskMessage, WorkflowOrchestrator
+from igm_shared.task_intake import InboxWorker
 from igm_shared.telemetry import add_span_attributes, get_tracer
 
 settings = get_settings()
@@ -45,6 +52,25 @@ ROUTER_SYSTEM = (
     "Use 'research' for public/web information. You may choose both. "
     "If the question is not related to either, reply with 'none'."
 )
+
+
+GENERIC_FAILURE = "I encountered an issue while processing your request. Please try again later."
+
+_ASSISTANT_NAMES = {"hr": "HR assistant", "research": "research assistant"}
+
+
+def _assistant_name(target: str) -> str:
+    return _ASSISTANT_NAMES.get(target, f"{target} assistant")
+
+
+def _no_access_message(denied: list[str]) -> str:
+    """Reply when the delegation policy refused every specialist the question needs."""
+    names = " or the ".join(_assistant_name(t) for t in denied)
+    return (
+        "I encountered an issue while processing your request because you lack "
+        f"permission or access to the {names}. "
+        "Contact your administrator if you need access."
+    )
 
 
 async def _route(prompt: str) -> list[str]:
@@ -72,9 +98,23 @@ async def _route(prompt: str) -> list[str]:
         return ["hr"]
 
 
-async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
-    prompt = request.message.content
-    token = caller.raw_token
+async def handle_inbox_task(task: TaskMessage) -> dict:
+    """Answer a queued user request. Called by the inbox worker.
+
+    The task's caller fields and MCP token were set by the worker from the
+    verified token, not taken from the message body.
+    """
+    content = await answer(
+        str(task.payload.get("prompt", "")),
+        caller_oid=task.caller_oid,
+        caller_groups=task.caller_groups,
+        mcp_token=task.mcp_token,
+    )
+    return {"content": content}
+
+
+async def answer(prompt: str, *, caller_oid: str, caller_groups: list[str], mcp_token: str) -> str:
+    """Route the prompt, fan out to the specialists, and aggregate their answers."""
 
     with tracer.start_as_current_span("supervisor.route") as span:
         span.set_attribute("prompt.length", len(prompt))
@@ -86,23 +126,36 @@ async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
     outcome = await orchestrator.fan_out(
         prompt=prompt,
         targets=targets,
-        caller_oid=caller.oid,
-        caller_groups=caller.groups,
-        bearer_token=token,
+        caller_oid=caller_oid,
+        caller_groups=caller_groups,
+        mcp_token=mcp_token,
     )
 
     results = outcome["results"]
     errors = outcome["errors"]
+    denied = outcome.get("denied", [])
 
     if not results:
-        return "I encountered an issue while processing your request. Please try again later."
+        if denied:
+            reply = _no_access_message(denied)
+            if set(errors) - set(denied):
+                reply += " " + GENERIC_FAILURE
+            return reply
+        return GENERIC_FAILURE
 
-    # Format answers for aggregation
+    # Format answers for aggregation. A denial is described plainly rather than
+    # with the policy's wording (group names, internal targets).
     answers = [f"[{name}] {content}" for name, content in results.items()]
     error_context = ""
     if errors:
         error_context = "\nErrors encountered:\n" + "\n".join(
-            f"[{name}] {err}" for name, err in errors.items()
+            f"[{name}] "
+            + (
+                f"The user does not have access to the {_assistant_name(name)}."
+                if name in denied
+                else str(err)
+            )
+            for name, err in errors.items()
         )
 
     # Aggregate with the LLM for a single coherent answer.
@@ -130,4 +183,16 @@ async def handle(request: A2ATaskRequest, caller: CallerContext) -> str:
         return "Here are the results from the specialists:\n\n" + "\n".join(answers)
 
 
-app = create_agent_app(CARD, handle)
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
+    """Start the inbox worker that answers the requests accepted by POST /a2a/tasks."""
+    worker = InboxWorker(handle_inbox_task, agent="supervisor")
+    task = asyncio.create_task(worker.start())
+    try:
+        yield
+    finally:
+        await worker.stop()
+        task.cancel()
+
+
+app = create_agent_app(CARD, _lifespan, accept_tasks=True)

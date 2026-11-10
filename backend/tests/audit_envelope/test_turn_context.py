@@ -141,57 +141,111 @@ class TestStartTurn:
 
 
 class TestAgentAppTurns:
-    """The entry agent starts the turn from APIM's headers and returns X-Turn-Id."""
+    """The entry agent starts the turn from APIM's headers and returns X-Turn-Id.
+
+    The request is queued: POST logs turn_started, and the inbox worker that
+    answers it logs turn_completed, inside the same turn (IDs ride the message).
+    """
 
     @pytest.fixture
-    def client(self, agent_env: None) -> TestClient:  # noqa: ARG002
+    def client(self, agent_env: None, inbox: object) -> TestClient:  # noqa: ARG002
         from igm_shared.a2a import AgentCard
         from igm_shared.agent_app import create_agent_app
         from igm_shared.auth import CallerContext, validate_token
         from igm_shared.content_safety import ModerationResult, ModerationSeverity
         from igm_shared.rate_limiter import check_rate_limit
 
-        self.error = None  # an exception the handler raises, set by a test
+        from tests.conftest import user_token
 
-        async def handler(request: object, caller: object) -> str:
-            self.seen = current_turn()
-            if self.error:
-                raise self.error
-            return "answer"
+        self.inbox = inbox
+        self.error: Exception | None = None  # raised by the worker's handler, set by a test
 
         async def caller() -> CallerContext:
-            return CallerContext(subject="s", name="n", oid="oid-1", groups=[], raw_token="t")
+            return CallerContext(
+                subject="s", name="n", oid="oid-1", groups=[], raw_token=user_token("oid-1")
+            )
 
         async def no_limit() -> None:
             return None
 
-        app = create_agent_app(AgentCard(name="supervisor", description="d", url="/"), handler)
+        app = create_agent_app(
+            AgentCard(name="supervisor", description="d", url="/"), accept_tasks=True
+        )
         app.dependency_overrides[validate_token] = caller
         app.dependency_overrides[check_rate_limit] = no_limit
         self.moderation = ModerationResult(
             approved=True, severity=ModerationSeverity.SAFE, reason="", categories=[]
         )
-        with patch("igm_shared.agent_app.moderate_text", new_callable=AsyncMock) as moderate:
+        with (
+            patch("igm_shared.agent_app.moderate_text", new_callable=AsyncMock) as moderate,
+            patch("igm_shared.task_intake.moderate_text", new_callable=AsyncMock) as out,
+        ):
             moderate.return_value = self.moderation
+            out.return_value = self.moderation
             self.moderate = moderate
             yield TestClient(app)
+
+    async def _handler(self, task: object) -> dict:  # noqa: ARG002
+        self.seen = current_turn()
+        if self.error:
+            raise self.error
+        return {"content": "answer"}
+
+    def _drain(self) -> None:
+        import asyncio
+
+        asyncio.run(self.inbox.drain(self._handler, agent="supervisor"))
 
     def _post(self, client: TestClient, **headers: str):
         return client.post(
             "/a2a/tasks",
-            json={"task_id": "task-1", "message": {"role": "user", "content": "hi"}},
+            json={"message": {"role": "user", "content": "hi"}},
             headers={"Authorization": "Bearer t", **headers},
         )
 
+    @staticmethod
+    def _turn_records(caplog: pytest.LogCaptureFixture, event_type: str) -> list:
+        return [r for r in caplog.records if getattr(r, "event_type", "") == event_type]
+
     def test_uses_the_gateway_headers(self, client: TestClient) -> None:
         resp = self._post(client, **{"X-Turn-Id": "turn-1", "X-Conversation-Id": "conv-1"})
-        assert resp.status_code == 200
+        assert resp.status_code == 202
         assert resp.headers["X-Turn-Id"] == "turn-1"
+        self._drain()
+        # The worker runs inside the same turn: the IDs crossed the queue.
         assert self.seen == ("conv-1", "turn-1")
 
     def test_generates_a_turn_id_without_headers(self, client: TestClient) -> None:
         resp = self._post(client)
         assert len(resp.headers["X-Turn-Id"]) == 36
+
+    def test_worker_completes_the_turn(
+        self, client: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO, logger="igm.turn")
+        resp = self._post(client, **{"X-Turn-Id": "turn-4", "X-Conversation-Id": "conv-4"})
+        # Accepted, not finished: no turn_completed yet.
+        assert [r.turn_id for r in self._turn_records(caplog, "turn_started")] == ["turn-4"]
+        assert self._turn_records(caplog, "turn_completed") == []
+
+        self._drain()
+        [completed] = self._turn_records(caplog, "turn_completed")
+        assert completed.turn_id == "turn-4"
+        assert completed.conversation_id == "conv-4"
+        assert completed.outcome == "completed"
+        assert completed.caller_oid == "oid-1"
+        assert completed.task_id == resp.json()["task_id"]
+        assert float(completed.duration_ms) >= 0
+
+    def test_worker_failure_is_an_error_turn(
+        self, client: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO, logger="igm.turn")
+        self.error = RuntimeError("boom")
+        self._post(client, **{"X-Turn-Id": "turn-5"})
+        self._drain()
+        [completed] = self._turn_records(caplog, "turn_completed")
+        assert completed.outcome == "error"
 
     def test_blocked_input_is_the_outcome(
         self, client: TestClient, caplog: pytest.LogCaptureFixture
@@ -207,15 +261,20 @@ class TestAgentAppTurns:
         # FastAPI drops the injected Response on an HTTPException: the header
         # must ride on the exception.
         assert resp.headers["X-Turn-Id"] == "turn-2"
-        completed = [r for r in caplog.records if getattr(r, "event_type", "") == "turn_completed"]
+        completed = self._turn_records(caplog, "turn_completed")
         assert completed[-1].outcome == "blocked_input"
         assert completed[-1].turn_id == "turn-2"
 
-    def test_handler_http_errors_carry_the_turn_id(self, client: TestClient) -> None:
-        from fastapi import HTTPException
+    def test_queue_failure_carries_the_turn_id(
+        self, client: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from igm_shared.task_intake import IntakeError
 
-        self.error = HTTPException(status_code=503, headers={"Retry-After": "300"})
-        resp = self._post(client, **{"X-Turn-Id": "turn-3"})
+        caplog.set_level(logging.INFO, logger="igm.turn")
+        with patch(
+            "igm_shared.agent_app.submit_task", AsyncMock(side_effect=IntakeError("bus down"))
+        ):
+            resp = self._post(client, **{"X-Turn-Id": "turn-3"})
         assert resp.status_code == 503
         assert resp.headers["X-Turn-Id"] == "turn-3"
-        assert resp.headers["Retry-After"] == "300"
+        assert self._turn_records(caplog, "turn_completed")[-1].outcome == "error"

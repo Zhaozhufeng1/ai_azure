@@ -15,6 +15,11 @@ variable "frontend_storage_id" { type = string }
 variable "acr_id" { type = string }
 variable "servicebus_topic_id" { type = string }
 variable "servicebus_subscription_ids" { type = map(string) }
+# Supervisor inbox subscription (user requests queued by POST /a2a/tasks).
+variable "servicebus_supervisor_inbox_id" { type = string }
+# Storage account and table holding asynchronous task state.
+variable "state_storage_id" { type = string }
+variable "task_table_name" { type = string }
 variable "apim_gateway_url" { type = string }
 variable "apim_principal_id" { type = string }
 variable "frontend_redirect_uris" { type = list(string) }
@@ -328,6 +333,20 @@ resource "azurerm_role_assignment" "agent_servicebus_receive" {
   principal_id         = each.value
 }
 
+# The supervisor also receives from its inbox (requests accepted by POST /a2a/tasks).
+resource "azurerm_role_assignment" "supervisor_inbox_receive" {
+  scope                = var.servicebus_supervisor_inbox_id
+  role_definition_name = "Azure Service Bus Data Receiver"
+  principal_id         = var.agent_principal_ids["supervisor"]
+}
+
+# Supervisor -> the task state table only (submitted / working / completed).
+resource "azurerm_role_assignment" "supervisor_task_table" {
+  scope                = "${var.state_storage_id}/tableServices/default/tables/${var.task_table_name}"
+  role_definition_name = "Storage Table Data Contributor"
+  principal_id         = var.agent_principal_ids["supervisor"]
+}
+
 # Agent + MCP managed identities -> Content Safety (keyless moderation calls)
 resource "azurerm_role_assignment" "agent_content_safety" {
   for_each             = var.agent_principal_ids
@@ -345,9 +364,11 @@ resource "azurerm_role_assignment" "mcp_content_safety" {
 # Agents read no secrets: their only Key Vault access is the task-token keys below.
 
 # --- Task token keys (sealing MCP tokens in Service Bus messages) ---
-# One RSA key per specialist. The supervisor wraps each task's token key with the
+# One RSA key per agent. The supervisor wraps each task's token key with the
 # target specialist's key; only that specialist's identity may unwrap it, so
 # topic readers, the portal explorer and the dead-letter queue see ciphertext.
+# The supervisor's own key seals the MCP token in its inbox messages (user
+# requests queued by POST /a2a/tasks): only the supervisor may unwrap those.
 locals {
   specialists = toset([for k in keys(var.agent_principal_ids) : k if k != "supervisor"])
 }
@@ -360,7 +381,7 @@ resource "azurerm_role_assignment" "deployer_kv_crypto" {
 }
 
 resource "azurerm_key_vault_key" "task_token" {
-  for_each = local.specialists
+  for_each = toset(keys(var.agent_principal_ids))
 
   name         = "task-token-${each.key}"
   key_vault_id = var.key_vault_id
@@ -380,9 +401,10 @@ resource "azurerm_role_assignment" "supervisor_task_token" {
   principal_id         = var.agent_principal_ids["supervisor"]
 }
 
-# Each specialist: its own key only.
+# Each agent: its own key (the supervisor's for its inbox). Same address as
+# when only specialists had keys, so existing assignments are kept.
 resource "azurerm_role_assignment" "specialist_task_token" {
-  for_each             = local.specialists
+  for_each             = toset(keys(var.agent_principal_ids))
   scope                = azurerm_key_vault_key.task_token[each.key].resource_versionless_id
   role_definition_name = "Key Vault Crypto Service Encryption User"
   principal_id         = var.agent_principal_ids[each.key]
@@ -479,6 +501,10 @@ output "agent_access_scope" { value = "api://igm-pilot-agents/agent_access" }
 output "gateway_app_role" { value = azuread_application_app_role.gateway.value }
 output "task_token_keys" {
   value = jsonencode({ for k, key in azurerm_key_vault_key.task_token : k => key.versionless_id })
+}
+# Agent -> task token key name, for key IDs addressed through APIM /keyvault.
+output "task_token_key_names" {
+  value = { for k, key in azurerm_key_vault_key.task_token : k => key.name }
 }
 output "mcp_app_id" { value = azuread_application_registration.mcp.client_id }
 output "mcp_app_id_uri" { value = "api://igm-pilot-mcp" }

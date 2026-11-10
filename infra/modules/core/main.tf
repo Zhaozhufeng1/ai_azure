@@ -1,3 +1,14 @@
+terraform {
+  required_providers {
+    azurerm = {
+      source = "hashicorp/azurerm"
+    }
+    azapi = {
+      source = "Azure/azapi"
+    }
+  }
+}
+
 variable "name_prefix" { type = string }
 variable "location" { type = string }
 variable "resource_group_name" { type = string }
@@ -45,6 +56,29 @@ resource "azurerm_storage_container" "hrdocs" {
   name                  = "hr-docs"
   storage_account_name  = azurerm_storage_account.docs.name
   container_access_type = "private"
+}
+
+# Table Storage for asynchronous user requests: POST /a2a/tasks records the
+# task, the supervisor's inbox worker writes the answer, GET reads it. Entra
+# auth only (no shared keys); reached through APIM (/tables).
+resource "azurerm_storage_account" "state" {
+  name                            = "st${var.name_prefix}state"
+  location                        = var.location
+  resource_group_name             = var.resource_group_name
+  account_tier                    = "Standard"
+  account_replication_type        = "LRS"
+  shared_access_key_enabled       = false
+  default_to_oauth_authentication = true
+  min_tls_version                 = "TLS1_2"
+  tags                            = var.tags
+}
+
+# Created through the control plane (azapi): azurerm 3.x creates tables with
+# the shared key, which this account disables.
+resource "azapi_resource" "supervisor_tasks" {
+  type      = "Microsoft.Storage/storageAccounts/tableServices/tables@2023-01-01"
+  name      = "supervisortasks"
+  parent_id = "${azurerm_storage_account.state.id}/tableServices/default"
 }
 
 # Container Registry for agent/MCP/frontend images.
@@ -101,6 +135,9 @@ output "key_vault_id" { value = azurerm_key_vault.kv.id }
 output "key_vault_url" { value = azurerm_key_vault.kv.vault_uri }
 output "storage_docs_id" { value = azurerm_storage_account.docs.id }
 output "storage_docs_primary_blob_endpoint" { value = azurerm_storage_account.docs.primary_blob_endpoint }
+output "state_storage_id" { value = azurerm_storage_account.state.id }
+output "state_table_endpoint" { value = azurerm_storage_account.state.primary_table_endpoint }
+output "task_table_name" { value = azapi_resource.supervisor_tasks.name }
 output "acr_id" { value = azurerm_container_registry.acr.id }
 output "acr_login_server" { value = azurerm_container_registry.acr.login_server }
 output "frontend_storage_id" { value = azurerm_storage_account.frontend.id }

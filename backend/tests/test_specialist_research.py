@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from igm_shared.content_safety import ModerationResult, ModerationSeverity
 
 
 @pytest.fixture(autouse=True)
@@ -48,78 +47,56 @@ class TestSpecialistResearchHealthz:
 
 
 class TestSpecialistResearchA2ATasks:
-    """Research specialist /a2a/tasks should search the web and answer."""
+    """Service Bus is the only way in: the bus handler answers, HTTP takes no tasks."""
 
     @pytest.fixture(autouse=True)
     def _mock_deps(self) -> None:
-        """Mock auth, content safety, rate limiter, AOAI, and MCP.
+        with (
+            patch("agents.specialist_research.app.AoaiClient") as aoai_cls,
+            patch("agents.specialist_research.app.McpClient") as mcp_cls,
+        ):
+            self._mock_aoai = MagicMock()
+            self._mock_aoai.chat = AsyncMock()
+            aoai_cls.return_value = self._mock_aoai
+            self._mock_mcp = MagicMock()
+            self._mock_mcp.call_tool = AsyncMock()
+            mcp_cls.return_value = self._mock_mcp
+            self._mcp_cls = mcp_cls
+            yield
 
-        Uses app.dependency_overrides for validate_token and check_rate_limit
-        (used via Depends() in route signatures) because unittest.mock.patch
-        on the importing module doesn't intercept FastAPI's Depends().
-        Uses unittest.mock.patch for moderate_text (called directly in the
-        handler body, not through Depends()).
-        """
-        from igm_shared.auth import CallerContext, validate_token
-        from igm_shared.rate_limiter import check_rate_limit
+    @staticmethod
+    def _task(prompt: str) -> object:
+        from igm_shared.message_bus import TaskMessage
 
-        self._caller_context = CallerContext(
-            subject="test-user",
-            name="Test User",
-            oid="test-oid",
-            groups=["HR"],
-            raw_token="test-token",
+        task = TaskMessage(
+            task_id="task-1",
+            session_id="session-1",
+            source="supervisor",
+            target="x",
+            message_type="request",
+            payload={"prompt": prompt},
         )
+        # Set by AgentWorker from the verified, unsealed token.
+        task.caller_oid = "test-oid"
+        task.caller_groups = ["HR"]
+        task.mcp_token = "mcp-token"
+        return task
 
-        async def _override_validate_token() -> CallerContext:
-            return self._caller_context
+    def _run(self, prompt: str) -> dict:
+        import asyncio
 
-        async def _override_check_rate_limit() -> None:
-            return None
+        from agents.specialist_research.app import handle_message_bus_task
 
-        self._override_validate_token = _override_validate_token
-        self._override_check_rate_limit = _override_check_rate_limit
-        self._validate_token = validate_token
-        self._check_rate_limit = check_rate_limit
+        return asyncio.run(handle_message_bus_task(self._task(prompt)))
 
-        # moderate_text is called directly (not via Depends), so patch works.
-        # Use AsyncMock so that ``await moderate_text(...)`` returns the
-        # ModerationResult directly (AsyncMock is awaitable and returns
-        # its return_value when awaited).
-        self._patchers = [
-            patch("igm_shared.agent_app.moderate_text", new_callable=AsyncMock),
-            patch("agents.specialist_research.app.AoaiClient"),
-            patch("agents.specialist_research.app.McpClient"),
-        ]
-        self._mocks = [p.start() for p in self._patchers]
+    def test_no_http_task_endpoint(self) -> None:
+        from agents.specialist_research.app import app
 
-        # Mock content safety (approve both input and output)
-        self._mocks[0].return_value = ModerationResult(
-            approved=True, severity=ModerationSeverity.SAFE, reason="", categories=[]
-        )
+        with TestClient(app) as client:
+            resp = client.post("/a2a/tasks", json={"message": {"content": "hi"}})
+        assert resp.status_code in (404, 405)
 
-        # Mock AOAI client
-        self._mock_aoai = MagicMock()
-        self._mock_aoai.chat = AsyncMock()
-        self._mocks[1].return_value = self._mock_aoai
-
-        # Mock MCP client
-        self._mock_mcp = MagicMock()
-        self._mock_mcp.call_tool = AsyncMock()
-        self._mocks[2].return_value = self._mock_mcp
-
-        yield
-        for p in self._patchers:
-            p.stop()
-
-    def _apply_overrides(self, app: object) -> None:
-        """Apply dependency overrides to the given app instance."""
-        app.dependency_overrides[self._validate_token] = self._override_validate_token
-        app.dependency_overrides[self._check_rate_limit] = self._override_check_rate_limit
-
-    def test_a2a_tasks_returns_web_answer(self) -> None:
-        """POST /a2a/tasks should search the web and return an answer."""
-        # MCP web search returns results
+    def test_bus_task_returns_web_answer(self) -> None:
         self._mock_mcp.call_tool.return_value = {
             "results": [
                 {
@@ -129,81 +106,30 @@ class TestSpecialistResearchA2ATasks:
                 },
             ]
         }
-
-        # AOAI returns an answer
         self._mock_aoai.chat.return_value = "Industry average PTO is 15 days per year."
 
-        from agents.specialist_research.app import app
+        result = self._run("What is the average PTO?")
 
-        self._apply_overrides(app)
-
-        with TestClient(app) as client:
-            resp = client.post(
-                "/a2a/tasks",
-                json={
-                    "message": {"role": "user", "content": "What is the average PTO?"},
-                    "task_id": "task-123",
-                },
-                headers={"Authorization": "Bearer test-token"},
-            )
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "completed"
-        assert "15 days" in data["content"]
-
-        # Verify MCP was called with web_search tool
+        assert "15 days" in result["content"]
+        assert self._mcp_cls.call_args.kwargs["bearer_token"] == "mcp-token"
         self._mock_mcp.call_tool.assert_called_once_with(
-            "web_search",
-            {"query": "What is the average PTO?", "count": 5},
+            "web_search", {"query": "What is the average PTO?", "count": 5}
         )
 
-    def test_a2a_tasks_uses_grounded_answer_and_sources(self) -> None:
-        """web_search's Bing-grounded answer and cited sources reach the LLM."""
+    def test_bus_task_uses_grounded_answer_and_sources(self) -> None:
         self._mock_mcp.call_tool.return_value = {
             "answer": "Industry average PTO is 15 days per year.",
             "sources": [{"name": "SHRM", "url": "https://example.com/shrm"}],
         }
         self._mock_aoai.chat.return_value = "About 15 days."
 
-        from agents.specialist_research.app import app
+        self._run("What is the average PTO?")
 
-        self._apply_overrides(app)
-
-        with TestClient(app) as client:
-            resp = client.post(
-                "/a2a/tasks",
-                json={
-                    "message": {"role": "user", "content": "What is the average PTO?"},
-                    "task_id": "task-124",
-                },
-                headers={"Authorization": "Bearer test-token"},
-            )
-
-        assert resp.status_code == 200
         prompt = self._mock_aoai.chat.call_args.args[0][1]["content"]
         assert "Industry average PTO is 15 days per year." in prompt
         assert "SHRM (https://example.com/shrm)" in prompt
 
-    def test_a2a_tasks_handles_empty_web_results(self) -> None:
-        """When web search returns no results, should answer based on empty context."""
+    def test_bus_task_handles_empty_web_results(self) -> None:
         self._mock_mcp.call_tool.return_value = {"results": []}
         self._mock_aoai.chat.return_value = "I couldn't find any information on that topic."
-
-        from agents.specialist_research.app import app
-
-        self._apply_overrides(app)
-
-        with TestClient(app) as client:
-            resp = client.post(
-                "/a2a/tasks",
-                json={
-                    "message": {"role": "user", "content": "Unknown topic"},
-                    "task_id": "task-empty",
-                },
-                headers={"Authorization": "Bearer test-token"},
-            )
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "couldn't find" in data["content"]
+        assert "couldn't find" in self._run("Unknown topic")["content"]

@@ -1,0 +1,226 @@
+"""Asynchronous intake for the entry agent: Service Bus in front of every agent.
+
+User requests reach the supervisor through APIM, but the supervisor does not
+answer them on that HTTP request:
+
+  POST /a2a/tasks   (agent_app)  validate token, kill switch, moderate the input,
+                                 then submit_task():
+                                   - OBO: user token -> MCP-only token
+                                   - seal it with this agent's own Key Vault key
+                                   - task store: `submitted`
+                                   - publish to agent-tasks (target = this agent)
+                                 -> 202 + task ID
+  InboxWorker                    reads the agent's inbox subscription, opens and
+                                 verifies the token, runs the agent's handler
+                                 (route, fan out over Service Bus, aggregate),
+                                 moderates the answer, stores `completed` or
+                                 `failed`, and logs the turn's turn_completed.
+  GET /a2a/tasks/{id} (agent_app) reads the task store (owner only).
+
+The user's token itself is never published: only the MCP token, sealed so that
+only this agent's identity can unwrap it (see task_token.py).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from typing import Any
+
+from igm_kill_switch import KillSwitchEngaged
+
+from . import task_store
+from .auth import CallerContext, verify_token
+from .config import get_settings
+from .content_safety import format_categories, moderate_text
+from .message_bus import AgentWorker, MessageBusPublisher, TaskHandler, TaskMessage
+from .obo import OboError, exchange_token
+from .redaction import redact
+from .task_token import TaskTokenError, open_sealed, seal
+from .telemetry import security_event
+from .turn_context import Turn, current_turn, record_turn_completed
+
+logger = logging.getLogger(__name__)
+
+# What the user sees; details go to logs only.
+GENERIC_FAILURE = "I encountered an issue while processing your request. Please try again later."
+KILLED_MESSAGE = "This assistant is temporarily unavailable. Please try again later."
+CENSORED_ANSWER = (
+    "I'm unable to provide a response to that query at this time. "
+    "Please rephrase your question or contact your administrator."
+)
+
+
+class IntakeError(Exception):
+    """The request could not be accepted (nothing was queued)."""
+
+
+async def submit_task(
+    prompt: str,
+    caller: CallerContext,
+    turn: Turn,
+    *,
+    agent: str,
+    client_ip: str = "",
+) -> task_store.TaskRecord:
+    """Queue a user request for `agent`'s inbox worker and record it as submitted."""
+    s = get_settings()
+    if not (s.servicebus_fully_qualified_namespace or s.servicebus_connection_string):
+        raise IntakeError("Service Bus is not configured")
+
+    try:
+        # None only in local dev without a tenant: the user token is used as is.
+        mcp_token = await exchange_token(caller.raw_token, s.mcp_api_scope) or caller.raw_token
+        sealed = await seal(mcp_token, agent)
+    except (OboError, TaskTokenError) as exc:
+        raise IntakeError(f"Could not prepare the task token: {exc}") from exc
+
+    accepted_at = time.time()
+    record = task_store.TaskRecord(
+        task_id=str(uuid.uuid4()),
+        caller_oid=caller.oid,
+        conversation_id=turn.conversation_id,
+        turn_id=turn.turn_id,
+        accepted_at=accepted_at,
+    )
+    try:
+        await task_store.save(record)
+    except task_store.TaskStoreError as exc:
+        raise IntakeError(str(exc)) from exc
+
+    message = TaskMessage(
+        task_id=record.task_id,
+        session_id=record.task_id,
+        source="gateway",
+        target=agent,
+        message_type="request",
+        payload={
+            "prompt": prompt,
+            "mcp_token": sealed,
+            "accepted_at": accepted_at,
+            "conversation_id": turn.conversation_id,
+            "turn_id": turn.turn_id,
+            "client_ip": client_ip,
+        },
+        caller_oid=caller.oid,
+        caller_groups=caller.groups,
+    )
+    try:
+        async with MessageBusPublisher() as publisher:
+            await publisher.publish(message)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Could not queue task %s", record.task_id)
+        record.status = task_store.FAILED
+        record.error = GENERIC_FAILURE
+        try:
+            await task_store.save(record)
+        except task_store.TaskStoreError:
+            logger.warning("Could not mark task %s failed", record.task_id)
+        raise IntakeError(f"Could not queue the task: {exc}") from exc
+
+    logger.info("Task %s queued for %s", record.task_id, agent)
+    return record
+
+
+class InboxWorker(AgentWorker):
+    """Processes the user requests queued for an entry agent by submit_task().
+
+    Differs from a specialist's worker in three ways: the task token is sealed
+    with this agent's own key, there is no delegation check (the user called
+    this agent; delegation is checked per specialist in fan_out), and the
+    result goes to the task store instead of a reply message.
+    """
+
+    def __init__(
+        self, handler: TaskHandler, *, agent: str, subscription: str | None = None
+    ) -> None:
+        self._agent_handler = handler
+        super().__init__(
+            subscription or get_settings().supervisor_inbox_subscription,
+            self._run,
+            agent=agent,
+        )
+
+    async def _authorize(self, task: TaskMessage) -> None:
+        s = get_settings()
+        token = await open_sealed(task.payload.get("mcp_token"), self._agent)
+        audiences = {a for a in (s.mcp_api_audience, s.mcp_api_client_id) if a}
+        caller = await verify_token(token, audiences=audiences, require_delegated=True)
+        task.caller_oid = caller.oid
+        task.caller_groups = caller.groups
+        task.mcp_token = token
+
+    async def _run(self, task: TaskMessage) -> dict[str, Any]:
+        """Run the agent's handler and moderate its answer. Never raises."""
+        try:
+            await task_store.update(task.task_id, status=task_store.WORKING)
+        except task_store.TaskStoreError:
+            logger.warning("Could not mark task %s working", task.task_id)
+
+        try:
+            result = await self._agent_handler(task)
+        except KillSwitchEngaged as exc:
+            return {"error": str(exc), "outcome": "killed"}
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("%s: task %s failed", self._agent, task.task_id)
+            return {"error": str(exc), "outcome": "error"}
+        if result.get("error"):
+            return {"outcome": "error", **result}
+
+        content = str(result.get("content", ""))
+        moderation = await moderate_text(content)
+        if not moderation.approved:
+            security_event(
+                "content_blocked",
+                moderation.reason or "Answer censored by Content Safety",
+                caller_oid=task.caller_oid,
+                client_ip=str(task.payload.get("client_ip", "")),
+                direction="output",
+                categories=format_categories(moderation.categories),
+                severity=moderation.severity.name,
+            )
+            return {"content": CENSORED_ANSWER, "outcome": "censored_output"}
+        return {"content": content, "outcome": "completed"}
+
+    async def _reply(self, task: TaskMessage, session_id: str, payload: dict[str, Any]) -> None:
+        """Store the result and close the turn (instead of a reply message)."""
+        del session_id  # results go to the task store, not the bus
+        failed = bool(payload.get("error"))
+        outcome = str(payload.get("outcome") or ("error" if failed else "completed"))
+        if failed:
+            user_error = KILLED_MESSAGE if outcome == "killed" else GENERIC_FAILURE
+            changes = {"status": task_store.FAILED, "error": user_error}
+        else:
+            changes = {"status": task_store.COMPLETED, "content": str(payload.get("content", ""))}
+
+        record = await task_store.update(task.task_id, **changes)
+        if record is None:
+            # Accepted but never recorded (should not happen): keep the result anyway.
+            record = task_store.TaskRecord(
+                task_id=task.task_id, caller_oid=task.caller_oid, **changes
+            )
+            await task_store.save(record)
+
+        accepted_at = float(task.payload.get("accepted_at") or time.time())
+        bound_conversation, bound_turn = current_turn()
+        record_turn_completed(
+            str(task.payload.get("conversation_id") or bound_conversation),
+            str(task.payload.get("turn_id") or bound_turn),
+            outcome,
+            (time.time() - accepted_at) * 1000,
+            agent=self._agent,
+            task_id=task.task_id,
+            caller_oid=task.caller_oid,
+            client_ip=str(task.payload.get("client_ip", "")),
+        )
+        logger.info(
+            "Task %s answered",
+            task.task_id,
+            extra={
+                "event_category": "conversation",
+                "task_id": task.task_id,
+                "caller_oid": task.caller_oid,
+                "answer_redacted": redact(str(payload.get("content") or payload.get("error", ""))),
+            },
+        )

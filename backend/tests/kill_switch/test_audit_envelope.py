@@ -89,32 +89,43 @@ def _events(records: pytest.LogCaptureFixture, event_type: str) -> list[logging.
     return [r for r in records.records if getattr(r, "event_type", "") == event_type]
 
 
-def _client(handler, agent: str = "supervisor"):
+def _client(agent: str = "supervisor"):
     from fastapi.testclient import TestClient
     from igm_shared.a2a import AgentCard
     from igm_shared.agent_app import create_agent_app
     from igm_shared.auth import CallerContext, validate_token
     from igm_shared.rate_limiter import check_rate_limit
 
-    app = create_agent_app(AgentCard(name=agent, description="d", url="/"), handler)
+    from tests.conftest import user_token
+
+    app = create_agent_app(AgentCard(name=agent, description="d", url="/"), accept_tasks=True)
     app.dependency_overrides[validate_token] = lambda: CallerContext(
-        subject="u", name="User", oid="user-1", raw_token="t"
+        subject="u", name="User", oid="user-1", raw_token=user_token("user-1")
     )
     app.dependency_overrides[check_rate_limit] = lambda: None
     return TestClient(app)
 
 
 def _task() -> dict:
-    return {"task_id": "task-1", "message": {"role": "user", "content": "What is the PTO policy?"}}
+    return {"message": {"role": "user", "content": "What is the PTO policy?"}}
 
 
 @pytest.mark.usefixtures("_env")
 class TestKilledTurns:
+    @pytest.fixture(autouse=True)
+    def _bus(self, _env, inbox) -> None:  # noqa: ARG002 (env first, then the bus)
+        self.inbox = inbox
+
+    def _ask(self, handler, headers: dict | None = None):
+        from tests.conftest import post_and_answer
+
+        return post_and_answer(_client(), self.inbox, handler, json=_task(), headers=headers)
+
     @pytest.mark.parametrize("kills", [[("agent", "supervisor")], [("global", "*")]])
     def test_refused_at_entry_is_a_killed_turn(self, kill, records, kills) -> None:
         kill(*kills, incident="INC0042")
-        handler = AsyncMock(return_value="answer")
-        resp = _client(handler).post("/a2a/tasks", json=_task(), headers=TURN_HEADERS)
+        handler = AsyncMock(return_value={"content": "answer"})
+        resp, _ = self._ask(handler, TURN_HEADERS)
 
         assert resp.status_code == 503
         handler.assert_not_awaited()
@@ -128,13 +139,13 @@ class TestKilledTurns:
     def test_killed_turn_returns_its_turn_id(self, kill) -> None:
         """The client and support can find the killed turn's envelope from the 503."""
         kill(("agent", "supervisor"))
-        resp = _client(AsyncMock()).post("/a2a/tasks", json=_task(), headers=TURN_HEADERS)
+        resp, _ = self._ask(AsyncMock(), TURN_HEADERS)
         assert resp.status_code == 503
         assert resp.headers.get("X-Turn-Id") == "turn-0001"
 
     def test_blocked_event_is_stamped_with_the_turn(self, kill, records) -> None:
         kill(("agent", "supervisor"), incident="INC0042")
-        _client(AsyncMock()).post("/a2a/tasks", json=_task(), headers=TURN_HEADERS)
+        self._ask(AsyncMock(), TURN_HEADERS)
 
         [blocked] = _events(records, "kill_switch_blocked")
         assert blocked.turn_id == "turn-0001"
@@ -143,17 +154,20 @@ class TestKilledTurns:
         assert blocked.incident_id == "INC0042"
 
     def test_kill_mid_request_is_a_killed_turn(self, kill, records) -> None:
+        """A kill hit by the inbox worker ends the same turn as killed."""
         kill(("model", "gpt-5-mini"))
 
-        async def handler(request, caller) -> str:
+        async def handler(task) -> dict:
             from igm_kill_switch import enforce
 
             await enforce("aoai_client", model="gpt-5-mini")
-            return "unreachable"
+            return {"content": "unreachable"}
 
-        resp = _client(handler).post("/a2a/tasks", json=_task(), headers=TURN_HEADERS)
-        assert resp.status_code == 503
+        resp, final = self._ask(handler, TURN_HEADERS)
+        assert resp.status_code == 202
+        assert final["status"] == "failed"
         [completed] = _events(records, "turn_completed")
+        assert completed.turn_id == "turn-0001"
         assert completed.outcome == "killed"
         [blocked] = _events(records, "kill_switch_blocked")
         assert blocked.turn_id == "turn-0001"
@@ -161,18 +175,23 @@ class TestKilledTurns:
 
     def test_turn_id_generated_when_the_gateway_sent_none(self, kill, records) -> None:
         kill(("agent", "supervisor"))
-        _client(AsyncMock()).post("/a2a/tasks", json=_task())
+        self._ask(AsyncMock())
         [completed] = _events(records, "turn_completed")
         [blocked] = _events(records, "kill_switch_blocked")
         assert completed.outcome == "killed"
         assert completed.turn_id and blocked.turn_id == completed.turn_id
 
-    def test_open_scope_turn_completes(self, kill, records) -> None:
-        kill(("agent", "hr"))  # another agent
-        resp = _client(AsyncMock(return_value="answer")).post(
-            "/a2a/tasks", json=_task(), headers=TURN_HEADERS
+    def test_open_scope_turn_completes(self, kill, records, monkeypatch) -> None:
+        from igm_shared.content_safety import ModerationResult
+
+        monkeypatch.setattr(
+            "igm_shared.task_intake.moderate_text",
+            AsyncMock(return_value=ModerationResult(approved=True)),
         )
-        assert resp.status_code == 200
+        kill(("agent", "hr"))  # another agent
+        resp, final = self._ask(AsyncMock(return_value={"content": "answer"}), TURN_HEADERS)
+        assert resp.status_code == 202
+        assert final["status"] == "completed"
         [completed] = _events(records, "turn_completed")
         assert completed.outcome == "completed"
         assert not _events(records, "kill_switch_blocked")
@@ -185,16 +204,16 @@ class TestKilledTurns:
             approved=False, severity=ModerationSeverity.HIGH, categories=["Hate"], reason="no"
         )
         monkeypatch.setattr("igm_shared.agent_app.moderate_text", AsyncMock(return_value=blocked))
-        resp = _client(AsyncMock()).post("/a2a/tasks", json=_task(), headers=TURN_HEADERS)
+        resp, _ = self._ask(AsyncMock(), TURN_HEADERS)
         assert resp.status_code == 400
         [completed] = _events(records, "turn_completed")
         assert completed.outcome == "blocked_input"
 
     def test_unexpected_error_not_reported_as_killed(self, kill, records) -> None:
         kill(("agent", "hr"))
-        handler = AsyncMock(side_effect=RuntimeError("boom"))
-        with pytest.raises(RuntimeError):
-            _client(handler).post("/a2a/tasks", json=_task(), headers=TURN_HEADERS)
+        resp, final = self._ask(AsyncMock(side_effect=RuntimeError("boom")), TURN_HEADERS)
+        assert resp.status_code == 202
+        assert final["status"] == "failed"
         [completed] = _events(records, "turn_completed")
         assert completed.outcome == "error"
 

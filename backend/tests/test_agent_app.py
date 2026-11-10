@@ -1,13 +1,18 @@
-"""Tests for the shared agent app factory (Phase 4.10).
+"""Tests for the shared agent app factory.
 
-Tests the create_agent_app() factory function with FastAPI TestClient,
-verifying healthz, agent card, and A2A task endpoints with mocked
-auth, content safety, and rate limiting dependencies.
+Agents serve /healthz and their Agent Card. Only the entry agent
+(accept_tasks=True) takes user requests, asynchronously:
+POST /a2a/tasks -> 202 + task ID (queued on Service Bus), the inbox worker
+answers, GET /a2a/tasks/{id} returns the result. Service Bus is replaced by
+the `inbox` fixture (conftest.FakeInbox), which drives a real InboxWorker.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -16,12 +21,16 @@ from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.content_safety import ModerationResult, ModerationSeverity
 
+from tests.conftest import user_token
+
 TEST_CARD = AgentCard(
     name="test-agent",
     description="A test agent.",
     url="/",
     skills=[AgentSkill(id="test", name="Test", description="Test skill.")],
 )
+
+SAFE = ModerationResult(approved=True, severity=ModerationSeverity.SAFE, reason="", categories=[])
 
 
 @pytest.fixture(autouse=True)
@@ -36,203 +45,234 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     get_settings.cache_clear()
 
 
-class TestAgentAppHealthz:
-    """Agent app /healthz endpoint should return status."""
-
+class TestAgentAppBasics:
     def test_healthz_returns_ok(self) -> None:
-        """GET /healthz should return status ok with agent name."""
-
-        async def dummy_handler(request: object, caller: object) -> str:
-            return "ok"
-
-        app = create_agent_app(TEST_CARD, dummy_handler)
-
-        with TestClient(app) as client:
+        with TestClient(create_agent_app(TEST_CARD)) as client:
             resp = client.get("/healthz")
 
         assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "ok"
-        assert data["agent"] == "test-agent"
-
-
-class TestAgentAppAgentCard:
-    """Agent app /.well-known/agent-card.json should return the card."""
+        assert resp.json() == {"status": "ok", "agent": "test-agent"}
 
     def test_agent_card(self) -> None:
-        """GET /.well-known/agent-card.json should return the agent card."""
-
-        async def dummy_handler(request: object, caller: object) -> str:
-            return "ok"
-
-        app = create_agent_app(TEST_CARD, dummy_handler)
-
-        with TestClient(app) as client:
+        with TestClient(create_agent_app(TEST_CARD)) as client:
             resp = client.get("/.well-known/agent-card.json")
 
         assert resp.status_code == 200
         data = resp.json()
         assert data["name"] == "test-agent"
-        assert data["description"] == "A test agent."
-        assert len(data["skills"]) == 1
         assert data["skills"][0]["id"] == "test"
 
+    def test_no_http_task_endpoint_unless_accepting(self) -> None:
+        """Specialists get work only from Service Bus: no /a2a/tasks routes."""
+        with TestClient(create_agent_app(TEST_CARD)) as client:
+            post = client.post("/a2a/tasks", json={"message": {"content": "hi"}})
+            get = client.get("/a2a/tasks/some-id")
 
-class TestAgentAppA2ATasks:
-    """Agent app /a2a/tasks endpoint should handle requests."""
+        assert post.status_code in (404, 405)
+        assert get.status_code == 404
+
+
+class TestAsyncTasks:
+    """POST queues and returns 202; the inbox worker answers; GET reads the result."""
 
     @pytest.fixture(autouse=True)
-    def _mock_deps(self) -> None:
-        """Mock auth, content safety, and rate limiter dependencies.
-
-        Uses a hybrid approach:
-        - ``app.dependency_overrides`` for ``validate_token`` and
-          ``check_rate_limit`` (used via ``Depends()`` in route signatures)
-          because ``unittest.mock.patch`` on the importing module breaks
-          FastAPI's coroutine detection.
-        - ``unittest.mock.patch`` for ``moderate_text`` (called directly in
-          the handler body, not through ``Depends()``).
-        """
+    def _mock_deps(self) -> Any:
         from igm_shared.auth import CallerContext, validate_token
         from igm_shared.rate_limiter import check_rate_limit
 
-        # Build override functions once; they are applied per-app below.
-        async def _override_validate_token() -> CallerContext:
+        self.caller_oid = "test-oid"
+
+        async def _caller() -> CallerContext:
             return CallerContext(
-                subject="test-user",
+                subject=self.caller_oid,
                 name="Test User",
-                oid="test-oid",
+                oid=self.caller_oid,
                 groups=["HR"],
-                raw_token="test-token",
+                raw_token=user_token(self.caller_oid, ["HR"]),
             )
 
-        async def _override_check_rate_limit() -> None:
+        async def _no_limit() -> None:
             return None
 
-        self._override_validate_token = _override_validate_token
-        self._override_check_rate_limit = _override_check_rate_limit
-        self._validate_token = validate_token
-        self._check_rate_limit = check_rate_limit
+        self._overrides = {validate_token: _caller, check_rate_limit: _no_limit}
+        # Input moderation runs in agent_app, output moderation in the worker.
+        with (
+            patch("igm_shared.agent_app.moderate_text", new_callable=AsyncMock) as mod_in,
+            patch("igm_shared.task_intake.moderate_text", new_callable=AsyncMock) as mod_out,
+        ):
+            mod_in.return_value = SAFE
+            mod_out.return_value = SAFE
+            self.moderate_input = mod_in
+            self.moderate_output = mod_out
+            yield
 
-        # moderate_text is called directly (not via Depends), so patch works.
-        # Use AsyncMock so that ``await moderate_text(...)`` returns the
-        # ModerationResult directly (AsyncMock is awaitable and returns
-        # its return_value when awaited).
-        self._patchers = [
-            patch("igm_shared.agent_app.moderate_text", new_callable=AsyncMock),
-        ]
-        self._mocks = [p.start() for p in self._patchers]
-        self._mock_moderate = self._mocks[0]
-        self._mock_moderate.return_value = ModerationResult(
-            approved=True, severity=ModerationSeverity.SAFE, reason="", categories=[]
+    def _client(self) -> TestClient:
+        app = create_agent_app(TEST_CARD, accept_tasks=True)
+        app.dependency_overrides.update(self._overrides)
+        return TestClient(app)
+
+    @staticmethod
+    def _post(client: TestClient, content: str = "hello") -> Any:
+        return client.post(
+            "/a2a/tasks",
+            json={"message": {"role": "user", "content": content}},
+            headers={"Authorization": "Bearer test-token"},
         )
 
-        yield
-        for p in self._patchers:
-            p.stop()
+    def test_post_returns_202_and_queues(self, inbox: Any) -> None:
+        with self._client() as client:
+            resp = self._post(client)
 
-    def _apply_overrides(self, app: object) -> None:
-        """Apply dependency overrides to the given app instance."""
-        app.dependency_overrides[self._validate_token] = self._override_validate_token
-        app.dependency_overrides[self._check_rate_limit] = self._override_check_rate_limit
+        assert resp.status_code == 202
+        data = resp.json()
+        assert data["status"] == "submitted"
+        assert data["content"] == ""
+        assert resp.headers["Location"] == f"tasks/{data['task_id']}"
+        assert resp.headers["Retry-After"]
+        assert resp.headers["X-Turn-Id"]
+        # Queued for this agent with a sealed (here: local-dev plain) token,
+        # never the raw user token in the clear outside the sealed envelope.
+        [task] = inbox.messages
+        assert task.task_id == data["task_id"]
+        assert task.target == "test-agent"
+        assert task.message_type == "request"
+        assert task.payload["prompt"] == "hello"
+        assert set(task.payload["mcp_token"]) == {"plain"}
 
-    def test_a2a_tasks_returns_response(self) -> None:
-        """POST /a2a/tasks should return a completed task response."""
-
-        async def echo_handler(request: object, caller: object) -> str:
-            return "Echo: hello"
-
-        app = create_agent_app(TEST_CARD, echo_handler)
-        self._apply_overrides(app)
-
-        with TestClient(app) as client:
+    def test_server_issues_the_task_id(self, inbox: Any) -> None:  # noqa: ARG002
+        with self._client() as client:
             resp = client.post(
                 "/a2a/tasks",
-                json={
-                    "message": {"role": "user", "content": "hello"},
-                    "task_id": "task-123",
-                },
-                headers={"Authorization": "Bearer test-token"},
+                json={"task_id": "client-chosen", "message": {"content": "hello"}},
             )
 
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["task_id"] == "task-123"
-        assert data["status"] == "completed"
-        assert data["content"] == "Echo: hello"
+        assert resp.status_code == 202
+        assert resp.json()["task_id"] != "client-chosen"
 
-    def test_a2a_tasks_rejects_moderated_input(self, caplog: pytest.LogCaptureFixture) -> None:
-        """POST /a2a/tasks should reject content that fails moderation."""
-        self._mock_moderate.return_value = ModerationResult(
+    def test_poll_until_completed(self, inbox: Any) -> None:
+        async def handler(task: Any) -> dict:
+            return {"content": f"Echo: {task.payload['prompt']}"}
+
+        with self._client() as client:
+            task_id = self._post(client).json()["task_id"]
+            pending = client.get(f"/a2a/tasks/{task_id}")
+            asyncio.run(inbox.drain(handler, agent="test-agent"))
+            done = client.get(f"/a2a/tasks/{task_id}")
+
+        assert pending.status_code == 200
+        assert pending.json()["status"] == "submitted"
+        assert pending.headers["Retry-After"]
+        assert done.json() == {"task_id": task_id, "status": "completed", "content": "Echo: hello"}
+
+    def test_worker_sees_the_verified_caller(self, inbox: Any) -> None:
+        seen: dict[str, Any] = {}
+
+        async def handler(task: Any) -> dict:
+            seen.update(oid=task.caller_oid, groups=task.caller_groups, token=task.mcp_token)
+            return {"content": "ok"}
+
+        with self._client() as client:
+            self._post(client)
+            # A forged identity in the message body is replaced from the token.
+            inbox.messages[0].caller_oid = "attacker"
+            inbox.messages[0].caller_groups = ["Admins"]
+            asyncio.run(inbox.drain(handler, agent="test-agent"))
+
+        assert seen["oid"] == "test-oid"
+        assert seen["groups"] == ["HR"]
+        assert seen["token"]
+
+    def test_other_callers_cannot_read_the_task(self, inbox: Any) -> None:
+        async def handler(task: Any) -> dict:  # noqa: ARG001
+            return {"content": "secret answer"}
+
+        with self._client() as client:
+            task_id = self._post(client).json()["task_id"]
+            asyncio.run(inbox.drain(handler, agent="test-agent"))
+            self.caller_oid = "someone-else"
+            resp = client.get(f"/a2a/tasks/{task_id}")
+
+        assert resp.status_code == 404
+
+    def test_unknown_task_is_404(self) -> None:
+        with self._client() as client:
+            resp = client.get("/a2a/tasks/does-not-exist")
+
+        assert resp.status_code == 404
+
+    def test_rejects_moderated_input_without_queuing(
+        self, inbox: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        self.moderate_input.return_value = ModerationResult(
             approved=False,
             severity=ModerationSeverity.HIGH,
             reason="Hate speech detected",
             categories=["hate"],
         )
 
-        async def handler(request: object, caller: object) -> str:
-            return "should not reach here"
-
-        app = create_agent_app(TEST_CARD, handler)
-        self._apply_overrides(app)
-
-        with caplog.at_level(logging.INFO), TestClient(app) as client:
-            resp = client.post(
-                "/a2a/tasks",
-                json={
-                    "message": {"role": "user", "content": "bad content, mail me at a@b.com"},
-                    "task_id": "task-456",
-                },
-                headers={"Authorization": "Bearer test-token"},
-            )
+        with caplog.at_level(logging.INFO), self._client() as client:
+            resp = self._post(client, "bad content, mail me at a@b.com")
 
         assert resp.status_code == 400
-        data = resp.json()
-        assert data["detail"]["error"] == "content_safety"
-
-        # A security event for Sentinel, with the text redacted.
+        assert resp.json()["detail"]["error"] == "content_safety"
+        assert resp.headers["X-Turn-Id"]
+        assert inbox.messages == []
         blocked = [r for r in caplog.records if getattr(r, "event_type", "") == "content_blocked"]
         assert len(blocked) == 1
         assert blocked[0].direction == "input"
-        assert blocked[0].categories == "hate"
         assert "a@b.com" not in blocked[0].text_redacted
-        # The prompt is logged for the conversation, redacted too.
         prompts = [r for r in caplog.records if hasattr(r, "prompt_redacted")]
         assert prompts and "[EMAIL]" in prompts[0].prompt_redacted
 
-    def test_a2a_tasks_censors_response(self, caplog: pytest.LogCaptureFixture) -> None:
-        """POST /a2a/tasks should censor the response if it fails moderation."""
-        # First call (input moderation) approves, second call (response moderation) rejects
-        self._mock_moderate.side_effect = [
-            ModerationResult(
-                approved=True, severity=ModerationSeverity.SAFE, reason="", categories=[]
-            ),
-            ModerationResult(
-                approved=False,
-                severity=ModerationSeverity.HIGH,
-                reason="Violent content",
-                categories=["violence"],
-            ),
-        ]
+    def test_censors_the_answer(self, inbox: Any, caplog: pytest.LogCaptureFixture) -> None:
+        self.moderate_output.return_value = ModerationResult(
+            approved=False,
+            severity=ModerationSeverity.HIGH,
+            reason="Violent content",
+            categories=["violence"],
+        )
 
-        async def handler(request: object, caller: object) -> str:
-            return "some violent response"
+        async def handler(task: Any) -> dict:  # noqa: ARG001
+            return {"content": "some violent response"}
 
-        app = create_agent_app(TEST_CARD, handler)
-        self._apply_overrides(app)
+        with caplog.at_level(logging.INFO), self._client() as client:
+            task_id = self._post(client).json()["task_id"]
+            asyncio.run(inbox.drain(handler, agent="test-agent"))
+            done = client.get(f"/a2a/tasks/{task_id}").json()
 
-        with caplog.at_level(logging.INFO), TestClient(app) as client:
-            resp = client.post(
-                "/a2a/tasks",
-                json={
-                    "message": {"role": "user", "content": "hello"},
-                    "task_id": "task-789",
-                },
-                headers={"Authorization": "Bearer test-token"},
-            )
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "unable to provide a response" in data["content"]
+        assert done["status"] == "completed"
+        assert "unable to provide a response" in done["content"]
         blocked = [r for r in caplog.records if getattr(r, "event_type", "") == "content_blocked"]
         assert [r.direction for r in blocked] == ["output"]
+
+    def test_handler_failure_is_a_generic_failed_task(self, inbox: Any) -> None:
+        async def handler(task: Any) -> dict:  # noqa: ARG001
+            raise RuntimeError("internal detail: connection string xyz")
+
+        with self._client() as client:
+            task_id = self._post(client).json()["task_id"]
+            asyncio.run(inbox.drain(handler, agent="test-agent"))
+            done = client.get(f"/a2a/tasks/{task_id}").json()
+
+        assert done["status"] == "failed"
+        assert "xyz" not in done["content"]
+        assert "try again" in done["content"]
+
+    def test_stale_pending_task_is_reported_failed(self, inbox: Any) -> None:  # noqa: ARG002
+        import igm_shared.task_store as store
+
+        with self._client() as client:
+            task_id = self._post(client).json()["task_id"]
+            store._memory[task_id]["accepted_at"] = time.time() - 3600
+            resp = client.get(f"/a2a/tasks/{task_id}")
+
+        assert resp.json()["status"] == "failed"
+        assert "too long" in resp.json()["content"]
+
+    def test_503_when_the_task_cannot_be_queued(self) -> None:
+        """No Service Bus configured: nothing is accepted, the user gets a 503."""
+        with self._client() as client:
+            resp = self._post(client)
+
+        assert resp.status_code == 503
+        assert resp.headers["X-Turn-Id"]

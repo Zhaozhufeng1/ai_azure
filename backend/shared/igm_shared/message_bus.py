@@ -94,6 +94,9 @@ SESSION_LOCK_RENEWAL_SECONDS = 300
 WORKER_SESSION_WAIT_SECONDS = 30.0
 
 
+# Prefix of the fan-out error for a target refused by the delegation policy.
+DELEGATION_DENIED_PREFIX = "Not authorized: "
+
 # Security event type for each reason a worker refuses a task.
 _UNAUTHORIZED_EVENTS: dict[type[Exception], str] = {
     TaskTokenError: "task_token_invalid",
@@ -574,13 +577,25 @@ class WorkflowOrchestrator:
         caller_oid: str = "",
         caller_groups: list[str] | None = None,
         bearer_token: str = "",
+        mcp_token: str = "",
     ) -> dict[str, Any]:
         """Fan out a task to multiple specialists and collect results.
 
-        Returns a dict with 'results' (name -> content) and 'errors' (name -> error).
-        Every error is also logged: the supervisor's reply to the user is generic.
+        Pass either the user's `bearer_token` (exchanged here for an MCP token)
+        or an `mcp_token` already obtained by OBO (the inbox worker's case: the
+        user token was exchanged when the request was accepted).
+
+        Returns a dict with 'results' (name -> content), 'errors' (name -> error)
+        and 'denied' (the targets refused by the delegation policy, also in
+        'errors'), so the supervisor can tell the user they lack access instead
+        of reporting a failure. Every error is also logged.
         """
-        outcome = await self._fan_out(prompt, targets, caller_oid, caller_groups, bearer_token)
+        outcome = await self._fan_out(
+            prompt, targets, caller_oid, caller_groups, bearer_token, mcp_token
+        )
+        outcome["denied"] = sorted(
+            t for t, e in outcome["errors"].items() if str(e).startswith(DELEGATION_DENIED_PREFIX)
+        )
         for target in outcome["results"]:
             record_fanout(target, "success")
         for target, error in outcome["errors"].items():
@@ -601,6 +616,7 @@ class WorkflowOrchestrator:
         caller_oid: str,
         caller_groups: list[str] | None,
         bearer_token: str,
+        mcp_token: str = "",
     ) -> dict[str, Any]:
         # If Service Bus is not configured, return empty results
         has_fqns = self._settings.servicebus_fully_qualified_namespace
@@ -634,7 +650,7 @@ class WorkflowOrchestrator:
                 except KillSwitchEngaged as exc:
                     errors[target] = str(exc)
                 except DelegationDenied as exc:
-                    errors[target] = f"Not authorized: {exc}"
+                    errors[target] = f"{DELEGATION_DENIED_PREFIX}{exc}"
                     security_event(
                         "delegation_denied", str(exc), caller_oid=caller_oid, target=target
                     )
@@ -644,13 +660,14 @@ class WorkflowOrchestrator:
 
             # The user's token also works against APIM, so it is never published.
             # Exchange it for an MCP-only token; None only in local dev (no tenant).
-            try:
-                mcp_token = await exchange_token(bearer_token, self._settings.mcp_api_scope)
-            except OboError as exc:
-                for target in allowed:
-                    errors[target] = f"Token exchange failed: {exc}"
-                return {"results": results, "errors": errors, "session_id": session_id}
-            mcp_token = mcp_token or bearer_token
+            if not mcp_token:
+                try:
+                    exchanged = await exchange_token(bearer_token, self._settings.mcp_api_scope)
+                except OboError as exc:
+                    for target in allowed:
+                        errors[target] = f"Token exchange failed: {exc}"
+                    return {"results": results, "errors": errors, "session_id": session_id}
+                mcp_token = exchanged or bearer_token
 
             # Seal the token for each specialist; only that specialist can open it.
             sealed: dict[str, dict[str, str]] = {}
@@ -777,8 +794,12 @@ class AgentWorker:
         subscription_name: str,
         handler: TaskHandler,
         poll_interval: float = WORKER_SESSION_WAIT_SECONDS,
+        agent: str | None = None,
     ) -> None:
         self._subscription_name = subscription_name
+        # The agent this worker acts as: its task token key, kill switch ID,
+        # delegation target and reply source. Defaults to the subscription name.
+        self._agent = agent or subscription_name
         self._handler = handler
         self._poll_interval = poll_interval
         self._running = False
@@ -871,10 +892,10 @@ class AgentWorker:
         never act on identity claims taken from the message body.
         """
         s = get_settings()
-        token = await open_sealed(task.payload.get("mcp_token"), self._subscription_name)
+        token = await open_sealed(task.payload.get("mcp_token"), self._agent)
         audiences = {a for a in (s.mcp_api_audience, s.mcp_api_client_id) if a}
         caller = await verify_token(token, audiences=audiences, require_delegated=True)
-        authorize_delegation(self._subscription_name, caller.groups)
+        authorize_delegation(self._agent, caller.groups)
         task.caller_oid = caller.oid
         task.caller_groups = caller.groups
         task.mcp_token = token
@@ -883,7 +904,7 @@ class AgentWorker:
         reply = TaskMessage(
             task_id=str(uuid.uuid4()),
             session_id=session_id,
-            source=self._subscription_name,
+            source=self._agent,
             target="supervisor",
             message_type="reply",
             payload=payload,
@@ -934,24 +955,28 @@ class AgentWorker:
                 logger.warning(
                     "%s: task %s expired before processing", self._subscription_name, task.task_id
                 )
-                await self._reply(task, session_id, {"error": "Task expired before processing"})
+                await self._reply(
+                    task,
+                    session_id,
+                    {"error": "Task expired before processing", "outcome": "error"},
+                )
                 await consumer.complete_message(sb_msg, session)
-                record_task("expired", _elapsed_ms(started), self._subscription_name)
+                record_task("expired", _elapsed_ms(started), self._agent)
                 return
 
             try:
                 # Kill switch: this specialist, or the route from the sender.
                 await enforce(
                     "agent_worker",
-                    agent=self._subscription_name,
-                    route=f"{task.source or '*'}:{self._subscription_name}",
+                    agent=self._agent,
+                    route=f"{task.source or '*'}:{self._agent}",
                 )
             except KillSwitchEngaged as exc:
                 # Reply so the supervisor doesn't wait; the task is not processed.
                 task_span.set_attribute("kill_switch.blocked", exc.kill.label)
-                await self._reply(task, session_id, {"error": str(exc)})
+                await self._reply(task, session_id, {"error": str(exc), "outcome": "killed"})
                 await consumer.complete_message(sb_msg, session)
-                record_task("killed", _elapsed_ms(started), self._subscription_name)
+                record_task("killed", _elapsed_ms(started), self._agent)
                 return
 
             try:
@@ -972,9 +997,11 @@ class AgentWorker:
                     subscription=self._subscription_name,
                     level=logging.ERROR if isinstance(exc, TaskTokenError) else logging.WARNING,
                 )
-                await self._reply(task, session_id, {"error": f"Unauthorized: {exc}"})
+                await self._reply(
+                    task, session_id, {"error": f"Unauthorized: {exc}", "outcome": "error"}
+                )
                 await consumer.dead_letter_message(sb_msg, session, reason="Unauthorized")
-                record_task("unauthorized", _elapsed_ms(started), self._subscription_name)
+                record_task("unauthorized", _elapsed_ms(started), self._agent)
                 return
 
             try:
@@ -1002,7 +1029,7 @@ class AgentWorker:
                 record_task(
                     "error" if result.get("error") else "success",
                     _elapsed_ms(started),
-                    self._subscription_name,
+                    self._agent,
                 )
             except Exception as exc:
                 task_span.set_attribute("processing.error", str(exc))
@@ -1010,7 +1037,7 @@ class AgentWorker:
                     "%s: task %s crashed; dead-lettering", self._subscription_name, task.task_id
                 )
                 await consumer.dead_letter_message(sb_msg, session, reason=str(exc))
-                record_task("crashed", _elapsed_ms(started), self._subscription_name)
+                record_task("crashed", _elapsed_ms(started), self._agent)
 
     async def stop(self) -> None:
         """Stop processing messages."""

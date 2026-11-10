@@ -38,7 +38,8 @@ class A2AMessage(BaseModel):
 
 
 class A2ATaskRequest(BaseModel):
-    task_id: str
+    # Ignored by the entry agent, which issues its own task ID (in the 202).
+    task_id: str = ""
     message: A2AMessage
     # Propagated caller context for end-to-end identity (ACL trimming).
     caller_oid: str | None = None

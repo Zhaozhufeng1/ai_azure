@@ -120,6 +120,22 @@ class Settings(BaseModel):
     servicebus_topic_name: str = Field(
         default_factory=lambda: _env("SERVICE_BUS_TOPIC_NAME", "agent-tasks")
     )
+    # Subscription the supervisor's inbox worker reads accepted user requests from.
+    supervisor_inbox_subscription: str = Field(
+        default_factory=lambda: _env("SUPERVISOR_INBOX_SUBSCRIPTION", "supervisor-inbox")
+    )
+
+    # Asynchronous user requests: POST /a2a/tasks returns 202 and the result is
+    # kept here for GET /a2a/tasks/{id}. Table Storage endpoint (or its APIM
+    # facade); empty = in-process store (local dev and tests only).
+    task_store_endpoint: str = Field(default_factory=lambda: _env("TASK_STORE_ENDPOINT"))
+    task_store_table: str = Field(
+        default_factory=lambda: _env("TASK_STORE_TABLE", "supervisortasks")
+    )
+    # A task still submitted/working after this many seconds is reported as failed.
+    task_result_timeout_seconds: int = Field(
+        default_factory=lambda: int(_env("TASK_RESULT_TIMEOUT_SECONDS", "600"))
+    )
 
     # Delegation policy: JSON map of specialist -> Entra group object IDs allowed
     # to have work delegated to it. An empty list allows any authenticated caller;
