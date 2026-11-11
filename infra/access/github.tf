@@ -7,8 +7,21 @@
 # any CI identity (a federated credential added to one would make it usable
 # from anywhere).
 
+# GitHub's OIDC subject names the owner and repository with their numeric IDs:
+#   repo:<owner>@<owner id>/<repo>@<repo id>:environment:<env>
+# (immutable identifiers: a deleted and recreated repository of the same name
+# gets a new ID, so it cannot reuse these identities). Read from the API.
+data "github_rest_api" "repository" {
+  endpoint = "repos/${var.github_organization}/${var.github_repository}"
+}
+
 locals {
-  github_repo = "${var.github_organization}/${var.github_repository}"
+  github_repo     = "${var.github_organization}/${var.github_repository}"
+  github_repo_api = jsondecode(data.github_rest_api.repository.body)
+  github_subject_repo = join("", [
+    local.github_repo_api.owner.login, "@", local.github_repo_api.owner.id,
+    "/", local.github_repo_api.name, "@", local.github_repo_api.id,
+  ])
 
   github_identities = {
     deploy = {
@@ -51,7 +64,7 @@ resource "azuread_application_federated_identity_credential" "github" {
   description    = "GitHub environment ${each.value.environment}"
   audiences      = ["api://AzureADTokenExchange"]
   issuer         = "https://token.actions.githubusercontent.com"
-  subject        = "repo:${local.github_repo}:environment:${each.value.environment}"
+  subject        = "repo:${local.github_subject_repo}:environment:${each.value.environment}"
 }
 
 # Operators own the CI apps; the CI identities never own each other.

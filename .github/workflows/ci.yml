@@ -181,12 +181,12 @@ jobs:
           {
             echo "## Terraform plan (dev)"
             echo
-            grep -E '^(Plan:|No changes\.)' plan.txt || echo "No plan produced: see the Plan step."
+            grep -E '^(Plan:|No changes\.)' plan.txt 2>/dev/null || echo "No plan produced: see the Plan step."
             echo
             echo '<details><summary>Full plan</summary>'
             echo
             echo '```'
-            head -c 60000 plan.txt 2>/dev/null
+            head -c 60000 plan.txt 2>/dev/null || true
             echo '```'
             echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"
