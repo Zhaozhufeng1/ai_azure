@@ -1,14 +1,15 @@
 name: Deploy to ACA
 
-# Builds and deploys the app images, the SPA and the search index. Terraform
-# is applied by an operator (`terraform -chdir=infra apply`): state is local,
-# so CI cannot apply it safely.
+# Builds and deploys the app images, the SPA and (optionally) the search index.
+# Run by hand (workflow_dispatch), or called by cd.yml after its Terraform
+# apply. Run by hand, Terraform is the operator's job (`terraform -chdir=infra
+# apply`) and must already match this commit.
 #
 # One-time setup:
-#   1. terraform apply with github_organization / github_repository set
-#      (infra/modules/identity/github.tf creates an OIDC deploy identity).
+#   1. make access-apply (infra/access/github.tf creates the OIDC deploy
+#      identity, trusting the GitHub environment "dev").
 #   2. GitHub variables (per environment, e.g. "dev"):
-#        AZURE_CLIENT_ID        terraform output github_deploy_client_id
+#        AZURE_CLIENT_ID        infra/access output github_client_ids.deploy
 #        AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
 #        VITE_AAD_TENANT_ID, VITE_AAD_CLIENT_ID (terraform output frontend_app_id)
 #        SEARCH_ENDPOINT        terraform output search_endpoint
@@ -30,6 +31,18 @@ on:
           - dev
           - staging
           - prod
+      ingest:
+        description: 'Also run the ingestion pipeline (reindex the HR documents)'
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        default: dev
+      ingest:
+        type: boolean
+        default: false
 
 permissions:
   id-token: write # OIDC token for azure/login
@@ -44,7 +57,7 @@ jobs:
   build-and-deploy:
     name: Build and deploy ${{ matrix.service.app }}
     runs-on: ubuntu-latest
-    environment: ${{ github.event.inputs.environment || 'dev' }}
+    environment: ${{ inputs.environment || 'dev' }}
     strategy:
       matrix:
         # Repository names match the image variables in infra/variables.tf.
@@ -92,7 +105,7 @@ jobs:
   frontend:
     name: Build and deploy SPA
     runs-on: ubuntu-latest
-    environment: ${{ github.event.inputs.environment || 'dev' }}
+    environment: ${{ inputs.environment || 'dev' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -130,8 +143,9 @@ jobs:
   ingest:
     name: Run ingestion pipeline
     needs: build-and-deploy
+    if: ${{ inputs.ingest }}
     runs-on: ubuntu-latest
-    environment: ${{ github.event.inputs.environment || 'dev' }}
+    environment: ${{ inputs.environment || 'dev' }}
     steps:
       - uses: actions/checkout@v4
 

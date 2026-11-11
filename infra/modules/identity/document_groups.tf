@@ -7,19 +7,15 @@
 # Separate from azure_ad_groups (main.tf), which grant Contributor on the
 # resource group: reading HR documents must not grant rights on the platform.
 #
-# `members` is authoritative: a member added outside Terraform (portal, CLI) is
-# removed on the next apply, so access changes go through code review.
+# Who is a member is managed by the access configuration (infra/access),
+# applied by an operator: CI may create and change these groups but never their
+# membership.
 
 variable "document_groups" {
   type = map(object({
     display_name = string
     description  = string
   }))
-}
-
-# Group key -> user object IDs (az ad user show --id <upn> --query id -o tsv).
-variable "document_group_members" {
-  type = map(list(string))
 }
 
 resource "azuread_group" "documents" {
@@ -31,8 +27,8 @@ resource "azuread_group" "documents" {
   mail_enabled            = false
   assignable_to_role      = false
   prevent_duplicate_names = true
-  owners                  = [data.azurerm_client_config.current.object_id]
-  members                 = lookup(var.document_group_members, each.key, [])
+  # Explicit owners; members are managed by infra/access.
+  owners = var.entra_owner_ids
 }
 
 output "document_group_ids" {

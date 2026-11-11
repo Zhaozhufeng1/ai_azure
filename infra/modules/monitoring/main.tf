@@ -307,6 +307,11 @@ resource "azurerm_monitor_diagnostic_setting" "storage_docs" {
     category = "Transaction"
     enabled  = true
   }
+  # Azure lists every category; state it, off, or each plan removes it.
+  metric {
+    category = "Capacity"
+    enabled  = false
+  }
 }
 
 resource "azurerm_monitor_diagnostic_setting" "storage_frontend" {
@@ -316,6 +321,11 @@ resource "azurerm_monitor_diagnostic_setting" "storage_frontend" {
   metric {
     category = "Transaction"
     enabled  = true
+  }
+  # Azure lists every category; state it, off, or each plan removes it.
+  metric {
+    category = "Capacity"
+    enabled  = false
   }
 }
 
@@ -1234,7 +1244,8 @@ resource "azurerm_application_insights_standard_web_test" "frontend_availability
   request {
     url = var.frontend_storage_primary_web_endpoint
   }
-  tags = merge(var.tags, { "hidden-link:${var.app_insights_id}" = "Resource" })
+  # The provider adds the hidden-link tag from application_insights_id.
+  tags = var.tags
 }
 
 resource "azurerm_application_insights_standard_web_test" "apim_availability" {
@@ -1251,7 +1262,8 @@ resource "azurerm_application_insights_standard_web_test" "apim_availability" {
   request {
     url = var.apim_gateway_health_url
   }
-  tags = merge(var.tags, { "hidden-link:${var.app_insights_id}" = "Resource" })
+  # The provider adds the hidden-link tag from application_insights_id.
+  tags = var.tags
 }
 
 # --- Outputs ---

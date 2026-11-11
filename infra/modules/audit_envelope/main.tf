@@ -286,6 +286,7 @@ resource "azurerm_container_app_job" "curator" {
   container_app_environment_id = var.aca_environment_id
   replica_timeout_in_seconds   = 600
   replica_retry_limit          = 1
+  workload_profile_name        = "Consumption" # as Azure reports it
   tags                         = var.tags
 
   identity {
@@ -373,6 +374,11 @@ resource "azurerm_monitor_diagnostic_setting" "openai_requests" {
   log_analytics_workspace_id = var.log_analytics_id
   enabled_log {
     category = "RequestResponse"
+  }
+  # Azure lists every category; state it, off, or each plan removes it.
+  metric {
+    category = "AllMetrics"
+    enabled  = false
   }
 }
 

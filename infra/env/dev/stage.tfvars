@@ -1,0 +1,60 @@
+# Stage: dev (the pilot environment, rg-igm-architecture-design).
+#
+# Every platform setting that differs between stages, committed and reviewed
+# in PRs. The only input of the platform plan, locally and in CI/CD:
+#   make tf-plan                       (STAGE=dev is the default)
+#   terraform -chdir=infra plan -var-file=env/dev/stage.tfvars
+#
+# Not here: who may use what (group members, app role and data-plane
+# assignments for people). That is infra/access, applied by operators only,
+# with env/dev/access.tfvars and the gitignored env/dev/members.tfvars.
+
+# --- Where ---
+subscription_id     = "1129899c-6b1d-4702-8e91-d5aa8b9b91bc" # DAI NA SNDBX RDT
+tenant_id           = "fedaeb04-6197-41d7-90fd-5a1d62382e51" # DAINAAtos
+location            = "eastus"
+resource_group_name = "rg-igm-architecture-design"
+name_prefix         = "igmpilot"
+
+tags = {
+  costCenter = "igm-pilot1"
+  project    = "igm-pilot1"
+  env        = "pilot"
+  owner      = "zach.zhao"
+}
+
+# --- Owners of the Entra groups and service principals ---
+# Operators, and the CI apply identity once infra/access has created it
+# (terraform output github_object_ids, key "apply"). Object IDs only; who may
+# *use* anything is in infra/access (members.tfvars).
+entra_owner_ids = [
+  "62f38d47-8715-47fa-8177-ecbf919d32b0", # zach (operator)
+  "68e040be-d1f7-4fac-8f70-0326ee620b4b", # igmpilot-github-terraform (CI apply)
+]
+
+# --- Images (deploy.yml rolls out the commit tag; Terraform keeps :latest) ---
+supervisor_image = "crigmpilot.azurecr.io/agents/supervisor:latest"
+research_image   = "crigmpilot.azurecr.io/agents/research:latest"
+hr_image         = "crigmpilot.azurecr.io/agents/hr:latest"
+mcp_image        = "crigmpilot.azurecr.io/mcp-server:latest"
+
+# --- Models ---
+aoai_chat_model           = "gpt-5-mini"
+aoai_embedding_model      = "text-embedding-3-small"
+aoai_api_version          = "2024-06-01"
+web_search_model          = "gpt-4.1-mini"
+web_search_model_version  = "2025-04-14"
+web_search_model_capacity = 10
+
+# --- Frontend ---
+# Local dev servers; the deployed SPA URLs are added by Terraform.
+frontend_redirect_uris = ["http://localhost:5173", "http://localhost:3000"]
+# Lets `az account get-access-token --resource api://igm-pilot-agents` work (testing).
+preauthorize_azure_cli = true
+
+# --- Cost and limits ---
+cost_alert_emails         = ["zach.zhao@atos.net"]
+monthly_budget_amount     = 500
+llm_token_budget_per_hour = 500000
+
+search_index_name = "hr-docs"

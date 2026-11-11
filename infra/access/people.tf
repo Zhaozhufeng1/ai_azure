@@ -1,0 +1,90 @@
+# --- People: who may do what (env/<stage>/members.tfvars) ---
+# Authoritative: a membership or assignment not listed is removed on apply,
+# so access changes go through review of members.tfvars and this plan.
+
+locals {
+  # "<group key>:<user id>" -> { group, member } for each kind of group.
+  agent_user_memberships = merge({}, [
+    for group, ids in var.agent_user_group_members : {
+      for id in ids : "${group}:${id}" => { group = group, member = id }
+    }
+  ]...)
+  document_memberships = merge({}, [
+    for group, ids in var.document_group_members : {
+      for id in ids : "${group}:${id}" => { group = group, member = id }
+    }
+  ]...)
+  env_memberships = merge({}, [
+    for group, ids in var.env_group_members : {
+      for id in ids : "${group}:${id}" => { group = group, member = id }
+    }
+  ]...)
+}
+
+# Who may use each specialist (DELEGATION_POLICY is built from these groups).
+resource "azuread_group_member" "agent_users" {
+  for_each = local.agent_user_memberships
+
+  group_object_id  = local.t.group_ids.agent_users[each.value.group]
+  member_object_id = each.value.member
+}
+
+# Who may read restricted HR documents.
+resource "azuread_group_member" "documents" {
+  for_each = local.document_memberships
+
+  group_object_id  = local.t.group_ids.documents[each.value.group]
+  member_object_id = each.value.member
+}
+
+# Contributor on the resource group (developers, operators, admins).
+resource "azuread_group_member" "env" {
+  for_each = local.env_memberships
+
+  group_object_id  = local.t.group_ids.env[each.value.group]
+  member_object_id = each.value.member
+}
+
+# Chatbot sign-in: the agents app requires assignment, so every agent user gets
+# the User role (no permissions by itself). Per user, not per group: group
+# assignment needs Entra ID P1. A user removed from every group loses it.
+resource "azuread_app_role_assignment" "chatbot_user" {
+  for_each = toset(flatten(values(var.agent_user_group_members)))
+
+  app_role_id         = local.t.app_role_ids.user
+  principal_object_id = each.value
+  resource_object_id  = local.t.agents_sp_object_id
+}
+
+# People who run `make ingest` (embeddings through APIM /openai with their own
+# token): the Agent role.
+resource "azuread_app_role_assignment" "ingestion_user" {
+  for_each = toset(var.ingestion_user_ids)
+
+  app_role_id         = local.t.app_role_ids.agent
+  principal_object_id = each.value
+  resource_object_id  = local.t.agents_sp_object_id
+}
+
+# Operators' data-plane roles: create the task-token keys when applying
+# locally, run `make ingest` (docs blob, search) and `make deploy-frontend`.
+locals {
+  operator_roles = {
+    kv_crypto      = { scope = local.t.key_vault_id, role = "Key Vault Crypto Officer" }
+    docs_blob      = { scope = local.t.storage_docs_id, role = "Storage Blob Data Contributor" }
+    search_service = { scope = local.t.search_service_id, role = "Search Service Contributor" }
+    search_data    = { scope = local.t.search_service_id, role = "Search Index Data Contributor" }
+    frontend_blob  = { scope = local.t.frontend_storage_id, role = "Storage Blob Data Contributor" }
+  }
+}
+
+resource "azurerm_role_assignment" "operator" {
+  for_each = {
+    for pair in setproduct(keys(local.operator_roles), var.operator_ids) :
+    "${pair[0]}:${pair[1]}" => { role = pair[0], principal = pair[1] }
+  }
+
+  scope                = local.operator_roles[each.value.role].scope
+  role_definition_name = local.operator_roles[each.value.role].role
+  principal_id         = each.value.principal
+}

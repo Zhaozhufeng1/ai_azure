@@ -18,12 +18,25 @@ venv/
 
 # ---- Terraform ----
 **/.terraform/*
+# One Terraform data directory per stage (TF_DATA_DIR=.terraform-<stage>).
+**/.terraform-*/
 *.tfstate
 *.tfstate.*
 crash.log
 *.tfvars
 !*.tfvars.example
-.terraform.lock.hcl
+# Per stage (infra/env/<stage>/): stage.tfvars, access.tfvars and the backend
+# files are committed; members.tfvars (user object IDs) stays ignored by the
+# *.tfvars rule above.
+!infra/env/*/stage.tfvars
+!infra/env/*/access.tfvars
+# One-off import blocks generated from the state (contain user object IDs).
+infra/access/imports_*.tf
+# Saved plans can hold sensitive values.
+*.tfplan
+tfplan
+# .terraform.lock.hcl is committed: CI must use the provider versions that
+# wrote the state (hashes for linux_amd64 and darwin_arm64).
 
 # ---- Docker ----
 *.pid
@@ -40,7 +53,8 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
-# Continue secrets
+# Continue
+.continue/*
 .continue/.env
 .continue/.env.*
 

@@ -17,6 +17,12 @@ Its hooks in shared code are part of the codebase (see [Where it is wired in](#w
 it was fixed on 2026-11-02 (see [Troubleshooting](#troubleshooting)). Phase 7 (128 local tests)
 passes, and Phase 6 passes end to end with the kill switch enforcing.
 
+Since then, user requests are asynchronous (Service Bus in front of every agent, including the
+supervisor) and every outbound HTTP call of the agents and MCP goes through APIM. That added
+two kinds of choke point: the supervisor's inbox worker (`agent_worker`, agent `supervisor`) and
+the APIM outbound facades (`apim.outbound`). The agent manifest has not caught up yet (see
+[Agent manifest](#agent-manifest)).
+
 ## Contents
 
 - [How it works](#how-it-works)
@@ -56,6 +62,9 @@ Control plane: where the state lives and who reads it.
  │   included by /supervisor/*  global + agent supervisor, before validate-jwt        │
  │               /openai/*      global + model (from the path) before validate-jwt,   │
  │                              calling agent (token azp/appid) after it              │
+ │               outbound facades (/content-safety, /keyvault, /tables, /blob,        │
+ │               /search, /foundry, /mcp): global + route *:<facade> before           │
+ │               validate-jwt, calling agent (token azp/appid) after it               │
  │ API          GET /governance/kill-switch  validate-jwt (agents API); does not      │
  │                                           include the fragment: always readable    │
  └─────────────────────────────────────────┬──────────────────────────────────────────┘
@@ -66,9 +75,9 @@ Control plane: where the state lives and who reads it.
        ▼                       ▼                       ▼                       ▼
   supervisor              hr specialist           research specialist     MCP server
   AGENT_ROLE=supervisor   AGENT_ROLE=hr           AGENT_ROLE=research     AGENT_ROLE=mcp
-  a2a_tasks, fan_out,     agent_worker,           agent_worker,           mcp.tools_call,
-  aoai_client             aoai_client,            aoai_client,            mcp.web_search
-                          mcp_client              mcp_client
+  a2a_tasks,              agent_worker,           agent_worker,           mcp.tools_call,
+  agent_worker (inbox),   aoai_client,            aoai_client,            mcp.web_search
+  fan_out, aoai_client    mcp_client              mcp_client
   (app role Agent)        (app role Agent)        (app role Agent)        (KillSwitch.Read)
 ```
 
@@ -80,10 +89,16 @@ Data plane: one user request and every point that can refuse it (`[point]`, then
 
 ```
  SPA ─▶ Front Door ─▶ APIM /supervisor/*  [apim.agent_facade]    global, agent supervisor
-   │ then validate-jwt, gateway token, X-Turn-Id
+   │ then validate-jwt, gateway token, X-Turn-Id   (POST /a2a/tasks and every poll GET)
    ▼
  supervisor POST /a2a/tasks  [a2a_tasks]                        global, agent supervisor
-   │ after the gateway token, user token and rate limit
+   │ after the gateway token, user token and rate limit; before input moderation and queuing
+   │ (killed: 503, nothing queued)
+   ├─ Content Safety, Key Vault (seal), task store  ─▶ APIM facades  [apim.outbound]
+   ▼ Service Bus topic, subscription supervisor-inbox -> 202 to the SPA
+ supervisor InboxWorker (AgentWorker._process)  [agent_worker]  agent supervisor,
+   │ after the stale check, before opening the token           route gateway:<this>
+   │ (killed: task failed, "temporarily unavailable", if APIM /tables still admits it)
    ├─ route: AoaiClient.chat  [aoai_client]                     agent supervisor, model
    │    └─▶ APIM /openai/*  [apim.aoai]                         global, model, calling agent
    ├─ fan_out, per target  [fan_out]                            agent <target>,
@@ -91,18 +106,28 @@ Data plane: one user request and every point that can refuse it (`[point]`, then
    ▼ Service Bus topic (task message: trace context + baggage)
  hr / research AgentWorker._process  [agent_worker]             agent <this>,
    │ after the stale check, before authorization                route <task.source>:<this>
+   ├─ Key Vault (open the sealed token) ─▶ APIM /keyvault  [apim.outbound]
    ├─ McpClient.call_tool  [mcp_client]                         agent <this>, route <this>:<tool>
-   │    └─▶ MCP POST /tools/call  [mcp.tools_call]              agent mcp, route *:<tool>
-   │         └─▶ web_search tool  [mcp.web_search]              model gpt-4.1-mini
+   │    └─▶ APIM /mcp/*  [apim.outbound]                        global, route *:mcp
+   │         └─▶ MCP POST /tools/call  [mcp.tools_call]         agent mcp, route *:<tool>
+   │              ├─▶ APIM /search, /blob, /keyvault, /content-safety  [apim.outbound]
+   │              └─▶ web_search tool  [mcp.web_search]         model gpt-4.1-mini
+   │                   └─▶ APIM /foundry/*  [apim.outbound]
    ├─ AoaiClient.chat  [aoai_client]                            agent <this>, model
    │    └─▶ APIM /openai/*  [apim.aoai]                         global, model, calling agent
    ▼ reply over Service Bus
  supervisor aggregation: AoaiClient.chat  [aoai_client]         agent supervisor, model
-        └─▶ APIM /openai/*  [apim.aoai]                         global, model, calling agent
+   │    └─▶ APIM /openai/*  [apim.aoai]                         global, model, calling agent
+   ▼ answer moderated (APIM /content-safety), stored (APIM /tables), polled by the SPA
+
+ every APIM facade  [apim.outbound]   global, route *:<facade> (before validate-jwt);
+                                      calling agent from the token's azp/appid (after it)
 ```
 
 A global kill matches at every point. Each in-process check is a call to
-`igm_kill_switch.enforce()` / `enforce_http()` against the replica's cached state.
+`igm_kill_switch.enforce()` / `enforce_http()` against the replica's cached state. The APIM
+points read the named value on every request, so they apply a change before the services do
+(up to `KILL_SWITCH_REFRESH_SECONDS` later).
 
 - **One source of truth**: the APIM named value `kill-switch-state`. APIM resolves it inside
   the policy on every request, so the gateway enforces a change as soon as ARM has applied it
@@ -173,7 +198,7 @@ State URLs can also be `file:///path` (local dev and drills; a missing file is t
 | --- | --- | --- |
 | `global` | `*` | Every governed call: user requests, LLM calls, delegations, tool calls. |
 | `agent` | `supervisor`, `hr`, `research`, `mcp` | The agent serving requests, receiving delegated work, calling models and calling tools. Other agents keep running. |
-| `route` | `<source>:<target>` | One path. Delegation: `supervisor:hr`. Tool: `hr:ai_search`. Either side may be `*`: `*:web_search` stops the tool for every caller, and `supervisor:*` stops all delegation. `*:*` is refused; use `global`. |
+| `route` | `<source>:<target>` | One path. Delegation: `supervisor:hr`. Tool: `hr:ai_search`. Either side may be `*`: `*:web_search` stops the tool for every caller, and `supervisor:*` stops all delegation. `*:supervisor` stops the supervisor's inbox worker (queued user requests; the worker checks `gateway:supervisor`) but not the POST. `*:mcp` stops every call to the MCP server at APIM `/mcp`. The APIM outbound facades also check `*:<facade>` (`content-safety`, `keyvault`, `tables`, `blob`, `search`, `foundry`, `mcp`), but the CLI accepts only `*:mcp` of those (see [Limitations](#limitations-and-open-items)). `*:*` is refused; use `global`. |
 | `model` | deployment: `gpt-5-mini`, `text-embedding-3-small`, `gpt-4.1-mini` | Every call to that model, by any agent. No automatic fallback: no paired model is approved yet (`fallback: null` in the manifest). |
 
 Matching rules are in [`igm_kill_switch/state.py`](igm_kill_switch/state.py)
@@ -192,11 +217,12 @@ listed agent or tool (or `*`).
 
 | Point | Where | Checks | When killed |
 | --- | --- | --- | --- |
-| `apim.agent_facade` | APIM `/supervisor/*` ([`agent.xml`](../../infra/modules/apim/policies/agent.xml)), before JWT validation (`ksAgent=supervisor`) | global, agent `supervisor` | 503, `X-IGM-Kill-Switch: engaged`, `Retry-After: 300`, body `{"error": "Service disabled", "requestId": "..."}` |
+| `apim.agent_facade` | APIM `/supervisor/*` ([`agent.xml`](../../infra/modules/apim/policies/agent.xml)), before JWT validation (`ksAgent=supervisor`): the POST and every poll `GET /a2a/tasks/{id}` | global, agent `supervisor` | 503, `X-IGM-Kill-Switch: engaged`, `Retry-After: 300`, body `{"error": "Service disabled", "requestId": "..."}` |
 | `apim.aoai` | APIM `/openai/*` ([`aoai.xml`](../../infra/modules/apim/policies/aoai.xml)): before JWT (global, model from `/deployments/<name>/`) and again after it and the `Agent` role check (calling agent: the token's `azp`/`appid` looked up in `kill-switch-agent-ids`) | global, model, agent | 503, same headers and body |
-| `a2a_tasks` | `agent_app` `POST /a2a/tasks`, after the gateway token, user token and rate limit checks, inside the conversation turn | global, agent (this) | 503 `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}`, `X-IGM-Kill-Switch`, `Retry-After: 300`, `X-Turn-Id`; turn outcome `killed` |
+| `apim.outbound` | APIM outbound facades `/content-safety`, `/keyvault`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp` ([`passthrough.xml`](../../infra/modules/apim/policies/passthrough.xml), one API per facade in [`infra/apim_outbound.tf`](../../infra/apim_outbound.tf)): before JWT validation (global, route `*:<facade>`) and again after it and the caller allow-list (calling agent from `azp`/`appid`; the route is checked again too) | global, route `*:<facade>`, agent | 503, same headers and body as `apim.agent_facade`; the calling service gets an HTTP error from that backend (see below) |
+| `a2a_tasks` | `agent_app` `POST /a2a/tasks` (the supervisor only, `accept_tasks=True`), after the gateway token, user token and rate limit checks, inside the conversation turn, before input moderation and queuing | global, agent (this) | 503 `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}`, `X-IGM-Kill-Switch`, `Retry-After: 300`, `X-Turn-Id`; nothing is queued; turn outcome `killed` |
 | `fan_out` | `WorkflowOrchestrator.fan_out`, per target, after the delegation policy, before publishing | agent (target), route `supervisor:<target>` | target reported as an error ("Disabled by kill switch (agent:hr, incident ...)"); nothing is published for it |
-| `agent_worker` | `AgentWorker._process`, after the stale check, before authorization | agent (this), route `<task.source>:<this>` | error reply, message completed (not dead-lettered), `agent.tasks` outcome `killed`, span attribute `kill_switch.blocked` |
+| `agent_worker` | `AgentWorker._process`, after the stale check, before authorization, in every worker: the specialists' and the supervisor's `InboxWorker` (subscription `supervisor-inbox`). Each worker has an explicit agent name (`AgentWorker(..., agent=...)`; the inbox worker is `supervisor`, not its subscription name), used for the kill switch, its task token key and the delegation check | agent (this), route `<task.source>:<this>` (`gateway:supervisor` for the inbox) | Specialist: error reply with outcome `killed`, message completed (not dead-lettered), `agent.tasks` outcome `killed`, span attribute `kill_switch.blocked`. Inbox worker: the task is stored `failed` with "This assistant is temporarily unavailable. Please try again later." (`KILLED_MESSAGE`), turn outcome `killed`; the handler is not run |
 | `aoai_client` | `AoaiClient.chat` / `embed`, in every agent | agent (this), model (`chat_deployment` / `embedding_deployment`) | `KillSwitchEngaged` raised; no HTTP call is made |
 | `mcp_client` | `McpClient.call_tool`, in the specialists | agent (this), route `<this>:<tool>` (`*:<tool>` when `AGENT_ROLE` is unset) | `KillSwitchEngaged` raised; no HTTP call is made |
 | `mcp.tools_call` | MCP `POST /tools/call`, after user token validation and rate limit, before Content Safety | agent `mcp`, route `*:<tool>` | 503, same body as `a2a_tasks` (no turn header) |
@@ -209,18 +235,42 @@ which Terraform sets on every container app (`each.key` for the three agents, `m
 server) and `docker-compose.yml` sets locally; without it the agent app falls back to its card
 name.
 
+The `apim.outbound` route is always `*:<facade>`: APIM does not know the caller as a route
+source, so only route kills with source `*` match there. The calling agent is looked up in
+`kill-switch-agent-ids`, which holds the four managed identities: an agent kill therefore also
+stops that identity's calls through the facades (for example `agent mcp` stops MCP's `/search`,
+`/blob`, `/keyvault`, `/content-safety` and `/foundry` calls at APIM). `/mcp` is called with
+the user's OBO token, whose `azp` is the shared agents app, not an agent identity, so at `/mcp`
+only global and `*:mcp` apply; agent kills of the specialists are enforced before the call
+(`mcp_client`) and `agent mcp` in MCP (`mcp.tools_call`). A refused facade call is a 503 from
+that backend to the service, which handles it as it handles that backend failing: Key Vault
+(sealing at intake) and the task store make the POST answer 503 ("I encountered an issue ...");
+a Content Safety refusal raises in the supervisor (HTTP 500 on the POST); in a worker, Key Vault
+refusals make the task unauthorized (error reply, dead-lettered).
+
 A request already in progress is checked again at the next point it reaches. How far that
 stops it depends on what the code around the point does with the refusal:
 
-- `agent_app` turns a `KillSwitchEngaged` raised by the handler into the same 503 (outcome
-  `killed`).
+- The inbox worker turns a `KillSwitchEngaged` raised by the supervisor's handler into a
+  `failed` task with `KILLED_MESSAGE` (outcome `killed`), like its own `agent_worker` check.
 - **But the supervisor's handler catches LLM errors itself.** Its routing call falls back to
   `hr` on any exception, and its aggregation call falls back to returning the raw specialist
-  answers ("Here are the results from the specialists: ..."). A model or supervisor kill that
-  takes effect after `a2a_tasks` therefore does not produce a 503: the request finishes with
-  whatever it can do, with `200` and turn outcome `completed`, and the refusals are in the
-  logs (`kill_switch_blocked`) and in the turn's envelope (`SecurityEvents`). New requests
-  are refused at `apim.agent_facade` / `a2a_tasks`.
+  answers ("Here are the results from the specialists: ..."). A model kill that takes effect
+  after the inbox worker's check therefore does not fail the task: it completes with whatever
+  it can do (turn outcome `completed`), and the refusals are in the logs
+  (`kill_switch_blocked`) and in the turn's envelope (`SecurityEvents`). New requests are
+  refused at `apim.agent_facade` / `a2a_tasks`.
+- **A global or `agent supervisor` kill also closes the supervisor's own facades** (`/tables`,
+  `/content-safety`, `/keyvault`), and APIM applies it before the replicas do. A task the inbox
+  worker refuses then cannot be stored as `failed`: the write to `/tables` is refused, the
+  message is not completed and Service Bus redelivers it until `max_delivery_count` (3) or the
+  5-minute TTL ends it (a redelivery after the release is processed normally, or answered as
+  expired once older than `TASK_MAX_AGE_SECONDS`). A task already running fails when its answer
+  is moderated or stored. Unless a redelivery finishes it, the task stays `submitted` or
+  `working` (a poll after the release reports it timed out once `TASK_RESULT_TIMEOUT_SECONDS`
+  have passed) and the turn has no `turn_completed` (its envelope says `incomplete`). Users see `Request failed: 503` from APIM on their polls while
+  the kill lasts. `KILLED_MESSAGE` is stored when the task store is still reachable, in
+  practice for `route *:supervisor`, which APIM's `/tables` facade does not match.
 - The specialists catch every exception in their handler and reply with `{"error": ...}`, so a
   killed tool or model there becomes a missing specialist result, never a crash. Such a task is
   counted in `agent.tasks` as `error`, not `killed`: only the `agent_worker` entry check records
@@ -233,11 +283,13 @@ what the turn's [audit envelope](../audit_envelope/README.md) records:
 
 | Kill | Refused at | User sees | Envelope |
 | --- | --- | --- | --- |
-| `global`, or `agent supervisor` | APIM, before the supervisor | `**Error:** Request failed: 503` (APIM's body has no `detail`) | None: the request never reaches the supervisor, so no turn starts (APIM's own request record still shows the 503) |
+| `global`, or `agent supervisor` | APIM, before the supervisor (the POST and every poll) | `**Error:** Request failed: 503` (APIM's body has no `detail`); a request already polling gets the same on its next poll | New requests: none, the request never reaches the supervisor, so no turn starts (APIM's own request record still shows the 503). Requests already queued or running: usually `incomplete` (see [Enforcement points](#enforcement-points)) |
 | Supervisor fails closed (state unreadable) | `a2a_tasks` | `**Error:** This assistant is temporarily disabled. Please try again later.` | `Outcome = killed` |
-| `agent hr` / `route supervisor:hr` (or `research`) | `fan_out` (or `agent_worker`) | An answer from the other specialist that mentions the error, if the router chose both; otherwise "I encountered an issue while processing your request. Please try again later." (HTTP 200) | `completed`, with the block events in `SecurityEvents` |
-| `model gpt-5-mini` | `aoai_client` in each agent (and `apim.aoai`) | Routing falls back to `hr`, HR's LLM call is refused, no result: "I encountered an issue ..." (200) | `completed`, block events |
-| `agent mcp`, `route *:<tool>`, `route hr:ai_search`, `model gpt-4.1-mini` | `mcp.tools_call`, `mcp_client`, `mcp.web_search` | The affected specialist replies with an error: partial answer or "I encountered an issue ..." (200) | `completed`, block events |
+| `route *:supervisor` | `agent_worker` in the inbox worker | `**Error:** This assistant is temporarily unavailable. Please try again later.` (the POST was accepted; the polled task is `failed`) | `Outcome = killed` |
+| `route *:<facade>` (`*:mcp` through the CLI) | `apim.outbound` | Depends on the backend: `*:mcp` stops every tool call (the specialists reply with errors: partial answer or "I encountered an issue ..."); a supervisor facade fails the POST or the task | `completed` with block events (MCP), or `error` / `incomplete` |
+| `agent hr` / `route supervisor:hr` (or `research`) | `fan_out` (or `agent_worker`) | An answer from the other specialist that mentions the error, if the router chose both; otherwise "I encountered an issue while processing your request. Please try again later." (a `completed` task) | `completed`, with the block events in `SecurityEvents` |
+| `model gpt-5-mini` | `aoai_client` in each agent (and `apim.aoai`) | Routing falls back to `hr`, HR's LLM call is refused, no result: "I encountered an issue ..." (`completed`) | `completed`, block events |
+| `agent mcp`, `route *:<tool>`, `route hr:ai_search`, `model gpt-4.1-mini` | `mcp.tools_call`, `mcp_client`, `mcp.web_search` (and, for `agent mcp`, MCP's calls through `apim.outbound`) | The affected specialist replies with an error: partial answer or "I encountered an issue ..." (`completed`) | `completed`, block events |
 
 ## Agent manifest
 
@@ -267,10 +319,17 @@ Current inventory:
 | --- | --- | --- | --- |
 | `gpt-5-mini` | chat | supervisor, hr, research | `apim.aoai`, `aoai_client` |
 | `text-embedding-3-small` | embedding | ingestion | `apim.aoai`, `aoai_client` |
-| `gpt-4.1-mini` | chat | mcp (Foundry web search agent, not through APIM) | `mcp.web_search` |
+| `gpt-4.1-mini` | chat | mcp (Foundry web search agent, not through `/openai`; the `/foundry` facade does not check models) | `mcp.web_search` |
 
 Tools: `ai_search` (Confidential), `web_search` (Public), `key_vault` (Restricted),
 `storage_docs` (Confidential), each checked at `mcp.tools_call` and `mcp_client`.
+
+The manifest has not been updated for the asynchronous intake and the APIM outbound facades: it
+does not list the facades (`content-safety`, `keyvault`, `tables`, `blob`, `search`, `foundry`)
+as route targets, nor `apim.outbound` or `supervisor.agent_worker` in any `enforced_at`, and the
+tool `backend` texts still say "direct" although MCP now reaches them through APIM. So the CLI
+refuses `engage route '*:keyvault'` ("Unknown route target 'keyvault'"); `*:mcp` and
+`*:supervisor` are accepted because `mcp` and `supervisor` are agents.
 
 The manifest is validated when it loads: agent IDs are unique, every model an agent uses is
 listed, each route sits under its source agent and targets a listed agent (delegation) or tool.
@@ -289,14 +348,17 @@ from this directory). `owner` is `TBD` everywhere; fill it in.
 The checks are calls into `igm_kill_switch` from shared code (see
 [Enforcement points](#enforcement-points)):
 
-- **Python**: `igm_shared` (`agent_app`, `message_bus`, `aoai_client`, `mcp_client`), the MCP
-  server and its `web_search` tool. With the Unified Audit Envelope (`backend/audit_envelope/`),
-  the `agent_app` checks run inside the conversation turn and set its outcome to `killed`.
+- **Python**: `igm_shared` (`agent_app`, `message_bus`, `task_intake`, `aoai_client`,
+  `mcp_client`), the MCP server and its `web_search` tool. With the Unified Audit Envelope
+  (`backend/audit_envelope/`), the `a2a_tasks` check runs inside the conversation turn and the
+  inbox worker's refusals close the deferred turn, both with outcome `killed`.
 - **Terraform**: `module "kill_switch"` in `infra/main.tf` (inputs: APIM name, ID and gateway
   URL, `sentinel_workspace_id` from `monitoring`, and `agent_client_ids`: the three agent
   identities plus `mcp`, which become `kill-switch-agent-ids`); the `igm-kill-switch` fragment
-  is included by `infra/modules/apim/policies/agent.xml` (once) and `aoai.xml` (twice);
-  `container_apps` sets `KILL_SWITCH_STATE_URL`
+  is included by `infra/modules/apim/policies/agent.xml` (once), `aoai.xml` (twice) and
+  `passthrough.xml` (twice, rendered for each of the seven outbound facades by
+  `infra/apim_outbound.tf` with `route` = the facade path and `kill_switch_fragment` =
+  `module.kill_switch.fragment_name`); `container_apps` sets `KILL_SWITCH_STATE_URL`
   (`https://apim-igmpilot.azure-api.net/governance/kill-switch`), `KILL_SWITCH_TOKEN_SCOPE`
   (`api://igm-pilot-agents/.default`) and `AGENT_ROLE` on all four apps; `identity` defines the
   `KillSwitch.Read` app role on the agents app and assigns it to the MCP identity
@@ -318,9 +380,10 @@ script, equivalent to `python -m igm_kill_switch`.
 Order matters: **Terraform before the images**. The images read the state from the governance
 API that Terraform creates, and fail closed (503 on everything) until they can.
 
-1. `make tf-apply`, or `bash infra/tf-script.sh --init --foreground` (unattended apply with the
-   environment's IDs; `--init` for a new module, log in `infra/tf-apply.log`). The
-   `module "kill_switch"` block creates:
+1. `make tf-plan` then `make tf-apply` (stage `STAGE`, default `dev`), or
+   `bash scripts/tf-script.sh --init --foreground` (unattended apply for `TF_STAGE`, default
+   `dev`; `--init` for a new module, log in `infra/tf-apply.log`). The `module "kill_switch"`
+   block creates:
    - the two named values (`kill-switch-state`, `kill-switch-agent-ids`);
    - the `igm-kill-switch` policy fragment;
    - the governance API (`/governance`, operation `GET /kill-switch`, no subscription key) and
@@ -328,14 +391,17 @@ API that Terraform creates, and fail closed (503 on everything) until they can.
    - three Sentinel scheduled rules and the saved search *Kill switch activity*.
 
    The `identity` module adds `KillSwitch.Read` for the MCP identity; the APIM module re-renders
-   `agent.xml` and `aoai.xml` with the fragment.
+   `agent.xml` and `aoai.xml` with the fragment, and `infra/apim_outbound.tf` renders
+   `passthrough.xml` for the outbound facades.
 
    The state starts empty (version 0). Terraform then ignores its value
    (`lifecycle { ignore_changes = [value] }`), so `terraform apply` never releases an engaged
    kill.
 
-2. Rebuild and roll out all four images (`make acr-build rollout`, then `make min-replicas`,
-   since `terraform apply` resets the specialists to 0 replicas), since `shared/` changed.
+2. Rebuild and roll out all four images (`make acr-build rollout`), since `shared/` changed.
+   Terraform keeps the three agents at one replica (`min_replicas = 1`: their work arrives on
+   Service Bus, which cannot wake a replica scaled to zero), so `make min-replicas` is no longer
+   needed after an apply.
 
 3. Check: `make kill-switch-status` shows version 0 and no kills, and no replica logs "Kill
    switch state could not be read" (see [Troubleshooting](#troubleshooting)).
@@ -463,7 +529,8 @@ including across the Service Bus hop, so they appear in the turn's audit envelop
 
 APIM writes a trace (`source igm-kill-switch`, severity error, message `Kill switch blocked
 <method> <path>: <scope>`, metadata `kill_switch_scope`) for every call it refuses. The
-specialist metric `agent.tasks` gains the outcome `killed`. Note that the existing "specialist
+specialist metric `agent.tasks` gains the outcome `killed` (recorded by every `AgentWorker`, so
+also by the supervisor's inbox worker, with agent `supervisor`). Note that the existing "specialist
 failures" alert counts it.
 
 Sentinel scheduled rules (in [`infra/modules/kill_switch/main.tf`](../../infra/modules/kill_switch/main.tf),
@@ -521,8 +588,10 @@ APIM named values:
 python -m pytest backend/tests/kill_switch -v      # or ./scripts/test.sh phase7 (check 7.1)
 ```
 
-Result: 128 passed, 0 skipped (2026-11-01). The whole backend suite (`pytest backend/tests`): 432 passed.
-No Azure access is needed: ARM, the governance endpoint and APIM are mocked.
+Result: 129 passed, 0 skipped (2026-11-11; 128 at deployment on 2026-11-01). The whole backend
+suite (`pytest backend/tests`): 464 passed. No Azure access is needed: ARM, the governance
+endpoint and APIM are mocked; Service Bus is replaced by the `FakeInbox` of
+`backend/tests/conftest.py` (POST, then the inbox worker drains the queue, then GET).
 
 | File | Tests | Covers |
 | --- | --- | --- |
@@ -530,17 +599,19 @@ No Azure access is needed: ARM, the governance endpoint and APIM are mocked.
 | `test_manifest.py` | 19 | The packaged manifest loads, schema file current, tools / delegation targets / deployments match the code, known and unknown targets, inconsistent manifests and unknown fields rejected |
 | `test_controller.py` | 17 | File and APIM stores (ETag conflicts and retries, long-running updates), operator identity, probes, `verify`, the CLI |
 | `test_enforcer.py` | 16 | Disabled, file state, caching, last good state, fail closed (stale, never read, invalid document), fail open, no retry inside the interval, evidence and block events, 503 mapping |
-| `test_choke_points.py` | 15 | Each service point: `a2a_tasks`, `aoai_client`, `mcp_client`, `fan_out`, `agent_worker`, `mcp.tools_call`, `mcp.web_search` |
+| `test_choke_points.py` | 16 | Each service point: `a2a_tasks` (killed: 503 and nothing queued), the inbox worker (a kill engaged after acceptance fails the task with "temporarily unavailable" without running the handler), `aoai_client`, `mcp_client`, `fan_out`, `agent_worker`, `mcp.tools_call`, `mcp.web_search` |
 | `test_audit_envelope.py` | 14 | The kill switch with the Unified Audit Envelope (below) |
 | `test_apim_policies.py` | 8 | Policy XML well-formed, fragment response, named values and variables, scopes match Python, encoding round trip, governance policy never includes the fragment |
 
 [`test_audit_envelope.py`](../tests/kill_switch/test_audit_envelope.py) covers the kill switch and the
 Unified Audit Envelope together:
 - **Killed turns**: a refused turn is recorded as `turn_completed` with outcome `killed`, under
-  the gateway's `X-Turn-Id`. This holds at entry, for global kills and for kills mid-request.
+  the gateway's `X-Turn-Id`. This holds at entry (`a2a_tasks`, 503), for global kills, and for
+  kills hit by the inbox worker (202, then a `failed` task; the worker logs `turn_completed`).
 - **Correct labels**: other outcomes are not mislabelled; content-safety blocks stay
-  `blocked_input` and crashes stay `error`. Kills at fan-out keep the turn `completed`
-  (the user still gets the supervisor's answer); their block events are in the envelope.
+  `blocked_input` and handler crashes stay `error` (the task is `failed`). Kills at fan-out keep
+  the turn `completed` (the user still gets the supervisor's answer); their block events are in
+  the envelope.
 - **Turn stamping**: every `kill_switch_blocked` event carries the turn ID, including at fan-out
   and across the Service Bus hop to a specialist. The envelope's `SecurityEvents` column
   therefore holds them.
@@ -555,7 +626,9 @@ Coverage:
 - the controller against a mocked ARM (ETag conflicts, long-running updates), probes and the CLI;
 - every choke point in the services;
 - the APIM policy files (well-formed XML, named values and variables). The fragment's C#
-  cannot run outside APIM.
+  cannot run outside APIM. The outbound facade policy is tested outside this folder, in
+  [`backend/tests/test_apim_outbound_policy.py`](../tests/test_apim_outbound_policy.py) (6
+  tests, including that the fragment is included before and after authentication).
 
 The rest of the backend suite (`pytest backend/tests`) still passes with the hooks in place.
 
@@ -570,8 +643,10 @@ the [drills](#drills) are the evidence for engaged kills.
 | Every MCP tool call answers 503; every HR and research answer is the supervisor's fallback ("I encountered an issue ..."); Sentinel raises *IGM: Kill switch failing closed*; MCP logs `Kill switch state could not be read: ... ManagedIdentityCredential ... (invalid_scope) 400` and then `kill_switch_blocked: Disabled by kill switch (global)` | **Incident 2026-11-01.** The MCP identity could not get a token for `api://igm-pilot-agents/.default`: the agents app requires assignment, the MCP identity belongs to the MCP app and held no role on it, so Entra refused the token (`invalid_scope`). Unable to read the state, the MCP server failed closed (synthetic global kill) | **Fixed 2026-11-02**: app role `KillSwitch.Read` (Application only) on the agents app, assigned to the MCP identity (`kill_switch_reader`, `mcp_kill_switch_reader` in [`infra/modules/identity/main.tf`](../../infra/modules/identity/main.tf)); `terraform apply`, then `make min-replicas`; no image change. Default access (`00000000-...`) was tried first and is refused by Entra for a service principal on an app that declares roles. `Agent` was not used because it would open `/openai`; MCP still gets 403 there. Stop-gap while fixing: `KILL_SWITCH_FAIL_MODE=open` on `ca-igmpilot-mcp` |
 | Any service refuses everything right after a deploy; logs `Kill switch state could not be read` | Images rolled out before `terraform apply` created the governance API, or the identity has no role on the agents app | Apply Terraform first (see [Deploy](#deploy)); check the identity holds `Agent` (agents) or `KillSwitch.Read` (MCP) |
 | `Kill switch state could not be read: ... 401` | Token audience not accepted by `governance.xml` (`api://igm-pilot-agents` or the agents app client ID), or `KILL_SWITCH_TOKEN_SCOPE` empty | Set `KILL_SWITCH_TOKEN_SCOPE=api://igm-pilot-agents/.default` |
-| Every APIM request through `/supervisor` and `/openai` errors, and every service fails closed a minute later | `kill-switch-state` holds a value that is not base64 JSON (edited by hand in the portal) | The CLI cannot read it either. Restore it in the portal or with `az apim nv update --named-value-id kill-switch-state --value <base64>`, for example to the empty state `eyJ2ZXJzaW9uIjowLCJ1cGRhdGVkX2F0IjoiIiwia2lsbHMiOltdfQ==` (this releases every kill: re-engage what is still needed) |
-| `engage` fails with `Unknown agent` / `Unknown model` / `Unknown route ...` | Target not in the manifest | Use a listed ID (`python -m igm_kill_switch manifest`), or add it to the manifest |
+| Every APIM request through `/supervisor`, `/openai` and the outbound facades errors (so the services also fail on Key Vault, Content Safety, the task store and MCP), and every service fails closed a minute later | `kill-switch-state` holds a value that is not base64 JSON (edited by hand in the portal) | The CLI cannot read it either. Restore it in the portal or with `az apim nv update --named-value-id kill-switch-state --value <base64>`, for example to the empty state `eyJ2ZXJzaW9uIjowLCJ1cGRhdGVkX2F0IjoiIiwia2lsbHMiOltdfQ==` (this releases every kill: re-engage what is still needed) |
+| `engage` fails with `Unknown agent` / `Unknown model` / `Unknown route ...` | Target not in the manifest; also every outbound facade except `mcp` (`*:keyvault`, `*:tables`, ...), which the manifest does not list yet | Use a listed ID (`python -m igm_kill_switch manifest`), or add it to the manifest (for a facade until then: `--manifest PATH` with a copy that lists it as a tool) |
+| The SPA shows "This assistant is temporarily unavailable. Please try again later." | The inbox worker refused a queued task (`route *:supervisor`, or a supervisor kill while the task store was still reachable) | Intended containment; `status` shows the kill |
+| After a global or `agent supervisor` kill, queued tasks never finish and their envelopes say `incomplete` | APIM also refuses the supervisor's `/tables` calls, so the inbox worker cannot store the result (see [Enforcement points](#enforcement-points)) | Expected; the users' polls get APIM's 503 meanwhile. Dead-lettered messages are in `supervisor-inbox` |
 | `error: State kept changing; try again` | Three ETag conflicts in a row (concurrent operators) | Run `status`, then repeat |
 | `verify`: `TimeoutError ... did not serve version N` | The governance endpoint is unreachable or serves an old version; or the operator token is refused (not assigned to the agents app) | Check `curl -H "Authorization: Bearer $(az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv)" https://apim-igmpilot.azure-api.net/governance/kill-switch` |
 | `verify`: probes `passed: false`, status 401 while expecting blocked | APIM has not applied the change yet, or the scope is not enforced at APIM | Re-run `verify`; check the scope is global, agent `supervisor` or a `gpt-5-mini` / `text-embedding-3-small` model |
@@ -597,19 +672,30 @@ the [drills](#drills) are the evidence for engaged kills.
   installs only `backend/shared`, and `import igm_shared` imports `agent_app`, which imports
   `igm_kill_switch`, so `ingest.py` fails to import there. Add
   `pip install -e backend/kill_switch` to that job (CI and `make install` already do).
-- **Mid-request kills in the supervisor degrade rather than stop.** Routing and aggregation
-  swallow LLM errors, so a supervisor or model kill that lands after `a2a_tasks` lets the
-  request finish with a fallback (see [Enforcement points](#enforcement-points)). The next
-  request is refused.
+- **Mid-request model kills in the supervisor degrade rather than stop.** Routing and
+  aggregation swallow LLM errors, so a model kill that lands after the inbox worker's check lets
+  the task finish with a fallback (see [Enforcement points](#enforcement-points)); so does
+  every later request while the model is killed (no entry point checks models).
 - **APIM-level refusals have no turn.** A request stopped by `apim.agent_facade` never reaches
   the supervisor, so it has no `turn_started` / `turn_completed` and no audit envelope; it is
   recorded by APIM's request log and the `Kill switch blocked` trace.
 - **Agent-specific tool routes (`hr:ai_search`) are enforced in the calling agent.** MCP cannot
   tell which agent called it (the OBO token's `azp` is the shared agents app). `*:<tool>` and
-  agent `mcp` are enforced in MCP itself.
+  agent `mcp` are enforced in MCP itself. For the same reason APIM's `/mcp` facade checks only
+  global and `*:mcp`.
+- **The outbound facades are not in the manifest.** Their route kills (`*:content-safety`,
+  `*:keyvault`, `*:tables`, `*:blob`, `*:search`, `*:foundry`) are enforced by APIM but refused
+  by the CLI; `verify` has no probes for them. Add them (and `apim.outbound`,
+  `supervisor.agent_worker`) to `agent_manifest.json`, with a schema and test update.
+- **Facade routes have no source.** APIM checks `*:<facade>`, so `hr:keyvault` would never
+  match there; stop one agent's backend calls with an agent kill.
+- **A supervisor or global kill strands queued tasks.** The inbox worker cannot store the
+  refusal through the closed `/tables` facade, so those turns end `incomplete` rather than
+  `killed` (see [Enforcement points](#enforcement-points)).
 - **The route source on the bus is taken from the message.** `<source>:<specialist>` is checked
   against `task.source`, which a forged message could change. Agent kills and `*:<specialist>`
-  do not depend on it.
+  do not depend on it. User requests queued by the supervisor carry `source = gateway`, which is
+  not a manifest agent, so `gateway:supervisor` cannot be engaged; use `*:supervisor`.
 - **No automatic triggering.** The Sentinel rules detect and evidence kills, but a human engages
   them. Automatic containment (Sentinel → Logic App → this CLI or the ARM call), the authority
   matrix and separation of duties for global kills are next steps (agenda items 3 and 5, design

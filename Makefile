@@ -7,6 +7,24 @@ TAG ?= latest
 FRONTEND_STORAGE ?= stigmpilotweb
 BACKEND := backend
 AGENTS := supervisor specialist_hr specialist_research
+# Terraform stage (make tf-plan STAGE=staging), all in infra/env/$(STAGE)/:
+#   stage.tfvars         platform settings (committed)
+#   backend.hcl          where the platform state lives (committed)
+#   access.tfvars        access settings (committed)
+#   access-backend.hcl   where the access state lives (committed)
+#   members.tfvars       people: user object IDs (gitignored; access only)
+# Two configurations per stage: the platform (infra/, tf-* targets, also run
+# by CI/CD) and access (infra/access, access-* targets, operators only).
+STAGE ?= dev
+STAGE_DIR := env/$(STAGE)
+STAGE_VARS = -var-file=$(STAGE_DIR)/stage.tfvars
+ACCESS_VARS = -var-file=../$(STAGE_DIR)/access.tfvars -var-file=../$(STAGE_DIR)/members.tfvars
+# One Terraform data directory per stage, .terraform-<stage> (dev too), so a
+# stage can never plan against another stage's state. Relative to the
+# configuration: infra/.terraform-<stage> and infra/access/.terraform-<stage>.
+# Exported for every target that runs terraform, including make ingest.
+# Running terraform by hand: export TF_DATA_DIR=.terraform-<stage> first.
+export TF_DATA_DIR := .terraform-$(STAGE)
 
 .DEFAULT_GOAL := help
 
@@ -159,9 +177,15 @@ min-replicas: ## Keep 1 replica of each specialist (they pull from Service Bus; 
 kill-switch-status: ## Show engaged kills (APIM named value; needs az login)
 	cd $(BACKEND)/kill_switch && python -m igm_kill_switch status
 
+.PHONY: tf-init
+tf-init: ## terraform init for STAGE against its remote state (env/<stage>/backend.hcl)
+	@test -f infra/$(STAGE_DIR)/backend.hcl || { echo "infra/$(STAGE_DIR)/backend.hcl not found"; exit 1; }
+	terraform -chdir=infra init -input=false -backend-config=$(STAGE_DIR)/backend.hcl
+
 .PHONY: tf-plan
-tf-plan: ## terraform plan
-	terraform -chdir=infra plan
+tf-plan: ## terraform plan for STAGE (default dev), saved to infra/env/<stage>/<stage>.tfplan
+	@test -f infra/$(STAGE_DIR)/stage.tfvars || { echo "infra/$(STAGE_DIR)/stage.tfvars not found"; exit 1; }
+	terraform -chdir=infra plan $(STAGE_VARS) -out=$(STAGE_DIR)/$(STAGE).tfplan
 
 .PHONY: deploy-frontend
 deploy-frontend: frontend-build ## Build the SPA and upload it to the static website ($$web)
@@ -169,5 +193,26 @@ deploy-frontend: frontend-build ## Build the SPA and upload it to the static web
 		-s frontend/dist -d '$$web' --overwrite
 
 .PHONY: tf-apply
-tf-apply: ## terraform apply
-	terraform -chdir=infra apply
+tf-apply: ## Apply the plan saved by make tf-plan (same STAGE)
+	terraform -chdir=infra apply $(STAGE_DIR)/$(STAGE).tfplan
+
+# --- Access configuration (infra/access): operators only, never CI ---
+.PHONY: access-init
+access-init: ## terraform init of infra/access for STAGE (env/<stage>/access-backend.hcl)
+	@test -f infra/$(STAGE_DIR)/access-backend.hcl || { echo "infra/$(STAGE_DIR)/access-backend.hcl not found"; exit 1; }
+	terraform -chdir=infra/access init -input=false -backend-config=../$(STAGE_DIR)/access-backend.hcl
+
+.PHONY: access-plan
+access-plan: ## Plan who may do what for STAGE, saved to infra/env/<stage>/<stage>-access.tfplan
+	@test -f infra/$(STAGE_DIR)/access.tfvars || { echo "infra/$(STAGE_DIR)/access.tfvars not found"; exit 1; }
+	@test -f infra/$(STAGE_DIR)/members.tfvars || { \
+		echo "infra/$(STAGE_DIR)/members.tfvars not found (copy env/members.tfvars.example)."; \
+		echo "Every member list is authoritative: without it the plan removes everyone."; exit 1; }
+	@test -n "$$GITHUB_TOKEN" || { \
+		echo "GITHUB_TOKEN not set (the GitHub environments and variables):"; \
+		echo "  gh auth login && export GITHUB_TOKEN=\$$(gh auth token)"; exit 1; }
+	terraform -chdir=infra/access plan $(ACCESS_VARS) -out=../$(STAGE_DIR)/$(STAGE)-access.tfplan
+
+.PHONY: access-apply
+access-apply: ## Apply the plan saved by make access-plan (same STAGE)
+	terraform -chdir=infra/access apply ../$(STAGE_DIR)/$(STAGE)-access.tfplan

@@ -27,14 +27,16 @@ variable "frontend_redirect_uris" { type = list(string) }
 variable "frontend_public_urls" { type = list(string) }
 variable "content_safety_id" { type = string }
 variable "preauthorize_azure_cli" { type = bool }
-# Users given the Agent app role to call APIM /openai directly (`make ingest`).
-variable "ingestion_user_ids" { type = list(string) }
+# Owners of the Entra objects this module creates (groups and service
+# principals; app registration owners are set by infra/access): the operators
+# and the CI apply identity. Explicit, so a CI run never makes itself the only
+# owner. Object IDs, from env/<stage>/stage.tfvars.
+variable "entra_owner_ids" { type = list(string) }
 
 variable "azure_ad_groups" {
   type = map(object({
     display_name = string
     description  = optional(string)
-    members      = optional(list(string))
   }))
   default = {}
 }
@@ -60,9 +62,10 @@ resource "azuread_application_registration" "agents" {
 resource "azuread_service_principal" "agents" {
   client_id = azuread_application_registration.agents.client_id
   # Only assigned principals get a token for the agents API (chatbot, /supervisor,
-  # /openai): agent users (agent_user_groups.tf), ingestion users, and app
-  # identities holding an app role. Other users in the tenant get AADSTS50105.
+  # /openai): agent users and ingestion users (assigned by infra/access), and
+  # app identities holding an app role. Other users get AADSTS50105.
   app_role_assignment_required = true
+  owners                       = var.entra_owner_ids
 }
 
 resource "azuread_application_identifier_uri" "agents" {
@@ -96,7 +99,8 @@ resource "azuread_app_role_assignment" "apim_gateway" {
 # --- Agent app role (-> APIM /openai) ---
 # APIM /openai admits only tokens carrying this role (policies/aoai.xml), so
 # users reach the LLM only through the agents. Holders: every agent's managed
-# identity, the GitHub deploy identity (github.tf) and `ingestion_user_ids`.
+# identity, and (assigned by infra/access) the GitHub deploy identity and the
+# ingestion users.
 resource "azuread_application_app_role" "agent" {
   application_id       = azuread_application_registration.agents.id
   role_id              = uuid()
@@ -121,15 +125,6 @@ resource "azuread_app_role_assignment" "agent_role" {
 moved {
   from = azuread_app_role_assignment.specialist_agent
   to   = azuread_app_role_assignment.agent_role
-}
-
-# People who run `make ingest` (embeddings through /openai with their own token).
-resource "azuread_app_role_assignment" "ingestion_user_agent" {
-  for_each = toset(var.ingestion_user_ids)
-
-  app_role_id         = azuread_application_app_role.agent.role_id
-  principal_object_id = each.value
-  resource_object_id  = azuread_service_principal.agents.object_id
 }
 
 # The MCP server polls the kill switch with a token for the agents app, which
@@ -163,6 +158,7 @@ resource "azuread_application_registration" "frontend" {
 
 resource "azuread_service_principal" "frontend" {
   client_id = azuread_application_registration.frontend.client_id
+  owners    = var.entra_owner_ids
 }
 
 # MSAL redirects back to window.location.origin after sign-in.
@@ -237,6 +233,7 @@ resource "azuread_application_identifier_uri" "mcp" {
 
 resource "azuread_service_principal" "mcp" {
   client_id = azuread_application_registration.mcp.client_id
+  owners    = var.entra_owner_ids
 }
 
 resource "azuread_application_permission_scope" "tool_access" {
@@ -279,9 +276,12 @@ resource "azuread_application_federated_identity_credential" "agent_obo" {
   subject        = each.value
 }
 
-# --- GitHub Actions Authentication ---
-# OIDC (workload identity federation) deploy identity: see github.tf.
-# Azure AD groups (defined below) grant RBAC roles to people.
+# --- GitHub Actions and people ---
+# The GitHub OIDC identities (deploy, plan, apply) and everything people may
+# do (group members, app role assignments, data-plane roles for operators) are
+# in infra/access, applied by an operator: CI never manages its own
+# identities or anyone's access. The Azure AD groups below are only created
+# here.
 
 # --- RBAC: Managed identities → Azure resources ---
 # No agent or MCP identity has an Azure OpenAI role: they call it only through
@@ -373,12 +373,9 @@ locals {
   specialists = toset([for k in keys(var.agent_principal_ids) : k if k != "supervisor"])
 }
 
-# The deployer creates the keys (data plane; the vault uses RBAC).
-resource "azurerm_role_assignment" "deployer_kv_crypto" {
-  scope                = var.key_vault_id
-  role_definition_name = "Key Vault Crypto Officer"
-  principal_id         = data.azurerm_client_config.current.object_id
-}
+# Whoever applies creates the keys (data plane; the vault uses RBAC): Key
+# Vault Crypto Officer for the operators and the CI apply identity is granted
+# by infra/access, not here.
 
 resource "azurerm_key_vault_key" "task_token" {
   for_each = toset(keys(var.agent_principal_ids))
@@ -389,7 +386,6 @@ resource "azurerm_key_vault_key" "task_token" {
   key_size     = 3072
   key_opts     = ["wrapKey", "unwrapKey"]
 
-  depends_on = [azurerm_role_assignment.deployer_kv_crypto]
 }
 
 # Supervisor: wrap with every specialist's key. (The built-in role also allows
@@ -408,35 +404,6 @@ resource "azurerm_role_assignment" "specialist_task_token" {
   scope                = azurerm_key_vault_key.task_token[each.key].resource_versionless_id
   role_definition_name = "Key Vault Crypto Service Encryption User"
   principal_id         = var.agent_principal_ids[each.key]
-}
-
-# Ingestion runs as the current user (`make ingest`): it uploads the sample
-# documents to the docs container, so it needs write access, not just read.
-resource "azurerm_role_assignment" "ingestion_storage" {
-  scope                = var.storage_docs_id
-  role_definition_name = "Storage Blob Data Contributor"
-  principal_id         = data.azurerm_client_config.current.object_id
-}
-
-# Ingestion with Entra auth (no SEARCH_API_KEY): create/update the index...
-resource "azurerm_role_assignment" "ingestion_search_service" {
-  scope                = var.search_service_id
-  role_definition_name = "Search Service Contributor"
-  principal_id         = data.azurerm_client_config.current.object_id
-}
-
-# ...and upload documents to it (Phase 6.10 reads the document count).
-resource "azurerm_role_assignment" "ingestion_search_data" {
-  scope                = var.search_service_id
-  role_definition_name = "Search Index Data Contributor"
-  principal_id         = data.azurerm_client_config.current.object_id
-}
-
-# Deployer -> frontend static website ($web), for `make deploy-frontend`.
-resource "azurerm_role_assignment" "deployer_frontend_storage" {
-  scope                = var.frontend_storage_id
-  role_definition_name = "Storage Blob Data Contributor"
-  principal_id         = data.azurerm_client_config.current.object_id
 }
 
 # APIM system managed identity -> Azure OpenAI: the only OpenAI role assignment
@@ -463,24 +430,24 @@ resource "azurerm_role_assignment" "mcp_acr" {
   principal_id         = var.mcp_principal_id
 }
 
+# Operators' data-plane roles (ingestion: docs blob and search; deployer: the
+# static website) are granted by infra/access.
+
 # --- Azure AD Groups for RBAC ---
-# Users added to these groups get Azure permissions assigned below.
-# When a team member runs the GitHub Actions workflow with device code login,
-# their Azure AD user identity is used, and Azure RBAC is evaluated against
-# their user account (or the groups they belong to).
+# People added to these groups (by infra/access) get the Azure permissions
+# assigned below, when they sign in as themselves (az login, the portal).
+# GitHub Actions never uses these: CI/CD signs in with its own OIDC
+# identities (infra/access/github.tf).
 
 resource "azuread_group" "env" {
   for_each         = var.azure_ad_groups
   display_name     = each.value.display_name
   description      = each.value.description != null ? each.value.description : "Access control group for ${each.key}"
-  owners           = [data.azurerm_client_config.current.object_id]
-  members          = each.value.members != null ? each.value.members : []
+  owners           = var.entra_owner_ids
   security_enabled = true
 }
 
 # Assign Contributor on the resource group to each Azure AD group.
-# Members of these groups will have Contributor permissions when they
-# authenticate via device code login in GitHub Actions.
 resource "azurerm_role_assignment" "env_group" {
   for_each = {
     for key, group in azuread_group.env : key => group
@@ -509,3 +476,26 @@ output "task_token_key_names" {
 output "mcp_app_id" { value = azuread_application_registration.mcp.client_id }
 output "mcp_app_id_uri" { value = "api://igm-pilot-mcp" }
 output "mcp_api_scope" { value = "api://igm-pilot-mcp/tool_access" }
+
+# Read by infra/access (remote state) to assign people and CI identities.
+output "access_targets" {
+  description = "Entra objects infra/access assigns people and CI identities to."
+  value = {
+    agents_sp_object_id = azuread_service_principal.agents.object_id
+    app_role_ids = {
+      user  = azuread_application_app_role.user.role_id
+      agent = azuread_application_app_role.agent.role_id
+    }
+    # App registration IDs (/applications/<object id>), for app owners.
+    application_ids = {
+      agents   = azuread_application_registration.agents.id
+      frontend = azuread_application_registration.frontend.id
+      mcp      = azuread_application_registration.mcp.id
+    }
+    group_ids = {
+      agent_users = { for k, g in azuread_group.agent_users : k => g.object_id }
+      documents   = { for k, g in azuread_group.documents : k => g.object_id }
+      env         = { for k, g in azuread_group.env : k => g.object_id }
+    }
+  }
+}
