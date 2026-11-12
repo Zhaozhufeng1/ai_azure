@@ -8,19 +8,15 @@
 # These are for *people*. The agents themselves are managed identities with
 # their own role assignments; they are never members of these groups.
 #
-# `members` is authoritative: a member added outside Terraform (portal, CLI) is
-# removed on the next apply, so access changes go through code review.
+# Who is a member, and the matching chatbot sign-in assignment (User role), is
+# managed by the access configuration (infra/access), applied by an operator:
+# CI may create and change these groups but never their membership.
 
 variable "agent_user_groups" {
   type = map(object({
     display_name = string
     description  = string
   }))
-}
-
-# Specialist -> user object IDs (az ad user show --id <upn> --query id -o tsv).
-variable "agent_user_group_members" {
-  type = map(list(string))
 }
 
 resource "azuread_group" "agent_users" {
@@ -32,14 +28,14 @@ resource "azuread_group" "agent_users" {
   mail_enabled            = false
   assignable_to_role      = false
   prevent_duplicate_names = true
-  owners                  = [data.azurerm_client_config.current.object_id]
-  members                 = lookup(var.agent_user_group_members, each.key, [])
+  # Explicit owners (operators and the CI apply identity), never "whoever runs
+  # Terraform". Members are not set here: infra/access manages them.
+  owners = var.entra_owner_ids
 }
 
 # The agents app requires assignment (main.tf), so every agent user is also
-# assigned to it to get a token for the chatbot. Assigned per user, not per
-# group: group assignment needs Entra ID P1. A user removed from every group
-# loses the assignment on the next apply.
+# assigned to it to get a token for the chatbot. The assignments themselves are
+# made by infra/access (one per member of any agent user group).
 #
 # Default access (the all-zeros role) is rejected because the app declares
 # roles ("Permission being assigned was not found on application"), so users
@@ -55,14 +51,6 @@ resource "azuread_application_app_role" "user" {
   lifecycle {
     ignore_changes = [role_id]
   }
-}
-
-resource "azuread_app_role_assignment" "agent_app_user" {
-  for_each = toset(flatten(values(var.agent_user_group_members)))
-
-  app_role_id         = azuread_application_app_role.user.role_id
-  principal_object_id = each.value
-  resource_object_id  = azuread_service_principal.agents.object_id
 }
 
 output "agent_user_group_ids" {

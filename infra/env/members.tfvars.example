@@ -1,0 +1,32 @@
+# People for one stage: input of the access configuration (infra/access).
+# Copy to env/<stage>/members.tfvars (gitignored, e.g. env/dev/members.tfvars)
+# and adjust; applied by an operator with `make access-plan` / `make access-apply`.
+# User object IDs: az ad user show --id <upn> --query id -o tsv
+#
+# Every list is authoritative: a member missing here is removed on apply.
+# operator_ids is required, so a missing file fails instead of removing everyone.
+
+# Operators: own the Entra objects, Key Vault Crypto Officer, and the data-plane
+# roles for `make ingest` and `make deploy-frontend`.
+operator_ids = ["00000000-0000-0000-0000-000000000000"]
+
+# Who may read restricted HR documents. Keys are the document groups
+# (variable "document_groups" of the platform configuration).
+document_group_members = {
+  "hr-admins"       = ["00000000-0000-0000-0000-000000000000"]
+  "people-managers" = []
+}
+
+# Who may use each specialist (DELEGATION_POLICY is built from these groups).
+# Each member is also given the User role, which the chatbot sign-in requires.
+agent_user_group_members = {
+  "hr"       = ["00000000-0000-0000-0000-000000000000"]
+  "research" = ["00000000-0000-0000-0000-000000000000"]
+}
+
+# Contributor on the resource group (groups developers, operators, admins).
+env_group_members = {}
+
+# Who may call APIM /openai directly (Agent app role), e.g. to run
+# `make ingest` locally. Everyone else reaches the LLM only through the agents.
+ingestion_user_ids = ["00000000-0000-0000-0000-000000000000"]

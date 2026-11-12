@@ -17,11 +17,10 @@ terraform {
     }
   }
 
-  # Configure a remote state backend before running in CI.
-  # backend "azurerm" {
-  #   resource_group_name  = "rg-igm-tfstate"
-  #   storage_account_name = "stigmtfstate"
-  #   container_name       = "tfstate"
-  #   key                  = "igm-pilot.tfstate"
-  # }
+  # Remote state, one blob per stage. Which account and key: the stage's
+  # env/<stage>/backend.hcl, passed at init (make tf-init STAGE=<stage>).
+  # The storage is created by infra/bootstrap/state-storage.sh, outside this
+  # configuration. Entra auth only (the accounts have no shared keys).
+  # Before 2026-11-10 the state was local (infra/terraform.tfstate).
+  backend "azurerm" {}
 }

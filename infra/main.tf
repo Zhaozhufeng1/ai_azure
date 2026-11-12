@@ -245,17 +245,13 @@ module "identity" {
     module.waf.frontdoor_endpoint,
     trimsuffix(module.core.frontend_storage_primary_web_endpoint, "/"),
   ]
-  content_safety_id           = module.core.content_safety_id
-  azure_ad_groups             = var.azure_ad_groups
-  document_groups             = var.document_groups
-  document_group_members      = var.document_group_members
-  agent_user_groups           = var.agent_user_groups
-  agent_user_group_members    = var.agent_user_group_members
-  ingestion_user_ids          = var.ingestion_user_ids
-  github_organization         = var.github_organization
-  github_repository           = var.github_repository
-  github_federated_identities = var.github_federated_identities
-  preauthorize_azure_cli      = var.preauthorize_azure_cli
+  content_safety_id      = module.core.content_safety_id
+  azure_ad_groups        = var.azure_ad_groups
+  document_groups        = var.document_groups
+  agent_user_groups      = var.agent_user_groups
+  preauthorize_azure_cli = var.preauthorize_azure_cli
+  # Members, user assignments and the GitHub identities: infra/access.
+  entra_owner_ids = var.entra_owner_ids
 }
 
 module "cost" {

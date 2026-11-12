@@ -1,0 +1,225 @@
+name: CD
+
+# Continuous deployment of main to dev, in order:
+#   1. checks   the CI jobs (ci.yml): lint, tests, fmt, validate
+#   2. plan     terraform plan against the remote state, saved as an artifact
+#   3. apply    the saved plan; only in a run started by hand with "apply"
+#               ticked (Actions > CD > Run workflow), never on a push
+#   4. deploy   images, Container Apps rollout and the SPA (deploy.yml)
+#
+# Applying is manual because GitHub offers required reviewers on a private
+# repository only with GitHub Enterprise: without them, the dev-infra
+# environment cannot make a push wait for approval. A push whose plan has
+# changes stops before the deploy (the new code may need them); read the plan
+# in the run summary, then run CD by hand with "apply". A push with no changes
+# deploys straight away.
+#
+# Only the reviewed plan is applied. If the state changed after the plan
+# (another apply), Terraform refuses the stale plan and the run fails: run it
+# again.
+#
+# One-time setup (see also ci.yml):
+#   - Remote state: infra/env/dev/backend.hcl (committed). The plan and apply
+#     identities need Storage Blob Data Contributor on the state container
+#     (STATE_PRINCIPALS in infra/bootstrap/state-storage.sh).
+#   - Stage settings: infra/env/dev/stage.tfvars (committed, reviewed in PRs).
+#   - Repository variable TF_PLAN_ENABLED = "true" once the identities and
+#     the dev-plan / dev-infra environments exist.
+#   - GitHub environment "dev-plan": AZURE_CLIENT_ID (infra/access output
+#     github_client_ids.plan), AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID.
+#   - GitHub environment "dev-infra", deployment branch main only: the same
+#     variables, AZURE_CLIENT_ID = github_client_ids.apply.
+#     That identity manages the platform: Azure resources and role assignments
+#     in the resource group, and the Entra objects it owns (Graph
+#     Application.ReadWrite.OwnedBy, Group.Create). It cannot change people's
+#     access or any CI identity: those are infra/access, applied by an operator.
+#   - GitHub environment "dev": AZURE_CLIENT_ID = github_client_ids.deploy, as
+#     for deploy.yml.
+#   - No secrets in any of them. All of the above is created by
+#     scripts/github-setup.sh (infra/access/github_settings.tf).
+#
+# Run by hand with skip_terraform when Terraform was applied by an operator
+# (no CI identities yet): it then only runs the checks and the deploy.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Apply the Terraform plan if it has changes (read it in the plan job summary first)'
+        type: boolean
+        default: false
+      skip_terraform:
+        description: 'Skip plan and apply (Terraform already applied by an operator)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write # OIDC sign-in for the called workflows and Terraform
+
+# One deployment at a time; a newer push waits instead of cancelling an apply.
+concurrency:
+  group: cd-dev
+  cancel-in-progress: false
+
+env:
+  TERRAFORM_VERSION: "1.17.0"
+
+jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
+    with:
+      skip_plan: true
+
+  plan:
+    name: Terraform plan (dev)
+    needs: checks
+    if: ${{ !inputs.skip_terraform }}
+    runs-on: ubuntu-latest
+    environment: dev-plan
+    concurrency:
+      group: tfstate-dev
+      cancel-in-progress: false
+    outputs:
+      has_changes: ${{ steps.plan.outputs.has_changes }}
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # Stage files: infra/env/<stage>/ (stage.tfvars, backend.hcl). No people: see infra/access.
+      STAGE: dev
+      TF_DATA_DIR: .terraform-dev # one data directory per stage, as locally
+      TF_IN_AUTOMATION: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Check Terraform in CI is enabled
+        if: ${{ vars.TF_PLAN_ENABLED != 'true' }}
+        run: |
+          echo "::error::Terraform in CI is not set up (TF_PLAN_ENABLED). Apply Terraform locally and run CD by hand with skip_terraform."
+          exit 1
+
+      - name: Init (remote state)
+        run: |
+          terraform -chdir=infra init -input=false \
+            -backend-config="env/${STAGE}/backend.hcl"
+          if ! grep -q '"type": "azurerm"' "infra/${TF_DATA_DIR}/terraform.tfstate"; then
+            echo "::error::No azurerm backend after init: check infra/versions.tf and env/${STAGE}/backend.hcl."
+            exit 1
+          fi
+
+      - name: Plan
+        id: plan
+        run: |
+          set +e
+          terraform -chdir=infra plan -input=false -no-color -lock-timeout=5m \
+            -var-file="env/${STAGE}/stage.tfvars" \
+            -detailed-exitcode -out=tfplan
+          code=$?
+          set -e
+          # 0 = no changes, 2 = changes, anything else = error.
+          if [ "$code" -eq 1 ] || [ "$code" -gt 2 ]; then exit "$code"; fi
+          echo "has_changes=$([ "$code" -eq 2 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          terraform -chdir=infra show -no-color tfplan > plan.txt
+
+      - name: Plan summary
+        if: always()
+        run: |
+          {
+            echo "## Terraform plan (dev)"
+            echo
+            grep -E '^(Plan:|No changes\.)' plan.txt 2>/dev/null || echo "No plan produced: see the Plan step."
+            echo
+            if [ "${{ steps.plan.outputs.has_changes }}" = "true" ] && [ "${{ inputs.apply }}" != "true" ]; then
+              echo "**Not applied, and the deploy is skipped.** Review the plan below, then run CD by hand (Actions > CD > Run workflow) with *apply* ticked."
+            fi
+            echo
+            echo '<details><summary>Full plan</summary>'
+            echo
+            echo '```'
+            head -c 60000 plan.txt 2>/dev/null || true
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The saved plan can hold sensitive values: keep it one day only.
+      - name: Upload the plan
+        if: steps.plan.outputs.has_changes == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ github.run_id }}
+          path: infra/tfplan
+          retention-days: 1
+          if-no-files-found: error
+
+  apply:
+    name: Terraform apply (dev)
+    needs: plan
+    # Only in a run started by hand with "apply" (see the header).
+    if: needs.plan.outputs.has_changes == 'true' && github.event_name == 'workflow_dispatch' && inputs.apply
+    runs-on: ubuntu-latest
+    environment: dev-infra # main only
+    concurrency:
+      group: tfstate-dev
+      cancel-in-progress: false
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      STAGE: dev
+      TF_DATA_DIR: .terraform-dev # one data directory per stage, as locally
+      TF_IN_AUTOMATION: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Download the reviewed plan
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan-${{ github.run_id }}
+          path: infra
+
+      - name: Init (remote state)
+        run: |
+          terraform -chdir=infra init -input=false \
+            -backend-config="env/${STAGE}/backend.hcl"
+          if ! grep -q '"type": "azurerm"' "infra/${TF_DATA_DIR}/terraform.tfstate"; then
+            echo "::error::No azurerm backend after init: check infra/versions.tf and env/${STAGE}/backend.hcl."
+            exit 1
+          fi
+
+      # A saved plan carries its variable values: no tfvars needed here.
+      - name: Apply
+        run: terraform -chdir=infra apply -input=false -no-color -lock-timeout=5m tfplan
+
+  deploy:
+    name: Deploy apps
+    needs: [checks, plan, apply]
+    # After a successful apply, when there was nothing to apply, or when
+    # Terraform was skipped. Not when the plan has changes left unapplied.
+    if: >-
+      ${{ always()
+          && needs.checks.result == 'success'
+          && (needs.plan.result == 'success' || needs.plan.result == 'skipped')
+          && (needs.apply.result == 'success'
+              || (needs.apply.result == 'skipped' && needs.plan.outputs.has_changes != 'true')) }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: dev
+      ingest: false

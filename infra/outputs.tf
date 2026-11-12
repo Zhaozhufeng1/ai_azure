@@ -82,11 +82,6 @@ output "mcp_api_scope" {
   value = module.identity.mcp_api_scope
 }
 
-output "github_deploy_client_id" {
-  description = "Set as the GitHub variable AZURE_CLIENT_ID for the deploy workflow (null unless github_organization/github_repository are set)."
-  value       = module.identity.github_deploy_client_id
-}
-
 output "document_group_ids" {
   description = "Manifest group name -> Entra group object ID (JSON). make ingest passes it as DOCUMENT_GROUP_IDS."
   value       = module.identity.document_group_ids
@@ -105,4 +100,17 @@ output "delegation_policy" {
 output "web_search_project_endpoint" {
   description = "Foundry project endpoint of the web search agent (MCP FOUNDRY_PROJECT_ENDPOINT)."
   value       = module.web_search.project_endpoint
+}
+
+# Read by infra/access through the remote state: where to assign people and
+# CI identities. No secrets.
+output "access_targets" {
+  description = "Entra objects and Azure resource IDs that infra/access assigns roles on."
+  value = merge(module.identity.access_targets, {
+    resource_group_id   = data.azurerm_resource_group.rg.id
+    key_vault_id        = module.core.key_vault_id
+    storage_docs_id     = module.core.storage_docs_id
+    frontend_storage_id = module.core.frontend_storage_id
+    search_service_id   = module.search.search_service_id
+  })
 }

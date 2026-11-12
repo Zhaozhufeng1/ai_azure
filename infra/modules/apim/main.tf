@@ -94,9 +94,8 @@ resource "azurerm_api_management_diagnostic" "appi" {
   backend_request {
     headers_to_log = ["X-Turn-Id", "X-Conversation-Id"]
   }
-  backend_response {}
-  frontend_request {}
-  frontend_response {}
+  # No backend_response / frontend_* blocks: empty ones log nothing and are
+  # not returned by Azure, so every plan would add them again.
 
   operation_name_format = "Url"
 }

@@ -98,7 +98,10 @@ resource "azurerm_container_app" "agent" {
   container_app_environment_id = azurerm_container_app_environment.env.id
   resource_group_name          = var.resource_group_name
   revision_mode                = "Single"
-  tags                         = var.tags
+  # Azure reports the environment's built-in profile; unset, every plan
+  # would try to clear it.
+  workload_profile_name = "Consumption"
+  tags                  = var.tags
 
   identity {
     type         = "UserAssigned"
@@ -280,7 +283,10 @@ resource "azurerm_container_app" "mcp" {
   container_app_environment_id = azurerm_container_app_environment.env.id
   resource_group_name          = var.resource_group_name
   revision_mode                = "Single"
-  tags                         = var.tags
+  # Azure reports the environment's built-in profile; unset, every plan
+  # would try to clear it.
+  workload_profile_name = "Consumption"
+  tags                  = var.tags
 
   identity {
     type         = "UserAssigned"

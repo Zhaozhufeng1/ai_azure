@@ -102,6 +102,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 
+# Terraform data directory of the stage under test (infra/.terraform-<stage>,
+# as the Makefile uses): 1.6 needs the providers `make tf-init` installed there.
+export TF_DATA_DIR="${TF_DATA_DIR:-.terraform-${STAGE:-dev}}"
+
 # Activate the repo's virtual environment so python3 is the one with the
 # backend dev dependencies (2.10 calls .venv/bin/python3 directly).
 if [ -f .venv/bin/activate ]; then
@@ -702,7 +706,7 @@ phase1() {
     # 1.6 Terraform validate
     # Validates the Terraform configuration is syntactically valid and
     # references are correct. Local only (no state, no Azure), but needs the
-    # providers from `terraform init` in infra/.
+    # providers from `make tf-init` (infra/.terraform-<stage>).
     check "1.6 Terraform validate" \
         terraform -chdir=infra validate
 

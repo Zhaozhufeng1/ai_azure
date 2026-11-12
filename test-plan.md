@@ -153,7 +153,7 @@ No APIM subscription key exists any more. The MCP tools call AI Search, Key Vaul
 
 **Deploy steps used for the 20:12 run** (repeat after infrastructure or code changes):
 
-1. `terraform -chdir=infra apply`: Entra groups (document and agent user groups, members from `infra/terraform.tfvars`), `DELEGATION_POLICY`, and the web search module (Foundry account `aif-igmpilot`, project `web-search`, `gpt-4.1-mini` deployment, Bing grounding resource and connection, custom agent-runner role for the MCP identity).
+1. `terraform -chdir=infra apply`: Entra groups (document and agent user groups, members from `infra/env/dev/members.tfvars`), `DELEGATION_POLICY`, and the web search module (Foundry account `aif-igmpilot`, project `web-search`, `gpt-4.1-mini` deployment, Bing grounding resource and connection, custom agent-runner role for the MCP identity).
 2. `make ingest`: writes the document ACLs with the group object IDs.
 3. `make acr-build`, `make rollout`, then `make min-replicas` (the apply resets hr/research to 0).
 4. `unset AGENT_TOKEN` (or sign in again) so the token carries the new groups, then `./scripts/test.sh phase6`. Optional: `APP_ONLY_TOKEN` (6.13), `SENTINEL_DRILL=1` (6.21), `LIMITED_TOKEN` (6.29), `OUTSIDER_TOKEN` (6.31).

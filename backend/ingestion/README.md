@@ -32,7 +32,8 @@ tool), so **until ingestion has run, HR questions fail** (Phase 6 checks 6.10 an
 3. upload_to_blob_storage load_manifest again, then per document:
                             ──► Blob Storage  hr-docs/<manifest path>
                                   metadata: document_id, title (percent-encoded), group_ids
-                                  (DefaultAzureCredential; skipped without STORAGE_DOCS_ENDPOINT)
+                                  (DefaultAzureCredential, Entra only; skipped without
+                                   STORAGE_DOCS_ENDPOINT)
 4. verify_index           ──► AI Search   GET /indexes/hr-docs/docs/$count   (> 0, else exit 1)
 ```
 
@@ -53,8 +54,8 @@ uploaded.
      worker thread (the credential is synchronous). There is no subscription key: APIM `/openai`
      admits the token only if it carries the `Agent` app role. Locally that is your `az login`
      user token (the Azure CLI is pre-authorized for the agents API), which has the role only if
-     your user object ID is in the Terraform variable `ingestion_user_ids` (sign in again after
-     the assignment so the token carries it); otherwise `/openai` returns 403. In the GitHub
+     your user object ID is in `ingestion_user_ids` of the access configuration (`infra/access`;
+     sign in again after the assignment so the token carries it); otherwise `/openai` returns 403. In the GitHub
      deploy workflow it is the deploy identity, which has the `Agent` role. The token is fetched
      once per run and passed as `AoaiClient(bearer_token=...)`; if it cannot be fetched, a warning
      is printed and every embedding fails (the run then exits 1, see below).
@@ -72,14 +73,19 @@ uploaded.
 3. **Upload blobs** (`upload_to_blob_storage`): to container `hr-docs` at `STORAGE_DOCS_ENDPOINT`
    (created if missing), blob name = manifest `path`, metadata `document_id`, `title`
    (percent-encoded: metadata travels as ASCII-only HTTP headers; `storage_docs` decodes it),
-   `group_ids` (comma-separated object IDs). Authenticates with `DefaultAzureCredential`. Skipped
-   if `STORAGE_DOCS_ENDPOINT` is not set.
+   `group_ids` (comma-separated object IDs). Authenticates with `DefaultAzureCredential` (Entra):
+   the docs account has shared key access disabled, so account keys, connection strings and
+   account SAS do not work. Skipped if `STORAGE_DOCS_ENDPOINT` is not set. (The container itself
+   is created by Terraform; the "create if missing" step is then a no-op.)
 4. **Verify** (`verify_index`): `GET /indexes/{index}/docs/$count`; prints the count and succeeds
    if it is above 0, otherwise exits 1 (also on an HTTP error or without `SEARCH_ENDPOINT`).
 
-Search authentication: `api-key: SEARCH_API_KEY` if set, otherwise an Entra token from
-`DefaultAzureCredential` (`az login` locally) for `https://search.azure.com/.default`. Ingestion
-talks to AI Search **directly**, not through APIM; embeddings go through APIM.
+Search authentication: `api-key: SEARCH_API_KEY` if set (the search service still allows key
+auth), otherwise an Entra token from `DefaultAzureCredential` (`az login` locally) for
+`https://search.azure.com/.default`. Ingestion talks to AI Search and Blob Storage **directly**
+(the services' own endpoints), not through APIM; only embeddings go through APIM (`/openai`). The
+APIM outbound facades `/search` and `/blob` exist for the MCP server and admit only the MCP
+managed identity, so ingestion cannot use them.
 
 ## CLI
 
@@ -144,11 +150,13 @@ Ingestion reads it as `DOCUMENT_GROUP_IDS` and stores the **object IDs** in Sear
 metadata; `public` is kept as is. A group name with no mapping stops ingestion (exit 1), because
 an ACL holding a name would silently match nobody.
 
-Membership is managed in Terraform (`document_group_members` in `infra/terraform.tfvars`, see
-`infra/terraform.tfvars.example`) and is authoritative: members added in the portal are removed on
-the next apply. A user's token picks up a new group at their next sign-in (new token). To add an
-ACL group: add it to `document_groups`, `terraform apply`, use its key in the manifest, then
-`make ingest`. These groups grant document access only, unlike `azure_ad_groups` (Contributor).
+Membership is managed by the access configuration (`infra/access`; `document_group_members` in
+`infra/env/dev/members.tfvars`, see `infra/env/members.tfvars.example`) and is authoritative:
+members added in the portal are removed on the next `make access-apply`. A user's token picks up
+a new group at their next sign-in (new token). To add an ACL group: add it to `document_groups`
+(platform configuration), `make tf-plan` and `make tf-apply`, add its members and
+`make access-plan` / `make access-apply`, use its key in the manifest, then `make ingest`. These
+groups grant document access only, unlike `azure_ad_groups` (Contributor).
 
 ## Prerequisites
 
@@ -159,29 +167,34 @@ Environment (exported, or filled from Terraform outputs by `make ingest`; see
 | --- | --- |
 | `SEARCH_ENDPOINT` | Required (e.g. `https://srch-igmpilot.search.windows.net`). |
 | `SEARCH_INDEX_NAME` | Optional, default `hr-docs`. |
-| `SEARCH_API_KEY` | Optional: admin key instead of Entra auth (the service allows both). |
+| `SEARCH_API_KEY` | Optional: admin key instead of Entra auth, for AI Search only (the service allows both; Storage has no key option). |
 | `APIM_BASE_URL`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Embeddings through APIM (token only, no subscription key). |
 | `API_AUDIENCE` | Scope of the token requested for APIM (`{API_AUDIENCE}/.default`). |
-| `STORAGE_DOCS_ENDPOINT` | Blob upload (e.g. `https://stigmpilotdocs.blob.core.windows.net/`). |
+| `STORAGE_DOCS_ENDPOINT` | Blob upload (e.g. `https://stigmpilotdocs.blob.core.windows.net/`; the account's own endpoint, not the APIM `/blob` facade the MCP server uses). |
 | `DOCUMENT_GROUP_IDS` | Required for the sample manifest: JSON map of group name → Entra object ID (Terraform output `document_group_ids`). Read from the environment directly, not through `Settings`. |
 
 Permissions for the identity running it (`az login`):
 
 - AI Search: **Search Service Contributor** (create the index) and **Search Index Data
-  Contributor** (upload). Terraform grants both to the deployer
-  (`ingestion_search_service`, `ingestion_search_data` in `infra/modules/identity`). Alternatively
-  set `SEARCH_API_KEY`
+  Contributor** (upload). The access configuration grants both to every operator
+  (`operator_ids`, `infra/access/people.tf`) and to the GitHub deploy identity
+  (`infra/access/github.tf`). Alternatively set `SEARCH_API_KEY`
   (`az search admin-key show --service-name srch-igmpilot -g rg-igm-architecture-design`).
-- Storage: **Storage Blob Data Contributor** on the docs account (`ingestion_storage`).
+- Storage: **Storage Blob Data Contributor** on the docs account (an operator role of the access
+  configuration: `operator_ids`; also held by the GitHub deploy identity). There is no key
+  alternative.
 - APIM `/openai`: a token with the `Agent` app role. For a user, add your object ID to
-  `ingestion_user_ids` in `infra/terraform.tfvars`, `terraform apply`, then sign in again
+  `ingestion_user_ids` in `infra/env/dev/members.tfvars`, `make access-plan` and
+  `make access-apply`, then sign in again
   (`az login`); in CI, the GitHub deploy identity already has it. A plain user token gets 403.
-- New role assignments can take a few minutes to apply after `terraform apply`.
+- New role assignments can take a few minutes to apply after `make access-apply`.
 - `--verify` needs read access only (Search Index Data Reader or the key).
 
 ## Run
 
-From the repository root (settings from the Terraform outputs):
+From the repository root (settings from the Terraform outputs of `STAGE`, default `dev`; run
+`make tf-init` once so the stage's data directory `infra/.terraform-<stage>` can read the remote
+state):
 
 ```bash
 make ingest
@@ -195,6 +208,7 @@ pip install -e ../shared
 pip install -e ../kill_switch
 pip install -r requirements.txt
 
+export TF_DATA_DIR=.terraform-dev   # relative to infra/ (terraform -chdir)
 export SEARCH_ENDPOINT="$(terraform -chdir=../../infra output -raw search_endpoint)"
 export APIM_BASE_URL="$(terraform -chdir=../../infra output -raw apim_gateway_url)"
 export STORAGE_DOCS_ENDPOINT="$(terraform -chdir=../../infra output -raw storage_docs_primary_blob_endpoint)"
@@ -213,4 +227,8 @@ python ingest.py --all
 - Ingestion calls no telemetry setup and runs outside any conversation turn, so it emits no
   turn IDs or Application Insights data of its own.
 - The GitHub deploy workflow's `ingest` job (`.github/workflows/deploy.yml`) runs
-  `python ingest.py --all` as the deploy identity, with the settings from repository variables.
+  `python ingest.py --all` as the deploy identity, with the settings from the GitHub environment's
+  variables (`SEARCH_ENDPOINT`, `APIM_BASE_URL`, `STORAGE_DOCS_ENDPOINT`, `DOCUMENT_GROUP_IDS`,
+  written by `infra/access/github_settings.tf` from the platform outputs: the services' own
+  endpoints). It runs when the workflow's `ingest` input is set: by default in a manual run, not
+  when CD (`cd.yml`) calls it.

@@ -73,12 +73,6 @@ variable "mcp_image" {
   default     = "crigmpilot.azurecr.io/mcp-server:latest"
 }
 
-variable "ingestion_user_ids" {
-  type        = list(string)
-  description = "Entra user object IDs that may call APIM /openai directly (the Agent app role), e.g. to run `make ingest` locally. Everyone else reaches the LLM only through the agents. Sign in again after a change."
-  default     = []
-}
-
 variable "agent_user_groups" {
   type = map(object({
     display_name = string
@@ -95,12 +89,6 @@ variable "agent_user_groups" {
       description  = "May use the research specialist agent (public web research)."
     }
   }
-}
-
-variable "agent_user_group_members" {
-  type        = map(list(string))
-  description = "Members of each agent user group: specialist -> user object IDs. Set in terraform.tfvars (see terraform.tfvars.example). Authoritative: members added outside Terraform are removed on apply."
-  default     = {}
 }
 
 variable "delegation_policy" {
@@ -132,35 +120,12 @@ variable "monthly_budget_amount" {
   default     = 500
 }
 
-variable "github_organization" {
-  type        = string
-  description = "GitHub organization name for workload identity federation."
-  default     = ""
-}
-
-variable "github_repository" {
-  type        = string
-  description = "GitHub repository name for workload identity federation."
-  default     = ""
-}
-
-variable "github_federated_identities" {
-  type = map(object({
-    repository  = string
-    environment = string
-    description = optional(string)
-  }))
-  description = "GitHub federated identity credentials for workload identity federation. Key is the credential name. Defaults are built dynamically from github_organization/github_repository."
-  default     = {}
-}
-
 variable "azure_ad_groups" {
   type = map(object({
     display_name = string
     description  = optional(string)
-    members      = optional(list(string))
   }))
-  description = "Azure AD groups for RBAC-based access control. Add users to these groups to grant them Azure permissions."
+  description = "Azure AD groups for RBAC-based access control (Contributor on the resource group). Members are set in infra/access (env_group_members)."
   default = {
     developers = {
       display_name = "igm-pilot-developers"
@@ -193,12 +158,6 @@ variable "document_groups" {
       description  = "Read access to manager HR documents (termination process)"
     }
   }
-}
-
-variable "document_group_members" {
-  type        = map(list(string))
-  description = "Members of each document group: group key -> user object IDs (az ad user show --id <upn> --query id -o tsv). Authoritative: members added outside Terraform are removed on apply."
-  default     = {}
 }
 
 variable "search_index_name" {
@@ -265,4 +224,9 @@ variable "key_vault_secret_policy" {
     condition     = can(tomap(jsondecode(var.key_vault_secret_policy)))
     error_message = "key_vault_secret_policy must be a JSON object."
   }
+}
+
+variable "entra_owner_ids" {
+  type        = list(string)
+  description = "Owners of the Entra groups and service principals this configuration creates: the operators and the CI apply identity (object IDs). Explicit, so a CI run never makes itself the only owner. Set in env/<stage>/stage.tfvars; the CI apply identity's ID comes from infra/access (output github_object_ids.apply)."
 }

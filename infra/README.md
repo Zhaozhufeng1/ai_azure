@@ -4,9 +4,13 @@ Provisions the **IGM Pilot** environment on Azure: a multi-agent chatbot (superv
 
 Resources are deployed into an **existing resource group** where the operator is **Owner**, so managed-identity role assignments can be created in scope. Entra objects (app registrations, app roles, groups) are created in the tenant.
 
-**Access is secretless:** no APIM subscription keys, no Azure OpenAI API keys (local auth disabled), no client secrets. Every hop is an Entra token: users' delegated tokens, managed-identity tokens, OBO tokens obtained through federated credentials, and GitHub OIDC for CI.
+**Access is secretless:** no APIM subscription keys, no Azure OpenAI API keys (local auth disabled), no storage account keys (shared key access disabled on all three accounts), no client secrets. Every hop is an Entra token: users' delegated tokens, managed-identity tokens, OBO tokens obtained through federated credentials, and GitHub OIDC for CI.
 
-**Deployment state (2026-11-02):** everything in this README is applied: the secretless change, the kill switch and the audit envelope on 2026-11-01, and the MCP `KillSwitch.Read` role fix on 2026-11-02.
+**Request flow is asynchronous:** the supervisor accepts a user request with `202 Accepted`, queues it on Service Bus and the client polls for the answer. Service Bus is in front of every agent (supervisor and specialists), and every outbound HTTP call of the agents and MCP goes through an APIM facade (see [Root resources](#root-resources-apim-facades)).
+
+**Two configurations per stage:** the platform (`infra/`, this README; plan and apply also run in CI/CD) and the access configuration (`infra/access`: people, CI identities, GitHub settings; operators only). See [Access configuration](#access-configuration).
+
+**Deployment state:** the secretless change, the kill switch and the audit envelope were applied on 2026-11-01, the MCP `KillSwitch.Read` fix on 2026-11-02, async intake / APIM outbound facades and keyless storage on 2026-11-10 (the storage migration file was then removed). The move to stages, remote state and `infra/access` is in progress: `infra/access_migration.tf` and `infra/access/imports_migration.tf` are still present (see [One-off migrations](#one-off-migrations)).
 
 ---
 
@@ -17,9 +21,9 @@ Resources are deployed into an **existing resource group** where the operator is
 - [Architecture overview](#architecture-overview)
 - [Identity and token flow](#identity-and-token-flow)
 - [Modules](#modules): [core](#core--foundational-services), [search](#search--ai-search), [ai](#ai--azure-openai-ai-foundry), [apim](#apim--api-management-governance-gateway), [messaging](#messaging--service-bus), [network](#network--virtual-network-and-private-connectivity), [container_apps](#container_apps--agent-runtime), [identity](#identity--entra-id-and-rbac), [web_search](#web_search--grounding-with-bing-search-foundry-agent), [waf](#waf--front-door-and-web-application-firewall), [monitoring](#monitoring--observability-alerting-and-siem), [cost](#cost--budget), [kill_switch](#kill_switch--kill-switch-apim-side-and-detection), [audit_envelope](#audit_envelope--unified-audit-envelope)
-- [Root resources (supervisor API facade)](#root-resources-supervisor-api-facade)
+- [Root resources (APIM facades)](#root-resources-apim-facades)
 - [Variables](#variables) and [Outputs](#outputs)
-- [Deploying](#deploying) (including [tf-script.sh](#tf-scriptsh)), [After apply](#after-apply), [Troubleshooting](#troubleshooting)
+- [Deploying](#deploying) (including [Access configuration](#access-configuration), [CI/CD](#cicd) and [tf-script.sh](#tf-scriptsh)), [After apply](#after-apply), [Troubleshooting](#troubleshooting)
 - [Object-level access control in AI Search](#object-level-access-control-in-ai-search)
 - [Limitations and tradeoffs](#limitations-and-tradeoffs)
 
@@ -29,23 +33,28 @@ Resources are deployed into an **existing resource group** where the operator is
 
 | Path | Content |
 |---|---|
-| `versions.tf` | Terraform and provider version constraints; remote backend (commented out) |
+| `versions.tf` | Terraform and provider version constraints; `backend "azurerm" {}` (configured per stage by `env/<stage>/backend.hcl`) |
+| `.terraform.lock.hcl` | Provider lock file, committed (CI must use the provider versions that wrote the state) |
 | `providers.tf` | `azurerm` (subscription from `subscription_id`), `azuread` (tenant from `tenant_id`) and `azapi` (both) providers |
 | `variables.tf` | Root variables (see [Variables](#variables)) |
 | `main.tf` | Module composition, plus the supervisor API facade in APIM (created after `container_apps` to know the ACA domain) |
+| `apim_outbound.tf` | The outbound APIM facades (`/content-safety`, `/keyvault`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp`) and the output `outbound_api_urls`. See [Root resources](#root-resources-apim-facades) |
 | `outputs.tf` | Root outputs (see [Outputs](#outputs)) |
-| `tf-script.sh` | Convenience wrapper: `terraform apply -auto-approve` (optionally after `terraform init`) with this environment's IDs (subscription, tenant, GitHub org/repo), in the background, logging to `tf-apply.log`. See [tf-script.sh](#tf-scriptsh) |
-| `tf-apply.log` | Output of the last `tf-script.sh` run (overwritten on every run) |
-| `terraform.tfvars.example` | Template for `terraform.tfvars` (gitignored): `document_group_members`, `agent_user_group_members`, `ingestion_user_ids` |
-| `modules/core` | Log Analytics, App Insights, Key Vault, Storage (docs + frontend), ACR, Content Safety |
+| `access_migration.tf` | One-off `removed` blocks for the move of people and CI identities to `infra/access`. See [One-off migrations](#one-off-migrations) |
+| `access/` | The access configuration (separate state, operators only): `github.tf`, `github_settings.tf`, `people.tf`, `main.tf`, `variables.tf`, `versions.tf`, and the gitignored one-off `imports_migration.tf`. See [Access configuration](#access-configuration) |
+| `env/<stage>/` | One folder per stage: `stage.tfvars` (platform settings), `backend.hcl` (where its state lives), `access.tfvars` and `access-backend.hcl` (access configuration), committed; `members.tfvars` (people, gitignored). `dev` is the pilot; `staging` and `prod` are templates. See [Apply](#apply) |
+| `bootstrap/state-storage.sh` | Creates the remote state storage (once per state account), outside this configuration. See [Apply](#apply) |
+| `env/members.tfvars.example` | Template for `env/<stage>/members.tfvars` (gitignored; was `infra/terraform.tfvars.example`): `operator_ids`, `document_group_members`, `agent_user_group_members`, `env_group_members`, `ingestion_user_ids` |
+| `../scripts/tf-script.sh` | Convenience wrapper (moved from `infra/` to `scripts/`): `terraform apply -auto-approve` (optionally after `terraform init`) for one stage (`TF_STAGE`, default `dev`), in the background, logging to `infra/tf-apply.log` (overwritten on every run, not committed). See [tf-script.sh](#tf-scriptsh) |
+| `modules/core` | Log Analytics, App Insights, Key Vault, Storage (docs, frontend, task state; keyless, `azapi`), the `supervisortasks` table, ACR, Content Safety |
 | `modules/search` | Azure AI Search |
 | `modules/ai` | Azure OpenAI account and model deployments |
 | `modules/web_search` | Web search for the MCP `web_search` tool: Foundry account + project, agent model deployment, Grounding with Bing Search resource and project connection, custom least-privilege role for the MCP identity (`azapi`) |
-| `modules/apim` | API Management, the `/openai` API, policies (`policies/*.xml`). No subscriptions |
-| `modules/messaging` | Service Bus namespace, topic, subscriptions, SQL filters |
+| `modules/apim` | API Management, the `/openai` API, policies (`policies/*.xml`, including `passthrough.xml` for the outbound facades defined in the root). No subscriptions |
+| `modules/messaging` | Service Bus namespace, topic, subscriptions (`hr`, `research`, `supervisor-replies`, `supervisor-inbox`), SQL filters |
 | `modules/network` | VNet, subnets, NSGs, private DNS zones, private endpoints |
 | `modules/container_apps` | Container Apps environment, agent and MCP apps, user-assigned identities, app settings (including the kill switch's `KILL_SWITCH_STATE_URL`, `KILL_SWITCH_TOKEN_SCOPE`, `AGENT_ROLE`) |
-| `modules/identity` | Entra app registrations, scopes, app roles (`Gateway`, `Agent`, `KillSwitch.Read`), federated credentials, task-token keys, RBAC (`main.tf`); document ACL groups (`document_groups.tf`); specialist user groups (`agent_user_groups.tf`); GitHub OIDC deploy identity (`github.tf`) |
+| `modules/identity` | Entra app registrations, scopes, app roles (`Gateway`, `Agent`, `KillSwitch.Read`), federated credentials, task-token keys, managed-identity RBAC, output `access_targets` (`main.tf`); document ACL groups (`document_groups.tf`); specialist user groups and the `User` app role (`agent_user_groups.tf`). Group members, people's role assignments and the GitHub identities are in `infra/access` (`github.tf` was removed from this module) |
 | `modules/waf` | Front Door Standard, WAF policy, routes, Front Door diagnostics |
 | `modules/monitoring` | Action group, metric/activity/log alerts, diagnostic settings, Sentinel and rules, saved searches, workbook, dashboard, query pack, availability tests |
 | `modules/cost` | Resource-group monthly budget |
@@ -56,11 +65,12 @@ Resources are deployed into an **existing resource group** where the operator is
 
 | Item | Value |
 |---|---|
-| Terraform | `>= 1.6.0` |
+| Terraform | `required_version = ">= 1.6.0"`, but the `removed` blocks in `access_migration.tf` (with `lifecycle { destroy = false }`) need 1.7 or later; `infra/access` requires `>= 1.7.0`. CI/CD pins 1.17.0, the version that writes the state: an older one cannot read it |
 | `hashicorp/azurerm` | `~> 3.110` (lock file: 3.117.1) |
 | `hashicorp/azuread` | `~> 2.50` (lock file: 2.53.1) |
-| `Azure/azapi` | `~> 2.0` (lock file: 2.13.0). Foundry projects and Bing grounding (`web_search`) and the custom Log Analytics table `IgmTurnEnvelope_CL` (`audit_envelope`), which azurerm 3.x does not cover |
-| State | Local (`terraform.tfstate`, git-ignored). A `backend "azurerm"` block is commented out in `versions.tf`; enable it before running in CI or with more than one operator |
+| `Azure/azapi` | `~> 2.0` (lock file: 2.13.0). Foundry projects and Bing grounding (`web_search`), the custom Log Analytics table `IgmTurnEnvelope_CL` (`audit_envelope`), and the three keyless storage accounts, the `hr-docs` container and the `supervisortasks` table (`core`), which azurerm 3.x does not cover (or cannot manage without account keys) |
+| `integrations/github` | `infra/access` only: `~> 6.6` (lock file: 6.13.0). Token from `GITHUB_TOKEN` |
+| State | Remote, `backend "azurerm" {}` in `versions.tf`, one blob per stage and configuration, Entra auth only (`use_azuread_auth = true`). Dev: account `stigmtfstate` (`rg-igm-tfstate`), container `tfstate`, keys `dev.tfstate` (platform) and `dev-access.tfstate` (access). Until 2026-11-10 the dev state was local. See [Apply](#apply) |
 
 ---
 
@@ -82,10 +92,18 @@ APIM (Consumption; outside the VNet, reaches backends on their public endpoints)
    │                  → X-Turn-Id (kept if valid, else new GUID) / X-Conversation-Id
    │                  (kept if valid, else blank) → client `baggage` deleted
    │                  ──► Supervisor container app
+   │                      POST /a2a/tasks → 202 Accepted, Location: tasks/{id}, Retry-After: 2
+   │                      GET  /a2a/tasks/{id} → status and answer (owner only, else 404)
    ├── /openai/*      [KS global, model in path] → validate-jwt (else 401)
    │                  → Agent app role (else 403) → [KS calling agent: azp → agent_id]
    │                  → APIM MI ──► Azure OpenAI
    │                  (local auth disabled; APIM's MI is the only OpenAI role holder)
+   ├── outbound facades (apim_outbound.tf, passthrough.xml), called by the agents and MCP:
+   │     /content-safety /keyvault /tables /blob /search /foundry /mcp
+   │                  [KS global, route *:<facade>] → validate-jwt for that backend's
+   │                  audience (else 401) → caller allow-list on azp/appid (else 403)
+   │                  → [KS calling agent] → caller's token forwarded UNCHANGED
+   │                  ──► the service's public endpoint (it authorizes the caller itself)
    └── /governance/kill-switch (GET)  validate-jwt → 200, JSON decoded from the named
                       value kill-switch-state (no fragment: readable while all is killed)
 
@@ -96,38 +114,59 @@ Operator: python -m igm_kill_switch engage|release ...  (az login; APIM Service 
        APIM reads it on every request; every service polls /governance/kill-switch
        (default every 5 s, own MI token) and fails closed when it cannot read it
 
-Container Apps environment (VNet-injected)
+Container Apps environment (VNet-injected; the three agents min 1 replica, MCP min 0)
    Supervisor (external ingress)
-      │  requires APIM's gateway token + a delegated user token on /a2a/tasks
-      │  kill switch checks: /a2a/tasks, fan-out per target, LLM and MCP clients
-      │  LLM routing/aggregation via APIM /openai/* with its own MI token (Agent app role)
-      │  delegation policy → OBO: user token → MCP token (federated MI, no secret)
-      │  one task per specialist: MCP token sealed with that specialist's Key Vault key
-      │  + W3C traceparent + turn baggage (the user's own token is never published)
+      │  POST /a2a/tasks: requires APIM's gateway token + a delegated user token;
+      │  rate limit, turn start, kill switch, input moderation (400 on block), then
+      │  OBO: user token → MCP token (federated MI, no secret), sealed with the
+      │  supervisor's own key (task-token-supervisor); task "submitted" in table
+      │  supervisortasks (st<prefix>state, via APIM /tables); TaskMessage published
+      │  (target = supervisor, message_type = request, session = task ID) → 202
       ▼
    Service Bus topic agent-tasks (Standard, public endpoint, RBAC per identity)
+      ├── sub: supervisor-inbox    (target = 'supervisor' AND message_type = 'request')
+      │                                                       ──► Supervisor inbox worker
       ├── sub: hr                  (target = 'hr')           ──► HR specialist
       ├── sub: research            (target = 'research')     ──► Research specialist
-      └── sub: supervisor-replies  (message_type = 'reply')  ──► Supervisor
+      └── sub: supervisor-replies  (message_type = 'reply')  ──► Supervisor (fan-out replies)
       ▼
-   HR / Research specialists (internal ingress; pull tasks from their subscription)
+   Supervisor inbox worker
+      │  drop requests older than TASK_MAX_AGE_SECONDS (task failed)
+      │  kill switch: agent supervisor, route gateway:supervisor (task failed, killed)
+      │  unseal the MCP token, mark the task "working"
+      │  kill switch checks: fan-out per target, LLM client
+      │  LLM routing/aggregation via APIM /openai/* with its own MI token (Agent app role)
+      │  delegation policy; one task per specialist: the same MCP token (no second OBO)
+      │  sealed with that specialist's Key Vault key + W3C traceparent + turn baggage
+      │  (the user's own token is never published)
+      │  answer moderated, task stored completed / failed, turn_completed logged
+      ▼
+   HR / Research specialists (internal ingress: /healthz and agent card only; no HTTP
+   task endpoint; pull tasks from their subscription)
       │  drop tasks older than TASK_MAX_AGE_SECONDS; unseal with own Key Vault key
       │  verify the MCP token (delegated); caller identity and groups come from it
       │  delegation policy checked again; kill switch (agent, route <source>:<this>)
-      │  MCP called with that token
+      │  MCP called with that token through APIM /mcp
       │  LLM via APIM /openai/* with the specialist's own MI token (Agent app role)
       ▼
-   MCP server (internal ingress; accepts only MCP-audience tokens)
+   MCP server (external ingress, reached through APIM /mcp; accepts only MCP-audience tokens)
       │  kill switch: agent mcp, route *:<tool>, web search model (KillSwitch.Read token)
-      │  tools call each service directly with the MCP MI (no APIM, no key; private endpoints)
-      ├── ai_search    ──► AI Search, index hr-docs only    (filtered by the caller's group_ids)
-      ├── key_vault    ──► Key Vault, policy secrets only  (filtered by KEY_VAULT_SECRET_POLICY)
-      ├── storage_docs ──► Blob Storage, hr-docs container (filtered by the caller's group_ids)
-      └── web_search   ──► Foundry project web-search (aif-<prefix>; MCP MI, custom agent-runner role)
+      │  tools call each service through its APIM facade with the MCP MI token (no key)
+      ├── ai_search    ──► /search  → AI Search, index hr-docs only    (filtered by the caller's group_ids)
+      ├── key_vault    ──► /keyvault → Key Vault, policy secrets only  (filtered by KEY_VAULT_SECRET_POLICY)
+      ├── storage_docs ──► /blob    → Blob Storage, hr-docs container (filtered by the caller's group_ids)
+      └── web_search   ──► /foundry → Foundry project web-search (aif-<prefix>; MCP MI, custom agent-runner role)
                            agent igm-pilot-web-search ──► Grounding with Bing Search (bing-<prefix>) ──► internet
 
-Content Safety: supervisor, specialists and MCP call it directly with their managed
-identities (custom subdomain cs-<prefix>); moderation fails closed if auth fails.
+SPA: POST, then polls GET /supervisor/a2a/tasks/{id} (Retry-After, backoff ×1.5 capped
+at 5 s, gives up after 6 minutes). A task still pending after TASK_RESULT_TIMEOUT_SECONDS
+(default 600) is reported failed.
+
+Content Safety (custom subdomain cs-<prefix>): the supervisor (prompt, answer) and MCP (tool
+input) call it through APIM /content-safety with their managed identities; moderation fails
+closed if auth fails. The specialists hold the role and are on the caller list, but do not call it.
+Task-token keys: through APIM /keyvault. Not through APIM: Service Bus (AMQP), Entra token
+requests, telemetry (Application Insights).
 
 Telemetry: every app exports traces, logs and metrics to Application Insights
 (workspace-based → Log Analytics), where Azure Monitor alerts, the workbook and
@@ -150,15 +189,17 @@ Audit envelope (ACA job caj-<prefix>-turn-curator, cron */10, identity id-<prefi
 ```
 core ──┬──► apim (App Insights ID and instrumentation key for the logger)
        ├──► network (Key Vault, docs storage, ACR IDs for private endpoints; Log Analytics)
-       ├──► container_apps (Log Analytics, App Insights, Content Safety endpoint, KV URL, docs endpoint)
-       ├──► identity (Key Vault, docs/frontend storage, ACR, Content Safety IDs for RBAC; site URL)
+       ├──► container_apps (Log Analytics, App Insights, task table name)
+       ├──► identity (Key Vault, docs/frontend/state storage, task table, ACR, Content Safety IDs for RBAC; site URL)
        ├──► waf (Log Analytics, static website host as SPA origin)
        ├──► monitoring (resource IDs for diagnostics and alerts)
        └──► cost (via the resource group ID)
-search ────► network (PE), identity (RBAC), container_apps, monitoring
-ai ────────► apim (AOAI endpoint), network (PE), identity (RBAC), container_apps (deployment names), monitoring
-messaging ─► container_apps (namespace, topic), identity (topic/subscription IDs), monitoring (namespace ID)
-apim ──────► waf (gateway URL), container_apps (gateway URL; also KILL_SWITCH_STATE_URL), identity (APIM principal ID), monitoring
+search ────► network (PE), identity (RBAC), monitoring, root apim_outbound.tf (/search backend)
+ai ────────► apim (AOAI endpoint), network (PE), identity (RBAC), monitoring
+             (deployment names reach container_apps from root variables, not from ai)
+messaging ─► container_apps (namespace, topic, inbox subscription name), identity (topic/subscription/inbox IDs), monitoring (namespace ID)
+apim ──────► waf (gateway URL), container_apps (gateway URL: every outbound endpoint is a
+             facade URL built from it, plus KILL_SWITCH_STATE_URL), identity (APIM principal ID), monitoring
 network ───► container_apps (ACA subnet)
 container_apps ◄──► identity   (MI principal IDs ──►; app client IDs, MCP scope, Gateway role, task-token keys,
                                 agent user group IDs via the root DELEGATION_POLICY ◄──)
@@ -173,9 +214,12 @@ ai ────────────► audit_envelope (OpenAI account ID for
 container_apps ► audit_envelope (ACA environment ID for the curator job; depends_on, since its
                                  per-app diagnostic settings name ca-<prefix>-<app> directly)
 waf ───────────► identity      (Front Door URL for SPA redirect URIs), monitoring (profile ID)
+core, search, web_search, container_apps, identity, kill_switch, apim
+               ──► root apim_outbound.tf (backend URLs, caller client IDs, audiences, fragment, APIM name)
+identity ──────► root output access_targets ──► infra/access (remote state)
 ```
 
-Terraform resolves cross-references per resource, so the two-way module links do not form cycles. `KILL_SWITCH_STATE_URL` is built in the root from `module.apim.gateway_url` (`<gateway>/governance/kill-switch`, the same value as the `kill_switch` output `state_url`), so `container_apps` does not wait for the kill switch module.
+Terraform resolves cross-references per resource, so the two-way module links do not form cycles. `KILL_SWITCH_STATE_URL` is built in the root from `module.apim.gateway_url` (`<gateway>/governance/kill-switch`, the same value as the `kill_switch` output `state_url`), so `container_apps` does not wait for the kill switch module. The facade URLs passed to `container_apps` (`<gateway>/keyvault`, `<gateway>/mcp`, ...) are built the same way, from the gateway URL, not from the facade resources.
 
 ---
 
@@ -185,43 +229,53 @@ Terraform resolves cross-references per resource, so the two-way module links do
  1. SPA signs the user in (MSAL) and gets a delegated token:
     aud = agents app (api://igm-pilot-agents or its client ID; v2 tokens carry the client ID),
     scp = agent_access, with the user's oid and security-group IDs (groups claim).
-    The agents app requires assignment: only assigned users (agent_user_group_members,
-    ingestion_user_ids) get this token; others get AADSTS50105.
+    The agents app requires assignment: only assigned users get this token (the User app
+    role for agent_user_group_members, the Agent role for ingestion_user_ids; both assigned
+    by infra/access); others get AADSTS50105.
  2. SPA → Front Door → APIM /supervisor/a2a/tasks with Authorization: Bearer <user token>.
  3. APIM (agent.xml) validate-jwt (issuer, audience, expiry). Sets X-User-Id from oid and
     X-Gateway-Authorization: Bearer <APIM managed identity token for the agents app>.
- 4. Supervisor accepts /a2a/tasks only with both tokens: the gateway token must carry the
-    Gateway app role; the Authorization token must be a delegated user token (scp).
-    Identity comes from the token, never from the request body. Its own LLM calls go to
-    APIM /openai/* with its managed identity token (Agent app role), not the user's token.
- 5. Supervisor checks the delegation policy and exchanges the user token (OBO) for an MCP
-    token; its managed identity signs in as the agents app through a federated identity
-    credential (no secret). A failed exchange is an error. For each specialist it seals the
-    MCP token (AES-256-GCM; the AES key wrapped with that specialist's Key Vault RSA key,
-    task-token-<name>) and publishes it with the traceparent. The user's agents token is
-    never published.
- 6. Specialist drops tasks older than TASK_MAX_AGE_SECONDS, unseals the token with its own
+ 4. Supervisor accepts POST /a2a/tasks only with both tokens: the gateway token must carry
+    the Gateway app role; the Authorization token must be a delegated user token (scp).
+    Identity comes from the token, never from the request body. GET /a2a/tasks/{id} needs
+    the same tokens and returns the task only to the user who submitted it (others: 404).
+ 5. Intake: the supervisor exchanges the user token (OBO) for an MCP token; its managed
+    identity signs in as the agents app through a federated identity credential (no
+    secret). A failed exchange is an error. It seals the MCP token with its own key
+    (task-token-supervisor), records the task in the task table (its MI token for
+    storage, through APIM /tables) and publishes it to supervisor-inbox, then answers 202.
+ 6. Inbox worker (supervisor): unseals with its own key, checks the delegation policy and,
+    for each specialist, seals the same MCP token again (AES-256-GCM; the AES key wrapped
+    with that specialist's Key Vault RSA key, task-token-<name>, through APIM /keyvault)
+    and publishes it with the traceparent. No second OBO. The user's agents token is never
+    published. Its own LLM calls go to APIM /openai/* with its managed identity token
+    (Agent app role), not the user's token.
+ 7. Specialist drops tasks older than TASK_MAX_AGE_SECONDS, unseals the token with its own
     key, verifies it (MCP audience, delegated), takes caller identity and groups from its
     claims and re-checks the delegation policy. Rejected tasks get an "Unauthorized" reply
     and are dead-lettered (the token stays sealed there).
- 7. Specialist calls MCP with that token, and APIM /openai/* with its own managed identity
-    token (Agent app role), not a user token.
- 8. MCP validates the MCP-audience token and filters search/storage results (and key_vault
+ 8. Specialist calls MCP with that token through APIM /mcp (the facade admits only tokens
+    for the MCP audience whose azp is the agents app), and APIM /openai/* with its own
+    managed identity token (Agent app role), not a user token.
+ 9. MCP validates the MCP-audience token and filters search/storage results (and key_vault
     secrets, via KEY_VAULT_SECRET_POLICY) by the groups claim in that token. Group values in
     request bodies are ignored. Every tool calls its service (AI Search, Key Vault, Blob
-    Storage, the web search Foundry project) directly with MCP's own managed identity (no user
-    token, no key, no APIM hop).
- 9. APIM /openai/* admits only tokens carrying the Agent app role (agent MIs, the GitHub
+    Storage, the web search Foundry project) through its APIM facade with MCP's own managed
+    identity token (no user token, no key). APIM forwards that token unchanged, so each
+    service authorizes the MCP identity itself; APIM's own identity is not used.
+10. APIM /openai/* admits only tokens carrying the Agent app role (agent MIs, the GitHub
     deploy identity, ingestion_user_ids). A plain user token gets 403: users reach the LLM
-    only through the agents.
-10. Kill switch reads: every service gets a token for KILL_SWITCH_TOKEN_SCOPE
+    only through the agents. The User role grants nothing by itself.
+11. Kill switch reads: every service gets a token for KILL_SWITCH_TOKEN_SCOPE
     (api://igm-pilot-agents/.default) with its own MI and calls
     GET <gateway>/governance/kill-switch. Because the agents app requires assignment, each
     MI must hold an app role on it: the agents hold Agent; MCP holds KillSwitch.Read only
     (so the same token gets 403 on /openai). Operators read it with an Azure CLI token.
-11. Turn IDs (X-Turn-Id, X-Conversation-Id) are correlation IDs, not credentials: APIM
+12. Turn IDs (X-Turn-Id, X-Conversation-Id) are correlation IDs, not credentials: APIM
     validates their format, the supervisor puts them in OpenTelemetry baggage, and they
-    travel with the trace context through Service Bus to the specialists and MCP.
+    travel with the trace context through Service Bus to the inbox worker, the specialists
+    and MCP. The turn is deferred: turn_completed is logged by the inbox worker when the
+    answer is stored, not when the POST returns.
 ```
 
 ---
@@ -234,13 +288,18 @@ Terraform resolves cross-references per resource, so the two-way module links do
 |---|---|---|---|---|
 | Log Analytics workspace | `azurerm_log_analytics_workspace.law` | `log-<prefix>` | `PerGB2018`, 30-day retention (the custom table `IgmTurnEnvelope_CL` overrides it: 90 days interactive, 365 total). Destination for all diagnostics, App Insights data and Sentinel | `monitoring`, `network`, `waf`, `container_apps`, `audit_envelope` |
 | Application Insights | `azurerm_application_insights.appi` | `appi-<prefix>` | Workspace-based (`workspace_id` = the workspace above), `web` type | `apim` (logger), `container_apps` (connection string), `monitoring` |
-| Key Vault | `azurerm_key_vault.kv` | `kv-<prefix>` | Standard, **RBAC authorization** (no access policies). Holds the task-token keys and any secrets for the MCP `key_vault` tool | `network` (PE), `identity` (RBAC, keys), `container_apps`, `monitoring` |
-| Storage (docs) | `azurerm_storage_account.docs` + container `hr-docs` (private) | `st<prefix>docs` | Standard LRS. HR documents for ingestion and the `storage_docs` tool | `network` (PE), `identity` (RBAC), `container_apps`, `monitoring` |
-| Storage (frontend) | `azurerm_storage_account.frontend` | `st<prefix>web` | Standard LRS, **static website** (`index.html` for index and 404, so SPA routes work) | `waf` (origin), `identity` (deploy role, redirect URI), `monitoring` |
+| Key Vault | `azurerm_key_vault.kv` | `kv-<prefix>` | Standard, **RBAC authorization** (no access policies). Holds the task-token keys (one per agent) and any secrets for the MCP `key_vault` tool. Reached through APIM `/keyvault` | `network` (PE), `identity` (RBAC, keys), root (`/keyvault` facade backend), `monitoring` |
+| Storage (docs) | `azapi_resource.docs` + container `azapi_resource.hrdocs` (`hr-docs`, `publicAccess = None`) | `st<prefix>docs` | Keyless (see below). HR documents for ingestion and the `storage_docs` tool (through APIM `/blob`) | `network` (PE), `identity` (RBAC), root (`/blob` facade backend), `monitoring` |
+| Storage (frontend) | `azapi_resource.frontend` + `terraform_data.frontend_static_website` | `st<prefix>web` | Keyless. **Static website** (`index.html` for index and 404, so SPA routes work), set by the `terraform_data` step (below) | `waf` (origin), `identity` (redirect URI), `infra/access` (deploy roles), `monitoring` |
+| Storage (task state) | `azapi_resource.state` + table `azapi_resource.supervisor_tasks` (`supervisortasks`) | `st<prefix>state` | Keyless. State of asynchronous user requests: POST `/a2a/tasks` records the task, the supervisor's inbox worker writes the answer, GET reads it. Reached through APIM `/tables`. No private endpoint, no diagnostic setting | `identity` (supervisor table role), root (`/tables` facade backend) |
 | Container Registry | `azurerm_container_registry.acr` | `cr<prefix>` | **Premium** (private endpoint support), admin user disabled. Repositories: `agents/supervisor`, `agents/hr`, `agents/research`, `mcp-server`, `audit/turn-curator` | `network` (PE), `identity` (AcrPull), `audit_envelope` (curator AcrPull, login server), `monitoring` |
-| Content Safety | `azurerm_cognitive_account.content_safety` | `cs-<prefix>` | `ContentSafety`, **F0** (one free account per subscription). `custom_subdomain_name = cs-<prefix>`: required for Entra (managed identity) auth and gives endpoint `https://cs-<prefix>.cognitiveservices.azure.com/` | `container_apps` (endpoint), `identity` (RBAC), `monitoring` |
+| Content Safety | `azurerm_cognitive_account.content_safety` | `cs-<prefix>` | `ContentSafety`, **F0** (one free account per subscription). `custom_subdomain_name = cs-<prefix>`: required for Entra (managed identity) auth and gives endpoint `https://cs-<prefix>.cognitiveservices.azure.com/`. Reached through APIM `/content-safety` | root (`/content-safety` facade backend), `identity` (RBAC), `monitoring` |
 
-**Outputs:** `log_analytics_id`, `log_analytics_workspace_guid`, `app_insights_id`, `app_insights_instrumentation_key`, `app_insights_connection_string`, `key_vault_id`, `key_vault_url`, `storage_docs_id`, `storage_docs_primary_blob_endpoint`, `acr_id`, `acr_login_server`, `frontend_storage_id`, `frontend_storage_primary_web_endpoint`, `content_safety_endpoint` (the account's real `endpoint` attribute), `content_safety_id`. There is no key output: nothing consumes the Content Safety key (the old `content_safety_key` output is gone).
+**Keyless storage:** the three accounts are `azapi_resource` (`Microsoft.Storage/storageAccounts@2023-01-01`) with one shared body (`local.secretless_storage_body`): `StorageV2`, `Standard_LRS`, Hot, `allowSharedKeyAccess = false`, `defaultToOAuthAuthentication = true`, `allowBlobPublicAccess = false`, `allowCrossTenantReplication = false`, TLS 1.2, HTTPS only, `publicNetworkAccess = Enabled` (APIM Consumption reaches them publicly). Why `azapi`: azurerm 3.x reads the blob/queue data plane with the account key on create and on every refresh, which fails with `KeyBasedAuthenticationNotPermitted` once shared keys are disabled. Every client (agents, MCP, ingestion, the GitHub deploy identity, operators) signs in with Entra and is authorized by data-plane roles; account keys and SAS no longer work (Storage Explorer must sign in with Entra). The move from `azurerm_storage_account` was done with `removed`/`import` blocks (nothing recreated) and is finished; the migration file was deleted.
+
+**Static website:** a data-plane setting with no ARM property, so `terraform_data.frontend_static_website` runs `az storage blob service-properties update --account-name st<prefix>web --auth-mode login --static-website --index-document index.html --404-document index.html` (`local-exec`). It needs the Azure CLI signed in on the machine or identity applying, with a data-plane role on the account; it reruns only when the account is replaced (`triggers_replace`).
+
+**Outputs:** `log_analytics_id`, `log_analytics_workspace_guid`, `app_insights_id`, `app_insights_instrumentation_key`, `app_insights_connection_string`, `key_vault_id`, `key_vault_url`, `storage_docs_id`, `storage_docs_primary_blob_endpoint`, `state_storage_id`, `state_table_endpoint`, `task_table_name`, `acr_id`, `acr_login_server`, `frontend_storage_id`, `frontend_storage_primary_web_endpoint` (the endpoints from `response_export_values`), `content_safety_endpoint` (the account's real `endpoint` attribute), `content_safety_id`. There is no key output: nothing consumes the Content Safety key (the old `content_safety_key` output is gone).
 
 > Adding `custom_subdomain_name` to an existing Content Safety account **forces replacement** (new keys; its role assignments and diagnostic setting are recreated). Before it was set, the endpoint was a generated name (`cs-<prefix>-xxxxx`) and the hard-coded URL did not resolve.
 
@@ -254,9 +313,9 @@ Terraform resolves cross-references per resource, so the two-way module links do
 
 **Outputs:** `search_endpoint`, `search_service_id`, `search_service_name`.
 
-**Connections:** `network` adds a private endpoint; `identity` grants the MCP MI `Search Index Data Reader` on the `search_index_name` index only; `container_apps` passes `SEARCH_ENDPOINT` and `SEARCH_INDEX_NAME` (`search_index_name`, default `hr-docs`) to MCP; `monitoring` sends `OperationLogs`.
+**Connections:** `network` adds a private endpoint; `identity` grants the MCP MI `Search Index Data Reader` on the `search_index_name` index only; the root `/search` facade forwards to it; `container_apps` passes `SEARCH_ENDPOINT` (`<gateway>/search`) and `SEARCH_INDEX_NAME` (`search_index_name`, default `hr-docs`) to MCP; `monitoring` sends `OperationLogs`.
 
-**Data flow:** MCP → AI Search directly (MCP managed identity, no key), filtered on `group_ids` from the caller's token; from the VNet this resolves to the private endpoint. Not exposed through APIM. The index itself is created by `make ingest` (`backend/ingestion/ingest.py`), not Terraform.
+**Data flow:** MCP → APIM `/search` → AI Search on its public endpoint (MCP managed identity token, forwarded unchanged; no key), filtered on `group_ids` from the caller's token. The facade admits only the MCP identity. The index itself is created by `make ingest` (`backend/ingestion/ingest.py`, which uses the root output `search_endpoint`, i.e. the service directly), not Terraform.
 
 ---
 
@@ -278,20 +337,20 @@ Terraform resolves cross-references per resource, so the two-way module links do
 
 ### `apim` — API Management (governance gateway)
 
-**Purpose:** security boundary and routing layer for user traffic (`/supervisor`) and for LLM calls to Azure OpenAI (`/openai`), and the home of the kill switch (state in a named value, inline check in both APIs, state served on `/governance`, all from `modules/kill_switch`). All three APIs are token-only: no subscription keys exist. The MCP tool backends (AI Search, Key Vault, Storage) are not behind APIM; MCP calls them directly with its managed identity.
+**Purpose:** security boundary and routing layer for user traffic (`/supervisor`), for LLM calls to Azure OpenAI (`/openai`) and for every other outbound HTTP call of the agents and MCP (the facades in the root `apim_outbound.tf`), and the home of the kill switch (state in a named value, inline check in every API except `/governance`, state served on `/governance`, all from `modules/kill_switch`). All APIs are token-only: no subscription keys exist. The facades forward the caller's own token; only `/openai` and the gateway token on `/supervisor` use APIM's managed identity.
 
 | Resource | Terraform address | Notes |
 |---|---|---|
 | APIM instance | `azurerm_api_management.apim` (`apim-<prefix>`) | **Consumption_0**, system-assigned identity, publisher "IGM Pilot". `security` block disables SSL 3.0, TLS 1.0 and TLS 1.1 on frontend and backend (TLS 1.2+ only) |
 | Named values | `tenant_id` (`tenant-id`), `agents_app_client_id` (`agents-app-client-id`) | Used by policies (`{{tenant-id}}`, `{{agents-app-client-id}}`). Both non-secret. The kill switch adds `kill-switch-state` and `kill-switch-agent-ids` (`modules/kill_switch`). No secret named values: the Content Safety endpoint/key ones were unused and are removed |
-| Logger + diagnostic | `azurerm_api_management_logger.appi`, `azurerm_api_management_diagnostic.appi` | Gateway requests to Application Insights: `verbosity = information`, `always_log_errors`, `log_client_ip`, W3C correlation, operation name = URL. `backend_request` logs the headers **`X-Turn-Id`** and **`X-Conversation-Id`** (after `agent.xml` validated them), so APIM's own request records join the turn's audit envelope. App Insights masks IPs, so `ClientIP` shows `0.0.0.0` |
+| Logger + diagnostic | `azurerm_api_management_logger.appi`, `azurerm_api_management_diagnostic.appi` | Gateway requests to Application Insights: `verbosity = information`, `always_log_errors`, `log_client_ip`, W3C correlation, operation name = URL. `backend_request` logs the headers **`X-Turn-Id`** and **`X-Conversation-Id`** (after `agent.xml` validated them), so APIM's own request records join the turn's audit envelope. No `backend_response` / `frontend_*` blocks: empty ones log nothing and Azure does not return them, so every plan re-added them. App Insights masks IPs, so `ClientIP` shows `0.0.0.0` |
 | Global policy | `azurerm_api_management_policy.global` (`policies/global.xml`) | Applies to all APIs through `<base />` |
 | AOAI API | `azurerm_api_management_api.aoai` + policy + release `release-aoai-<prefix>` | Path `openai`, HTTPS only, **`subscription_required = false`** (the Entra token is the only credential), `service_url = <aoai endpoint>/openai`. Policy `policies/aoai.xml` rendered with `templatefile()` (variable `kill_switch_fragment` = the fragment ID from `modules/kill_switch`); depends on both named values |
 | Pass-through operations | `azurerm_api_management_api_operation.passthrough` | One `/*` operation per verb for `aoai` × `GET POST PUT PATCH DELETE HEAD` = 6. The gateway does not match `method = "*"`, and an API without operations returns 404 |
 
-APIs on the gateway: `/supervisor` (root `main.tf`), `/openai` (this module) and `/governance` (`modules/kill_switch`). No subscriptions, tool APIs (`/search`, `/secrets`, `/storage`) or `mi_auth` policy: they were removed with the subscription key, so those paths return 404 (Phase 6 checks 6.6–6.8).
+APIs on the gateway: `/supervisor` (root `main.tf`), `/openai` (this module), `/governance` (`modules/kill_switch`) and the seven outbound facades `/content-safety`, `/keyvault`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp` (root `apim_outbound.tf`). No subscriptions or `mi_auth` policy. The old subscription-key tool APIs (`/search` with key injection, `/secrets`, `/storage`) were removed on 2026-11-01; `/secrets` and `/storage` still return 404, while `/search` is now the token-only facade (validate-jwt: a request without a valid token gets 401, not 404). Phase 6 check 6.6 (`scripts/test.sh`) still expects 404 on `<gateway>/search/...` and fails against this configuration; 6.7 and 6.8 still hold.
 
-The **supervisor API** is created in the root `main.tf` (see [Root resources](#root-resources-supervisor-api-facade)).
+The **supervisor API** and the **outbound facades** are created in the root (see [Root resources](#root-resources-apim-facades)).
 
 **Inputs:** `aoai_endpoint`, `app_insights_id`, `app_insights_instrumentation_key`, `tenant_id`, `agents_app_client_id` (from `identity`), `kill_switch_fragment` (from `kill_switch`), plus the common `name_prefix` / `location` / `resource_group_name` / `tags`.
 
@@ -303,6 +362,7 @@ The **supervisor API** is created in the root `main.tf` (see [Root resources](#r
 | `aoai.xml` | `/openai` | See the step order below. No gateway rate limit: on Consumption `rate-limit` counts per subscription key and `rate-limit-by-key` is unavailable. Limits are the per-user app rate limit (supervisor, MCP), the Azure OpenAI deployment quota and the `llm-token-budget` alert |
 | `agent.xml` (rendered in root `main.tf`) | `/supervisor` | See the step order below. No per-user limit in APIM (not available in Consumption); the supervisor rate-limits on `X-User-Id` |
 | `governance.xml` (`modules/kill_switch`) | `/governance` | `validate-jwt`, then `return-response` with the kill switch state. Never forwards to a backend; see [kill_switch](#kill_switch--kill-switch-apim-side-and-detection) |
+| `passthrough.xml` (rendered in root `apim_outbound.tf`) | The seven outbound facades | Kill switch (global, route `*:<facade>`), `validate-jwt` for that backend's audience, caller allow-list, kill switch (calling agent), caller's token forwarded unchanged. See [Root resources](#root-resources-apim-facades) |
 
 **`aoai.xml` inbound, in order** (both policy files are templates: `${kill_switch_fragment}` is the fragment ID, `{{...}}` are named values):
 
@@ -330,11 +390,11 @@ Every `set-header` uses `exists-action="override"`, so client-supplied `X-Gatewa
 
 **Outputs:** `gateway_url`, `apim_name`, `apim_id`, `apim_principal_id`, `agents_app_client_id_named_value`.
 
-**Authentication summary:** no API takes a subscription key. `/supervisor` needs the user's agents-app JWT; `/openai` needs an agents-app JWT carrying the `Agent` app role; `/governance` needs any valid agents-app JWT. Getting any of these tokens at all requires an assignment on the agents app (`app_role_assignment_required = true`).
+**Authentication summary:** no API takes a subscription key. `/supervisor` needs the user's agents-app JWT; `/openai` needs an agents-app JWT carrying the `Agent` app role; `/governance` needs any valid agents-app JWT. Getting any of these tokens at all requires an assignment on the agents app (`app_role_assignment_required = true`). The outbound facades need a token for their backend's audience from a listed caller (table in [Root resources](#root-resources-apim-facades)).
 
 | Caller | `/supervisor` | `/openai` | `/governance/kill-switch` |
 |---|---|---|---|
-| Assigned user (chatbot, `agent_user_group_members`) | yes | 403 | yes |
+| Assigned user (chatbot, `agent_user_group_members`, `User` role) | yes | 403 | yes |
 | User in `ingestion_user_ids` | yes | yes (`Agent`) | yes |
 | Agent MIs (supervisor, hr, research) | not used | yes (`Agent`) | yes |
 | MCP MI | not used | 403 (`KillSwitch.Read` only) | yes |
@@ -352,14 +412,15 @@ Every `set-header` uses `exists-action="override"`, so client-supplied `X-Gatewa
 | `azurerm_servicebus_subscription.hr` + rule `hr-filter` | `hr` | SQL filter `target = 'hr'`, `requires_session = true`, `max_delivery_count = 3`, TTL `PT5M` |
 | `azurerm_servicebus_subscription.research` + rule `research-filter` | `research` | SQL filter `target = 'research'`, same settings |
 | `azurerm_servicebus_subscription.supervisor_replies` + rule `supervisor-replies-filter` | `supervisor-replies` | SQL filter `message_type = 'reply'`, same settings |
+| `azurerm_servicebus_subscription.supervisor_inbox` + rule `supervisor-inbox-filter` | `supervisor-inbox` | SQL filter `target = 'supervisor' AND message_type = 'request'`, same settings (sessions, max delivery 3, TTL `PT5M`). User requests accepted by POST `/a2a/tasks`; session ID = task ID |
 
-No `auto_delete_on_idle`: it deletes the subscription itself while the agents are idle. Expired or rejected messages end up in each subscription's dead-letter queue (sealed tokens stay encrypted there).
+No `auto_delete_on_idle`: it deletes the subscription itself while the agents are idle. Expired or rejected messages end up in each subscription's dead-letter queue (sealed tokens stay encrypted there). Service Bus is in front of every agent: no agent answers a task over HTTP.
 
-**Outputs:** `servicebus_namespace_id`, `servicebus_namespace_endpoint`, `servicebus_topic_name`, `servicebus_topic_id`, `servicebus_subscription_ids` (map: `supervisor`→`supervisor-replies`, `hr`, `research`), `servicebus_fully_qualified_namespace`.
+**Outputs:** `servicebus_namespace_id`, `servicebus_namespace_endpoint`, `servicebus_topic_name`, `servicebus_topic_id`, `servicebus_subscription_ids` (map: `supervisor`→`supervisor-replies`, `hr`, `research`), `servicebus_supervisor_inbox_id`, `servicebus_supervisor_inbox_name`, `servicebus_fully_qualified_namespace`.
 
-**Connections:** `container_apps` gets `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE` and `SERVICE_BUS_TOPIC_NAME`; `identity` grants each agent `Azure Service Bus Data Sender` on the topic and `Azure Service Bus Data Receiver` on its own subscription only (MCP has no Service Bus access); `monitoring` adds a diagnostic setting and dead-letter/backlog alerts.
+**Connections:** `container_apps` gets `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`, `SERVICE_BUS_TOPIC_NAME` and `SUPERVISOR_INBOX_SUBSCRIPTION`; `identity` grants each agent `Azure Service Bus Data Sender` on the topic and `Azure Service Bus Data Receiver` on its own subscription only, plus the supervisor Receiver on `supervisor-inbox` (MCP has no Service Bus access); `monitoring` adds a diagnostic setting and dead-letter/backlog alerts.
 
-**Session handling (app side):** sessions correlate request and reply. The supervisor locks its reply session for up to ~2 minutes and the specialists hold sessions while calling the LLM, both longer than the default 1-minute lock, so the app renews locks (`AutoLockRenewer`). Specialists **pull** from their subscription: with 0 replicas nothing receives (see [Limitations](#limitations-and-tradeoffs)).
+**Session handling (app side):** sessions correlate request and reply. The supervisor locks its reply session for up to ~2 minutes and the specialists hold sessions while calling the LLM, both longer than the default 1-minute lock, so the app renews locks (`AutoLockRenewer`). Every agent **pulls** from its subscription; nothing wakes a replica at 0, so Terraform keeps each agent at `min_replicas = 1` (see [container_apps](#container_apps--agent-runtime)). A request not picked up within the 5-minute TTL expires in `supervisor-inbox`; its task stays `submitted` and GET reports it failed (timed out) after `TASK_RESULT_TIMEOUT_SECONDS`.
 
 > Standard SKU does not support private endpoints (Premium required). Agents connect over the public endpoint with Entra (RBAC) auth.
 
@@ -378,7 +439,7 @@ No `auto_delete_on_idle`: it deletes the subscription itself while the agents ar
 
 **Outputs:** `vnet_id`, `subnet_private_endpoints_id`, `subnet_container_apps_id`.
 
-**Data flow:** the container apps resolve PaaS services to their private endpoints through the linked zones (MCP's direct calls to Search, Key Vault and docs Storage included). APIM Consumption is outside the VNet, so the traffic it proxies (AOAI) uses the public endpoint; public network access stays enabled on these services (APIM, and `make ingest` from an operator's machine). Content Safety, Service Bus and the web search Foundry account (`aif-<prefix>`) have no private endpoint and are reached publicly. Moving APIM to Standard v2 with VNet integration would route its traffic through the private endpoints.
+**Data flow:** the apps' HTTP calls to Search, Key Vault, docs Storage, Content Safety, the task table and Foundry now go through APIM, and APIM Consumption is outside the VNet, so all of that traffic (and AOAI) reaches the services on their **public endpoints**; the private endpoints for OpenAI, Search, Key Vault and docs Storage are no longer on the apps' request path. Public network access must stay enabled on every facade backend (and for `make ingest` from an operator's machine). Content Safety, Service Bus, the task-state account and the web search Foundry account (`aif-<prefix>`) have no private endpoint. MCP has external ingress for the same reason. Moving APIM to Standard v2 with VNet integration would route its traffic through the private endpoints and allow internal MCP ingress again.
 
 ---
 
@@ -389,8 +450,10 @@ No `auto_delete_on_idle`: it deletes the subscription itself while the agents ar
 | `azurerm_container_app_environment.env` | `cae-<prefix>` | VNet-injected (`infrastructure_subnet_id` = ACA subnet), logs to Log Analytics (`ContainerAppConsoleLogs_CL`). `infrastructure_resource_group_name` ignored after creation |
 | `azurerm_user_assigned_identity.agent` (for_each `supervisor`, `research`, `hr`) | `id-<prefix>-<agent>` | One identity per agent; used for ACR pull, Entra tokens, RBAC |
 | `azurerm_user_assigned_identity.mcp` | `id-<prefix>-mcp` | MCP's identity |
-| `azurerm_container_app.agent` (for_each) | `ca-<prefix>-supervisor`, `-research`, `-hr` | Single revision mode, 0.5 vCPU / 1 GiB, **`min_replicas = 0`, `max_replicas = 3`**, HTTP scale rule (50 concurrent requests), ingress port 8080. **External ingress only for the supervisor**; specialists internal |
-| `azurerm_container_app.mcp` | `ca-<prefix>-mcp` | Single revision mode, 0.5 vCPU / 1 GiB, 0–3 replicas (default scaling), internal ingress on 8080 |
+| `azurerm_container_app.agent` (for_each) | `ca-<prefix>-supervisor`, `-research`, `-hr` | Single revision mode, `workload_profile_name = "Consumption"`, 0.5 vCPU / 1 GiB, **`min_replicas = 1`, `max_replicas = 3`**, HTTP scale rule (50 concurrent requests), ingress port 8080. **External ingress only for the supervisor**; specialists internal (only `/healthz` and the agent card; no HTTP task endpoint) |
+| `azurerm_container_app.mcp` | `ca-<prefix>-mcp` | Single revision mode, `workload_profile_name = "Consumption"`, 0.5 vCPU / 1 GiB, 0–3 replicas (default HTTP scaling; it is called over HTTP, so it wakes), **external ingress** on 8080: APIM Consumption is not VNet-integrated and reaches it publicly through `/mcp`. MCP still validates the OBO token itself |
+
+`workload_profile_name = "Consumption"` is what Azure reports for the environment's built-in profile; left unset, every plan tried to clear it (same on the curator job in `audit_envelope`).
 
 Images come from `supervisor_image`, `research_image`, `hr_image`, `mcp_image` (default `crigmpilot.azurecr.io/...:latest`), pulled with each app's own identity (AcrPull).
 
@@ -400,34 +463,38 @@ Images come from `supervisor_image`, `research_image`, `hr_image`, `mcp_image` (
 |---|---|---|
 | `AGENT_ROLE` | `supervisor` / `research` / `hr` | Agent type; also the process's `agent_id` for the kill switch |
 | `APIM_BASE_URL` | APIM gateway URL | AOAI calls through APIM (MI token with the `Agent` role; no subscription key) |
-| `MCP_SERVER_URL` | `https://ca-<prefix>-mcp.internal.<env domain>` | MCP over internal ingress (not APIM) |
+| `MCP_SERVER_URL` | `<APIM gateway>/mcp` | MCP through the APIM facade (specialists → tools) |
 | `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` | Agent MI client ID / tenant | Managed identity auth |
 | `API_AUDIENCE` / `API_CLIENT_ID` | `api://igm-pilot-agents` / agents app client ID | Accepted JWT audiences (v1 / v2 form) |
 | `AGENTS_APP_CLIENT_ID` | Agents app client ID | OBO client (MI signs in via federated credential) |
 | `MCP_API_SCOPE` | `api://igm-pilot-mcp/tool_access` | OBO target scope |
 | `MCP_API_AUDIENCE` / `MCP_API_CLIENT_ID` | MCP app ID URI / client ID | Specialists verify the MCP token in each bus task |
-| `TASK_TOKEN_KEYS` | JSON `{specialist: Key Vault key ID}` from `identity` | Sealing (supervisor) / unsealing (specialists) task tokens |
+| `TASK_TOKEN_KEYS` | JSON `{agent: "<APIM gateway>/keyvault/keys/task-token-<agent>"}` for all three agents (root, from `identity` output `task_token_key_names`) | Sealing / unsealing task tokens through APIM `/keyvault`: the supervisor seals with each specialist's key and with its own (inbox); each agent unseals with its own |
 | `DELEGATION_POLICY` | `local.delegation_policy` (from `agent_user_groups`, or `delegation_policy` override) | Which groups may use which specialist |
 | `REQUIRE_GATEWAY_TOKEN` | `true` for supervisor, else `false` | Require APIM's gateway token on `/a2a/tasks` |
 | `GATEWAY_APP_ROLE` | `Gateway` | App role the gateway token must carry |
 | `AOAI_CHAT_DEPLOYMENT` / `AOAI_EMBEDDING_DEPLOYMENT` / `AOAI_API_VERSION` | Model deployment names, API version | LLM calls |
-| `SPECIALIST_RESEARCH_URL` / `SPECIALIST_HR_URL` | Internal ACA URLs | Legacy HTTP A2A endpoints (delegation uses Service Bus) |
+| `SPECIALIST_RESEARCH_URL` / `SPECIALIST_HR_URL` | Internal ACA URLs | Still set, but unused: the specialists' HTTP task endpoints were removed; delegation uses Service Bus only |
 | `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE` / `SERVICE_BUS_TOPIC_NAME` | From `messaging` | Async messaging |
-| `APP_INSIGHTS_CONNECTION_STRING` | From `core` | Traces, logs, metrics export |
-| `KEY_VAULT_URL` | From `core` | Key Vault (the agents read no secrets; task-token keys come from `TASK_TOKEN_KEYS`) |
-| `CONTENT_SAFETY_ENDPOINT` | From `core` (`https://cs-<prefix>.cognitiveservices.azure.com/`) | Moderation with managed identity |
+| `SUPERVISOR_INBOX_SUBSCRIPTION` | `supervisor-inbox` (from `messaging`) | Subscription the supervisor's inbox worker receives user requests from |
+| `TASK_STORE_ENDPOINT` / `TASK_STORE_TABLE` | `<APIM gateway>/tables` / `supervisortasks` | Task state table (supervisor), through APIM `/tables`. Empty endpoint = in-process store (local dev, tests) |
+| `APP_INSIGHTS_CONNECTION_STRING` | From `core` | Traces, logs, metrics export (direct, not through APIM) |
+| `KEY_VAULT_URL` | `<APIM gateway>/keyvault` | Key Vault through APIM (the agents read no secrets; task-token keys come from `TASK_TOKEN_KEYS`) |
+| `CONTENT_SAFETY_ENDPOINT` | `<APIM gateway>/content-safety` | Moderation with managed identity, through APIM |
 | `KILL_SWITCH_STATE_URL` | `<APIM gateway>/governance/kill-switch` (built in root `main.tf`) | Kill switch state, polled by the in-process enforcer (`backend/kill_switch`) |
 | `KILL_SWITCH_TOKEN_SCOPE` | `api://igm-pilot-agents/.default` | Scope of the MI token for that call (the agents hold `Agent` on this app) |
 
-Kill switch tuning (`KILL_SWITCH_REFRESH_SECONDS`, default 5; `KILL_SWITCH_MAX_STALE_SECONDS`, default 60) is not set by Terraform: the code defaults apply.
+Kill switch tuning (`KILL_SWITCH_REFRESH_SECONDS`, default 5; `KILL_SWITCH_MAX_STALE_SECONDS`, default 60) and `TASK_RESULT_TIMEOUT_SECONDS` (default 600) are not set by Terraform: the code defaults apply.
 
-**Environment variables — MCP** (no `APIM_BASE_URL`: the tools do not go through APIM): `SEARCH_ENDPOINT`, `SEARCH_INDEX_NAME`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `API_AUDIENCE` (`api://igm-pilot-mcp`), `API_CLIENT_ID` (MCP app client ID), `FOUNDRY_PROJECT_ENDPOINT`, `BING_CONNECTION_ID`, `WEB_SEARCH_AGENT_MODEL` (from `modules/web_search`), `APP_INSIGHTS_CONNECTION_STRING`, `KEY_VAULT_URL`, `CONTENT_SAFETY_ENDPOINT`, `STORAGE_DOCS_ENDPOINT`, `KEY_VAULT_SECRET_POLICY` (from `key_vault_secret_policy`: secret name → allowed Entra group object IDs for the MCP `key_vault` tool; default `{}` denies all), `AGENT_ROLE = mcp` (its kill switch `agent_id`), `KILL_SWITCH_STATE_URL` and `KILL_SWITCH_TOKEN_SCOPE` (same values as the agents; the MCP MI holds `KillSwitch.Read` on the agents app for this token).
+**Environment variables — MCP** (no `APIM_BASE_URL`; the service URLs are APIM facades): `SEARCH_ENDPOINT` (`<gateway>/search`), `SEARCH_INDEX_NAME`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `API_AUDIENCE` (`api://igm-pilot-mcp`), `API_CLIENT_ID` (MCP app client ID), `FOUNDRY_PROJECT_ENDPOINT` (the project endpoint with its host replaced: `<gateway>/foundry/api/projects/web-search`), `BING_CONNECTION_ID`, `WEB_SEARCH_AGENT_MODEL` (from `modules/web_search`), `APP_INSIGHTS_CONNECTION_STRING`, `KEY_VAULT_URL` (`<gateway>/keyvault`), `CONTENT_SAFETY_ENDPOINT` (`<gateway>/content-safety`), `STORAGE_DOCS_ENDPOINT` (`<gateway>/blob`), `KEY_VAULT_SECRET_POLICY` (from `key_vault_secret_policy`: secret name → allowed Entra group object IDs for the MCP `key_vault` tool; default `{}` denies all), `AGENT_ROLE = mcp` (its kill switch `agent_id`), `KILL_SWITCH_STATE_URL` and `KILL_SWITCH_TOKEN_SCOPE` (same values as the agents; the MCP MI holds `KillSwitch.Read` on the agents app for this token).
 
 **Registry:** every app's `registry` block uses `crigmpilot.azurecr.io` (hard-coded, not derived from `name_prefix` or `acr_login_server`) with the app's own identity, which holds AcrPull. A different prefix needs this and the `*_image` defaults changed together.
 
-**Outputs:** `aca_environment_id`, `agent_fqdns`, `mcp_fqdn`, `agent_identity_ids` (principal IDs), `agent_identity_client_ids`, `mcp_identity_principal_id`, `mcp_identity_client_id`, `aca_env_default_domain`.
+**Module inputs added for the async flow:** `mcp_server_url`, `task_store_endpoint`, `task_store_table`, `supervisor_inbox_subscription` (the root passes the APIM facade URLs, the table name and the inbox subscription name). `search_endpoint`, `key_vault_url`, `content_safety_endpoint`, `storage_docs_endpoint`, `foundry_project_endpoint` and `task_token_keys` keep their names but now carry APIM facade URLs, built in the root `main.tf`.
 
-> **Replicas:** Terraform sets `min_replicas = 0`. Every `terraform apply` resets replicas changed by hand (`az containerapp update --min-replicas 1`). Specialists need at least 1 replica to receive Service Bus tasks.
+**Outputs:** `aca_environment_id`, `agent_fqdns`, `mcp_fqdn` (now a public FQDN; the `/mcp` facade's backend), `agent_identity_ids` (principal IDs), `agent_identity_client_ids`, `mcp_identity_principal_id`, `mcp_identity_client_id`, `aca_env_default_domain`.
+
+> **Replicas:** Terraform sets `min_replicas = 1` on the three agents: their work arrives on Service Bus, and the HTTP scale rule would never wake a replica scaled to zero. An apply no longer resets them to 0, so `make min-replicas` (still in the Makefile, hr and research only) is not needed. MCP stays at `min_replicas = 0`: it is called over HTTP and scales up on demand (the first call after idle pays a cold start).
 
 ---
 
@@ -437,23 +504,25 @@ Kill switch tuning (`KILL_SWITCH_REFRESH_SECONDS`, default 5; `KILL_SWITCH_MAX_S
 
 | Resource | Notes |
 |---|---|
-| `azuread_application_registration.agents` (`<prefix>-agents`) + service principal + identifier URI `api://igm-pilot-agents` | Shared API registration for supervisor, research and hr. v2 tokens, `groups` claim (security groups). Service principal has **`app_role_assignment_required = true`**: only assigned principals get a token for the chatbot, `/supervisor` and `/openai`; other tenant users get `AADSTS50105` |
+| `azuread_application_registration.agents` (`<prefix>-agents`) + service principal + identifier URI `api://igm-pilot-agents` | Shared API registration for supervisor, research and hr. v2 tokens, `groups` claim (security groups). Service principal has **`app_role_assignment_required = true`**: only assigned principals get a token for the chatbot, `/supervisor` and `/openai`; other tenant users get `AADSTS50105`. Service principal owners = `entra_owner_ids` (also on the frontend and MCP service principals); app registration owners are set by `infra/access` |
+| `azuread_application_app_role.user` (`User`, User only) — `agent_user_groups.tf` | Chatbot sign-in role. The app declares roles, so Entra rejects default access (the all-zeros role, `Permission being assigned was not found on application`); every agent user gets this role instead (assigned by `infra/access`, `chatbot_user`). It grants nothing by itself: no API checks it, `/openai` still requires `Agent`, delegation is decided by the agent user groups. Role ID generated once (`uuid()`, `ignore_changes = [role_id]`) |
 | `azuread_application_permission_scope.agent_access` | Delegated scope `agent_access` (admin consent type) |
 | `azuread_application_app_role.gateway` (`Gateway`, Application) + `azuread_app_role_assignment.apim_gateway` | Assigned only to APIM's MI; the supervisor requires it on the gateway token |
 | `azuread_application_app_role.kill_switch_reader` (`KillSwitch.Read`, Application) + `azuread_app_role_assignment.mcp_kill_switch_reader` | Assigned only to the MCP MI, which needs a token for the agents app (`KILL_SWITCH_TOKEN_SCOPE`) to poll the kill switch. Without any assignment Entra refuses the token (the app requires assignment; seen as `invalid_scope`). A default-access assignment (role ID `00000000-…`, the earlier `mcp_default_access` attempt) is refused for a service principal on an app that declares roles (`Request_BadRequest: Permission being assigned was not found on application`). The role grants nothing else: `/openai` still answers 403 because it is not `Agent` |
-| `azuread_application_app_role.agent` (`Agent`, Application and User) + `azuread_app_role_assignment.agent_role` (for_each all 3 agents; `moved` from `specialist_agent`) + `azuread_app_role_assignment.ingestion_user_agent` (for_each `ingestion_user_ids`) | APIM `/openai` admits only tokens with this role. The agents' assignment also lets their MIs get the token they use for the kill switch state. Users in `ingestion_user_ids` get it to run `make ingest` (sign in again after the assignment). App role IDs are generated once (`uuid()` with `ignore_changes = [role_id]`), so they stay stable across applies |
+| `azuread_application_app_role.agent` (`Agent`, Application and User) + `azuread_app_role_assignment.agent_role` (for_each all 3 agents; `moved` from `specialist_agent`) | APIM `/openai` admits only tokens with this role. The agents' assignment also lets their MIs get the token they use for the kill switch state. The GitHub deploy identity and the users in `ingestion_user_ids` (to run `make ingest`; sign in again after the assignment) get it from `infra/access` (`github_deploy_agent`, `ingestion_user`). App role IDs are generated once (`uuid()` with `ignore_changes = [role_id]`), so they stay stable across applies |
 | `azuread_application_registration.frontend` (`<prefix>-frontend`) + service principal + `azuread_application_redirect_uris.frontend_spa` | SPA redirect URIs = `frontend_redirect_uris` + Front Door URL + static website URL |
 | `azuread_application_pre_authorized.frontend_obo` | Frontend pre-authorized for `agent_access` (no consent prompt) |
 | `azuread_application_pre_authorized.azure_cli` (count: `preauthorize_azure_cli`) | Azure CLI (`04b07795-8ddb-461a-bbee-02f9e1bf7b46`) pre-authorized for `agent_access`, so `az account get-access-token --resource api://igm-pilot-agents` works (operators, Phase 6 `AGENT_TOKEN`). Without it the CLI gets `AADSTS65001`/`AADSTS650057` |
 | `azuread_application_registration.mcp` (`<prefix>-mcp`) + identifier URI `api://igm-pilot-mcp` + service principal + scope `tool_access` | MCP API; v2 tokens, `groups` claim |
 | `azuread_application_pre_authorized.agents_mcp` | Agents app pre-authorized for `tool_access` (OBO without consent) |
-| `azuread_application_federated_identity_credential.agent_obo` (for_each all 3 agents) | Issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject = agent MI principal ID, audience `api://AzureADTokenExchange`: each agent MI signs in as the agents app with no secret (supervisor: OBO before publishing; specialists: legacy HTTP endpoints) |
-| `azuread_application_registration.github_deploy` + service principal + `azuread_application_federated_identity_credential.github` (for_each environment) + `azuread_app_role_assignment.github_deploy_agent` — `github.tf`, only when `github_organization` and `github_repository` are set | GitHub Actions deploy identity (`<prefix>-github-deploy`), OIDC: issuer `https://token.actions.githubusercontent.com`, subject `repo:<org>/<repo>:environment:<env>` (default environment `dev`, or `github_federated_identities`). Has the `Agent` app role so ingestion can embed through `/openai` |
-| `azuread_group.env` (for_each `azure_ad_groups`: developers, operators, admins) | Security groups `igm-pilot-developers/operators/admins`, owner = deployer, optional members |
-| `azuread_group.agent_users` (for_each `agent_user_groups`) + `azuread_app_role_assignment.agent_app_user` (for_each user in any group) — `agent_user_groups.tf` | Specialist user groups `igm-pilot-hr-agent-users` / `igm-pilot-research-agent-users`: same settings as the document groups, members from `agent_user_group_members` (authoritative). Output `agent_user_group_ids`; the root builds `DELEGATION_POLICY` from them (output `delegation_policy`). People only: agents use their managed identities, never group membership. Each member is also assigned to the agents app (default access), **per user** because group assignment needs Entra ID P1; a user removed from every group loses the assignment on the next apply |
-| `azuread_group.documents` (for_each `document_groups`) — `document_groups.tf` | HR document ACL groups `igm-pilot-hr-admins` / `igm-pilot-people-managers`: security-enabled, not mail-enabled, not role-assignable, owner = deployer, members from `document_group_members` (authoritative). No Azure RBAC. Output `document_group_ids` (name → object ID JSON) feeds `make ingest` |
+| `azuread_application_federated_identity_credential.agent_obo` (for_each all 3 agents) | Issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject = agent MI principal ID, audience `api://AzureADTokenExchange`: each agent MI signs in as the agents app with no secret (supervisor: OBO at intake, before queuing the request; the specialists' credentials remain, but they receive the MCP token already exchanged by the supervisor) |
+| `azuread_group.env` (for_each `azure_ad_groups`: developers, operators, admins) | Security groups `igm-pilot-developers/operators/admins`, owners = `entra_owner_ids`; members set by `infra/access` from `env_group_members` (the `members` attribute of `azure_ad_groups` was removed) |
+| `azuread_group.agent_users` (for_each `agent_user_groups`) — `agent_user_groups.tf` (members and the users' `User` role assignments: `infra/access`) | Specialist user groups `igm-pilot-hr-agent-users` / `igm-pilot-research-agent-users`: same settings as the document groups, owners = `entra_owner_ids`, members set by `infra/access` from `agent_user_group_members` (authoritative). Output `agent_user_group_ids`; the root builds `DELEGATION_POLICY` from them (output `delegation_policy`). People only: agents use their managed identities, never group membership. Each member is also assigned the `User` role on the agents app (by `infra/access`), **per user** because group assignment needs Entra ID P1; a user removed from every group loses the assignment on the next `make access-apply` |
+| `azuread_group.documents` (for_each `document_groups`) — `document_groups.tf` | HR document ACL groups `igm-pilot-hr-admins` / `igm-pilot-people-managers`: security-enabled, not mail-enabled, not role-assignable, owners = `entra_owner_ids`, members set by `infra/access` from `document_group_members` (authoritative). No Azure RBAC. Output `document_group_ids` (name → object ID JSON) feeds `make ingest` |
 
-**Task-token keys:** `azurerm_key_vault_key.task_token` (for_each `hr`, `research`): `task-token-<name>`, RSA 3072, `key_opts = [wrapKey, unwrapKey]`, created after the deployer's Crypto Officer role. Output `task_token_keys` (JSON map of versionless key IDs) becomes `TASK_TOKEN_KEYS`.
+The GitHub OIDC identities (formerly `github.tf` in this module) and every assignment for people are in `infra/access` (see [Access configuration](#access-configuration)). CI may create and change the groups here but never their membership.
+
+**Task-token keys:** `azurerm_key_vault_key.task_token` (for_each all three agents: `supervisor`, `hr`, `research`): `task-token-<name>`, RSA 3072, `key_opts = [wrapKey, unwrapKey]`. The supervisor's own key seals the MCP token in its inbox messages. Whoever applies needs Key Vault Crypto Officer to create them (data plane; the vault uses RBAC): granted by `infra/access` to the operators and the CI apply identity, no longer by this module (`deployer_kv_crypto` and its `depends_on` were removed). Outputs `task_token_keys` (JSON map of versionless key IDs) and `task_token_key_names` (agent → key name; the root builds `TASK_TOKEN_KEYS` from it as `<gateway>/keyvault/keys/<name>`).
 
 **RBAC assignments:**
 
@@ -461,11 +530,13 @@ Kill switch tuning (`KILL_SWITCH_REFRESH_SECONDS`, default 5; `KILL_SWITCH_MAX_S
 |---|---|---|---|
 | Agent MIs (×3) | Azure Service Bus Data Sender | `agent-tasks` topic | `agent_servicebus_send` |
 | Agent MIs (×3) | Azure Service Bus Data Receiver | Own subscription only | `agent_servicebus_receive` |
+| Supervisor MI | Azure Service Bus Data Receiver | `supervisor-inbox` subscription | `supervisor_inbox_receive` |
+| Supervisor MI | Storage Table Data Contributor | Table `supervisortasks` only (`st<prefix>state`) | `supervisor_task_table` |
 | Agent MIs (×3) | Cognitive Services User | Content Safety | `agent_content_safety` |
 | Agent MIs (×3) | AcrPull | ACR | `agent_acr` |
 | Agent MIs (×3) | `Agent` app role (Entra) | Agents app (APIM `/openai`) | `agent_role` |
-| Supervisor MI | Key Vault Crypto Service Encryption User | Each `task-token-*` key (wrap) | `supervisor_task_token` |
-| hr / research MI | Key Vault Crypto Service Encryption User | Own `task-token-*` key only (unwrap) | `specialist_task_token` |
+| Supervisor MI | Key Vault Crypto Service Encryption User | `task-token-hr`, `task-token-research` (wrap) | `supervisor_task_token` |
+| Each agent MI (×3) | Key Vault Crypto Service Encryption User | Own `task-token-<agent>` key only (unwrap; the supervisor also wraps its inbox tokens with its own). Address unchanged since only specialists had keys, so existing assignments were kept | `specialist_task_token` |
 | MCP MI | Search Index Data Reader | Index `search_index_name` (`<search>/indexes/hr-docs`) only | `mcp_search_index` |
 | MCP MI | Storage Blob Data Reader | Container `hr-docs` (docs account) only | `mcp_storage_docs` |
 | MCP MI | Key Vault Secrets User | Each secret named in `key_vault_secret_policy` (none by default); no vault-wide access | `mcp_kv_secret` |
@@ -475,22 +546,24 @@ Kill switch tuning (`KILL_SWITCH_REFRESH_SECONDS`, default 5; `KILL_SWITCH_MAX_S
 | MCP MI | `KillSwitch.Read` app role (Entra) | Agents app (token for the kill switch state; not `Agent`, so `/openai` answers 403) | `mcp_kill_switch_reader` |
 | APIM MI | Cognitive Services OpenAI User | AOAI account (`/openai` policy); the **only** OpenAI role assignment | `apim_aoai` |
 | APIM MI | `Gateway` app role (Entra) | Agents app | `apim_gateway` |
-| Users in `ingestion_user_ids` | `Agent` app role (Entra) | Agents app (`make ingest` embeddings via `/openai`) | `ingestion_user_agent` |
-| Users in `agent_user_group_members` | Default access (Entra app assignment) | Agents app (sign-in to the chatbot) | `agent_app_user` (`agent_user_groups.tf`) |
-| Deployer (current identity) | Key Vault Crypto Officer | Key Vault (creates task-token keys) | `deployer_kv_crypto` |
-| Deployer (ingestion) | Storage Blob Data Contributor | Storage (docs): blob upload by `make ingest` | `ingestion_storage` |
-| Deployer (ingestion) | Search Service Contributor | Search service: create/update the index | `ingestion_search_service` |
-| Deployer (ingestion) | Search Index Data Contributor | Search service: upload documents | `ingestion_search_data` |
-| Deployer (frontend deploy) | Storage Blob Data Contributor | Storage (frontend, `$web`) for `make deploy-frontend` | `deployer_frontend_storage` |
 | Entra groups (`azure_ad_groups`) | Contributor | Resource group | `env_group` |
-| GitHub deploy SP (only if configured) | Contributor | Resource group (`az acr build`, `az containerapp update`) | `github_deploy["rg_contributor"]` |
-| GitHub deploy SP | Storage Blob Data Contributor | Storage (frontend `$web`) | `github_deploy["frontend_blob"]` |
-| GitHub deploy SP | Storage Blob Data Contributor | Storage (docs) | `github_deploy["docs_blob"]` |
-| GitHub deploy SP | Search Service Contributor | Search service | `github_deploy["search_service"]` |
-| GitHub deploy SP | Search Index Data Contributor | Search service | `github_deploy["search_data"]` |
-| GitHub deploy SP | `Agent` app role (Entra) | Agents app | `github_deploy_agent` |
 
-**Outputs:** `agents_app_id`, `agents_app_id_uri` (`api://igm-pilot-agents`; hard-coded, not from `name_prefix`), `frontend_app_id`, `agent_access_scope` (`api://igm-pilot-agents/agent_access`), `gateway_app_role`, `task_token_keys`, `mcp_app_id`, `mcp_app_id_uri`, `mcp_api_scope` (`api://igm-pilot-mcp/tool_access`), `github_deploy_client_id` (null unless GitHub OIDC is configured), `document_group_ids` (JSON), `agent_user_group_ids` (map).
+Assignments for people and CI identities are in `infra/access`, not here:
+
+| Identity | Role | Scope | `infra/access` address |
+|---|---|---|---|
+| Users in `agent_user_group_members` | `User` app role (Entra app assignment) | Agents app (sign-in to the chatbot) | `chatbot_user` (`people.tf`) |
+| Users in `ingestion_user_ids` | `Agent` app role (Entra) | Agents app (`make ingest` embeddings via `/openai`) | `ingestion_user` (`people.tf`) |
+| Operators (`operator_ids`) | Key Vault Crypto Officer | Key Vault (create task-token keys when applying locally) | `operator["kv_crypto:<id>"]` (was `deployer_kv_crypto`) |
+| Operators | Storage Blob Data Contributor | Storage (docs): blob upload by `make ingest` | `operator["docs_blob:<id>"]` (was `ingestion_storage`) |
+| Operators | Search Service Contributor | Search service: create/update the index | `operator["search_service:<id>"]` (was `ingestion_search_service`) |
+| Operators | Search Index Data Contributor | Search service: upload documents | `operator["search_data:<id>"]` (was `ingestion_search_data`) |
+| Operators | Storage Blob Data Contributor | Storage (frontend, `$web`) for `make deploy-frontend` | `operator["frontend_blob:<id>"]` (was `deployer_frontend_storage`) |
+| GitHub deploy / plan / apply identities | See [Access configuration](#access-configuration) | | `github`, `github_custom`, `github_graph`, `github_deploy_agent` (`github.tf`) |
+
+**Module inputs added:** `servicebus_supervisor_inbox_id`, `state_storage_id`, `task_table_name`, `entra_owner_ids` (owners of the groups and service principals: the operators and the CI apply identity, explicit so a CI run never makes itself the only owner). Removed: `ingestion_user_ids`, `agent_user_group_members`, `document_group_members`, `github_organization`, `github_repository`, `github_federated_identities`.
+
+**Outputs:** `agents_app_id`, `agents_app_id_uri` (`api://igm-pilot-agents`; hard-coded, not from `name_prefix`), `frontend_app_id`, `agent_access_scope` (`api://igm-pilot-agents/agent_access`), `gateway_app_role`, `task_token_keys`, `task_token_key_names`, `mcp_app_id`, `mcp_app_id_uri`, `mcp_api_scope` (`api://igm-pilot-mcp/tool_access`), `document_group_ids` (JSON), `agent_user_group_ids` (map), `access_targets` (the agents service principal object ID, the `User` and `Agent` role IDs, the three app registration IDs, and the group IDs by kind: read by `infra/access`). `github_deploy_client_id` was removed.
 
 No agent, MCP or human identity has an Azure OpenAI role, and the agents have no Key Vault secret access (only their task-token keys). APIM's MI no longer holds Search, Key Vault or Storage roles. Two more identities hold roles outside this module: the MCP MI's custom Foundry role (`modules/web_search`) and the turn curator's identity (`modules/audit_envelope`: Log Analytics Reader, Monitoring Metrics Publisher on the DCR, AcrPull). The kill switch module creates no role assignments: the operator writing the state needs API Management Service Contributor (or higher, e.g. resource-group Owner/Contributor) on `apim-<prefix>`, granted outside Terraform.
 
@@ -499,15 +572,18 @@ No agent, MCP or human identity has an Azure OpenAI role, and the agents have no
 - **Service Bus Sender / Receiver:** the supervisor publishes tasks and the specialists publish replies to the one topic; each receives only from its own subscription, so the hr identity cannot read research tasks and vice versa.
 - **Content Safety Cognitive Services User:** keyless moderation calls from every agent and MCP (fail closed if the token or call fails).
 - **AcrPull:** each app pulls its own image with its own identity (no registry admin user).
-- **Crypto Service Encryption User on task-token keys:** wrap (supervisor, every specialist key) and unwrap (each specialist, its own key) of the per-task AES key that seals the MCP token in Service Bus.
-- **MCP data roles (index, container, per-secret):** the tools call the services directly; the roles bound what even a buggy tool could read, on top of the group filters in code.
+- **Supervisor inbox Receiver and table role:** the supervisor alone reads queued user requests and writes their state; the table role is scoped to the one table.
+- **Crypto Service Encryption User on task-token keys:** wrap (supervisor, every specialist key and its own) and unwrap (each agent, its own key) of the per-task AES key that seals the MCP token in Service Bus.
+- **MCP data roles (index, container, per-secret):** the tools call the services (through the APIM facades, which forward MCP's own token); the roles bound what even a buggy tool could read, on top of the group filters in code.
 - **APIM OpenAI User:** the only path to Azure OpenAI. Removing it stops every LLM call.
-- **Entra app roles:** `Gateway` proves a request came through APIM; `Agent` opens `/openai`; `KillSwitch.Read` exists only so MCP can get a token for the governance API.
+- **Entra app roles:** `Gateway` proves a request came through APIM; `Agent` opens `/openai`; `KillSwitch.Read` exists only so MCP can get a token for the governance API; `User` exists only so people can be assigned (sign-in).
+
+The outbound facades do not change these roles: APIM forwards each caller's own token, so the backend still authorizes that identity, and APIM's managed identity holds no Search, Key Vault, Storage or Content Safety role.
 
 **Identity model:** the three agents share one API registration; MCP has its own so it only accepts tokens minted for it (OBO). Authorization is layered: app assignment (who can get a token at all), app roles (`Gateway` for APIM → supervisor, `Agent` for `/openai`, `KillSwitch.Read` for MCP's state reads), delegation policy (groups → specialists), document ACLs (`group_ids` filters in Search and Storage using the token's groups), `KEY_VAULT_SECRET_POLICY`, and per-identity Azure RBAC scoped to the index, container or secret each tool reads. The kill switch sits across all of them: it can refuse any of these paths regardless of the caller's rights.
 
 **Limitations:**
-- App assignment is per user (`agent_app_user`), not per group: assigning a group needs Entra ID P1.
+- App assignment is per user (`chatbot_user` in `infra/access`; was `agent_app_user` here), not per group: assigning a group needs Entra ID P1.
 - Users in more than 200 groups receive a groups-overage claim instead of a list; they are treated as having no groups (checks fail closed).
 - Creating app registrations, service principals, app roles, groups and app role assignments needs Entra rights beyond resource-group Owner (e.g. Application Administrator / Cloud Application Administrator, and Groups Administrator for `azuread_group`).
 - The built-in "Crypto Service Encryption User" role allows unwrap as well as wrap, so the supervisor could unwrap task tokens; it already holds the user's token, so this grants nothing new.
@@ -611,7 +687,7 @@ per query.
 | Resource | Logs | Metrics |
 |---|---|---|
 | Key Vault | `AuditEvent` | `AllMetrics` |
-| Storage (docs), Storage (frontend) | — | `Transaction` |
+| Storage (docs), Storage (frontend) | — | `Transaction` (`Capacity` stated as disabled). The task-state account has no diagnostic setting |
 | ACR | `ContainerRegistryRepositoryEvents`, `ContainerRegistryLoginEvents` | `AllMetrics` |
 | APIM | `GatewayLogs` | `AllMetrics` |
 | AOAI | `Audit` | `AllMetrics` |
@@ -621,9 +697,13 @@ per query.
 | Service Bus | `OperationalLogs` (no message bodies) | `AllMetrics` |
 | Front Door (`waf` module) | `FrontDoorAccessLog`, `FrontDoorWebApplicationFirewallLog` | `AllMetrics` |
 | Container apps `ca-<prefix>-supervisor`, `-hr`, `-research`, `-mcp` (`audit_envelope`, `ds-<prefix>-<app>-metrics`) | — | `AllMetrics` (per-app CPU, memory, replicas, restarts → `AzureMetrics`; the environment's setting has environment-level metrics only) |
-| AOAI, second setting (`audit_envelope`, `ds-<prefix>-openai-requests`) | `RequestResponse` (per-request log) | — |
+| AOAI, second setting (`audit_envelope`, `ds-<prefix>-openai-requests`) | `RequestResponse` (per-request log) | — (`AllMetrics` stated as disabled) |
 
-All settings send to the Log Analytics workspace (`log-<prefix>`). AOAI therefore has two diagnostic settings (Azure allows up to five per resource).
+All settings send to the Log Analytics workspace (`log-<prefix>`). AOAI therefore has two diagnostic settings (Azure allows up to five per resource). Azure returns every metric category of a setting, so a category left out of the configuration showed up as a removal in every plan; the unused ones are now declared with `enabled = false`.
+
+The two availability tests set only `var.tags`: the provider adds the `hidden-link:<App Insights ID>` tag itself from `application_insights_id`, and the explicit one caused a diff on every plan.
+
+The outbound facades are APIs on the same APIM instance, so their traffic is in the APIM metrics, `GatewayLogs` and App Insights requests (operation name = URL) like the other APIs; there are no facade-specific alerts.
 
 **Sentinel analytics rules** (all enabled, trigger when the query returns rows):
 
@@ -692,7 +772,7 @@ The workbook and query-pack queries have stable GUID names (`uuidv5`); previousl
 |---|---|---|
 | `azurerm_api_management_named_value.state` | `kill-switch-state` | Base64 of the state JSON `{version, updated_at, kills[]}`; each kill has `scope`, `target` (plus `reason`, `incident_id`, `engaged_by`, `engaged_at` written by the CLI). Terraform creates it empty (`{"version": 0, "updated_at": "", "kills": []}`) and then **ignores `value`** (`lifecycle.ignore_changes`), so `terraform apply` never releases an engaged kill. Not secret |
 | `azurerm_api_management_named_value.agent_ids` | `kill-switch-agent-ids` | `"<MI client ID>=<agent_id>;..."` for supervisor, hr, research and mcp. Managed by Terraform (updated when an identity is recreated). Lets the fragment name the agent behind an `/openai` token |
-| `azurerm_api_management_policy_fragment.kill_switch` | `igm-kill-switch` | `policies/kill_switch_fragment.xml`, XML format, depends on both named values. Included by `aoai.xml` (twice) and `agent.xml` (once) |
+| `azurerm_api_management_policy_fragment.kill_switch` | `igm-kill-switch` | `policies/kill_switch_fragment.xml`, XML format, depends on both named values. Included by `aoai.xml` (twice), `agent.xml` (once) and `passthrough.xml` (twice, on each outbound facade) |
 | `azurerm_api_management_api.governance` + operation `get-kill-switch` + policy + release `release-governance-<prefix>` | API `governance`, display name "IGM Governance", path `governance` | HTTPS only, `subscription_required = false`, no `service_url` (the policy answers itself). One operation: `GET /kill-switch`. Policy `policies/governance.xml` |
 | `azurerm_sentinel_alert_rule_scheduled.kill_switch` (for_each `engaged`, `fail_closed`, `blocked_traffic`) | `<prefix>-kill-switch-engaged`, `-fail-closed`, `-blocked-traffic` | See the [Sentinel table](#monitoring--observability-alerting-and-siem) |
 | `azurerm_log_analytics_saved_search.kill_switch` | `<prefix>-kill-switch-activity` ("Kill switch activity", category "IGM Pilot") | Union of the services' `kill_switch_*` events and APIM's `Kill switch blocked ...` traces, newest first |
@@ -704,15 +784,15 @@ The workbook and query-pack queries have stable GUID names (`uuidv5`); previousl
 3. Walk `kills`: `global` matches at once; `agent` and `model` match by equality; `route` `s:t` matches `S:T` when `s` is `*` or `S`, and `t` is `*` or `T`. Same rules as `KillState.find()` in `backend/kill_switch/igm_kill_switch/state.py`; keep the two identical.
 4. On a match: trace to Application Insights and `return-response` 503 (see [apim](#apim--api-management-governance-gateway)).
 
-No current policy sets `ksRoute`: route kills are enforced by the services (fan-out, specialist worker, MCP client, MCP `tools/call`), not by APIM.
+Only `passthrough.xml` sets `ksRoute`, to `*:<facade>` (`*:keyvault`, `*:mcp`, ...), so a route kill whose target is a facade name is refused in APIM for every caller. Of those names only `mcp` is in the agent manifest (as an agent), so the CLI accepts `route '*:mcp'` but refuses `*:keyvault`, `*:content-safety`, `*:tables`, `*:blob`, `*:search`, `*:foundry` (`Unknown route target`): the facade route check exists in APIM but cannot be engaged until the manifest lists those targets. Other route kills (`supervisor:hr`, `*:web_search`, ...) are enforced by the services (fan-out, specialist worker, MCP client, MCP `tools/call`), not by APIM. On `/mcp` the post-authentication check finds no agent (the token's `azp` is the agents app, not a managed identity), so an `agent` kill of `hr` or `research` is enforced by the services there.
 
 **`governance.xml`, in order:** `<base />` → `validate-jwt` (tenant v2 metadata; audiences `api://igm-pilot-agents` and `{{agents-app-client-id}}`; no role check: the state names scopes and incidents, nothing secret) → `return-response` 200 with `Content-Type: application/json`, `Cache-Control: no-store` and the decoded state as the body. It deliberately does **not** include the fragment: the state must stay readable while everything is killed, or the services could never see a release.
 
 **How state changes flow:** the operator runs the CLI (`az login`; needs API Management Service Contributor on `apim-<prefix>`), which PATCHes the named value through ARM with `If-Match` (ETag concurrency). APIM evaluates the new value on the next request. Each service polls `KILL_SWITCH_STATE_URL` every `KILL_SWITCH_REFRESH_SECONDS` (default 5 s) with its MI token; if it cannot read the state for `KILL_SWITCH_MAX_STALE_SECONDS` (default 60 s), or never could, it behaves as if a global kill were engaged. `make kill-switch-status` shows the engaged kills.
 
-**Outputs:** `fragment_name` (`igm-kill-switch`; used by `apim` for `aoai.xml` and by the root for `agent.xml`), `state_url` (`<gateway>/governance/kill-switch`; the root builds the same string for `KILL_SWITCH_STATE_URL` instead of using this output).
+**Outputs:** `fragment_name` (`igm-kill-switch`; used by `apim` for `aoai.xml` and by the root for `agent.xml` and `passthrough.xml`), `state_url` (`<gateway>/governance/kill-switch`; the root builds the same string for `KILL_SWITCH_STATE_URL` instead of using this output).
 
-> The header comment in `modules/kill_switch/main.tf` still says the fragment is included by "tool API policies": those APIs no longer exist. Only `/supervisor` and `/openai` include it.
+> The header comment in `modules/kill_switch/main.tf` says the fragment is included by "tool API policies": the old tool APIs are gone, but the outbound facades (`passthrough.xml`) include it now, so `/supervisor`, `/openai` and the seven facades do.
 
 ---
 
@@ -742,9 +822,9 @@ No current policy sets `ksRoute`: route kills are enforced by the services (fan-
 | `azurerm_log_analytics_saved_search.turn_timeline` | function `IgmTurnTimeline(turn_id:string, lookback:timespan = 1d)` | `kql/turn_timeline.kql`: live drill-down for one turn straight from the source tables (requests, dependencies, logs, exceptions, tagged console lines) in time order; no curator lag, exact correlation only. The turn ID is the `X-Turn-Id` response header |
 | `azurerm_log_analytics_saved_search.hunt_flagged_turns` | `<prefix>-hunt-flagged-turns` | Sentinel hunting query (category "Hunting Queries"), see [monitoring](#monitoring--observability-alerting-and-siem) |
 | `azurerm_user_assigned_identity.curator` | `id-<prefix>-turn-curator` | The curator's identity |
-| `azurerm_container_app_job.curator` | `caj-<prefix>-turn-curator` | Scheduled job in `cae-<prefix>`: parallelism 1, one completion, 0.25 vCPU / 0.5 GiB, 600 s timeout, 1 retry; image pulled from `acr_login_server` with the curator identity. Env: `AZURE_CLIENT_ID`, `LOG_ANALYTICS_WORKSPACE_ID` (workspace GUID), `LOGS_INGESTION_ENDPOINT`, `DCR_IMMUTABLE_ID`, `DCR_STREAM_NAME`, `LAG_MINUTES`, `CATCHUP_MINUTES`. Created after its three role assignments and the `IgmTurnEnvelopes` function, so the first run can pull, query and ingest |
+| `azurerm_container_app_job.curator` | `caj-<prefix>-turn-curator` | Scheduled job in `cae-<prefix>` (`workload_profile_name = "Consumption"`, as Azure reports it): parallelism 1, one completion, 0.25 vCPU / 0.5 GiB, 600 s timeout, 1 retry; image pulled from `acr_login_server` with the curator identity. Env: `AZURE_CLIENT_ID`, `LOG_ANALYTICS_WORKSPACE_ID` (workspace GUID), `LOGS_INGESTION_ENDPOINT`, `DCR_IMMUTABLE_ID`, `DCR_STREAM_NAME`, `LAG_MINUTES`, `CATCHUP_MINUTES`. Created after its three role assignments and the `IgmTurnEnvelopes` function, so the first run can pull, query and ingest |
 | `azurerm_monitor_diagnostic_setting.container_app` (for_each `container_apps`) | `ds-<prefix>-<app>-metrics` | Per-app `AllMetrics` → `AzureMetrics`. Targets the apps by ID built from their names, hence the root's `depends_on = [module.container_apps]` |
-| `azurerm_monitor_diagnostic_setting.openai_requests` | `ds-<prefix>-openai-requests` | AOAI `RequestResponse` log (the `monitoring` setting exports `Audit` only) |
+| `azurerm_monitor_diagnostic_setting.openai_requests` | `ds-<prefix>-openai-requests` | AOAI `RequestResponse` log (the `monitoring` setting exports `Audit` only); `AllMetrics` declared disabled so plans stay clean |
 
 **Curator roles:**
 
@@ -760,9 +840,11 @@ No current policy sets `ksRoute`: route kills are enforced by the services (fan-
 
 ---
 
-## Root resources (supervisor API facade)
+## Root resources (APIM facades)
 
-Created in `main.tf` after `container_apps`, because the backend URL needs the ACA environment's default domain:
+### Supervisor API (`main.tf`)
+
+Created after `container_apps`, because the backend URL needs the ACA environment's default domain:
 
 | Resource | Notes |
 |---|---|
@@ -771,13 +853,53 @@ Created in `main.tf` after `container_apps`, because the backend URL needs the A
 | `azurerm_api_management_api_policy.agent_facade` | `modules/apim/policies/agent.xml`, rendered with `templatefile()` (`kill_switch_fragment = module.kill_switch.fragment_name`); `depends_on = [module.apim]` for its named values. Step order in [apim](#apim--api-management-governance-gateway) |
 | `azurerm_api_management_api_release.agent_facade` | `release-supervisor-<prefix>`: makes the API online |
 
-Only the supervisor is exposed. Specialists and MCP are reached internally (Service Bus, internal ingress) and governed by token checks, the delegation policy and the in-process kill switch, not APIM.
+Only the supervisor is exposed to users, and it only accepts and queues requests (POST `/a2a/tasks` → 202) and serves their status (GET `/a2a/tasks/{id}`): every agent receives its work from Service Bus. The specialists have no HTTP task endpoint.
+
+### Outbound facades (`apim_outbound.tf`)
+
+Every outbound HTTP call of the agents and MCP goes through APIM, except Service Bus (AMQP), Entra token requests and telemetry (Application Insights). `/openai` (module `apim`) was already in this path; `apim_outbound.tf` adds one API per other backend:
+
+| Resource | Notes |
+|---|---|
+| `azurerm_api_management_api.outbound` (for_each facade) | Name `out-<facade>`, path `<facade>`, HTTPS, **`subscription_required = false`**, `service_url` = the backend |
+| `azurerm_api_management_api_operation.outbound_catch_all` | `/*` per verb: `GET POST PUT PATCH DELETE HEAD` (6 per facade, 42 in all, `catch-all-<verb>`) |
+| `azurerm_api_management_api_policy.outbound` | `modules/apim/policies/passthrough.xml`, rendered with `templatefile()` (`route`, `audiences`, `allowed_client_ids`, `kill_switch_fragment`); `depends_on = [module.apim]` for `{{tenant-id}}` |
+| `azurerm_api_management_api_release.outbound` | `release-out-<facade>-<prefix>` |
+
+| Facade | Backend | Token audience (`validate-jwt`) | Allowed callers (`azp` / `appid`) |
+|---|---|---|---|
+| `/content-safety` | `https://cs-<prefix>.cognitiveservices.azure.com` | `https://cognitiveservices.azure.com` | The three agent MIs and the MCP MI |
+| `/keyvault` | Key Vault URI | `https://vault.azure.net` | The three agent MIs (task-token keys) and the MCP MI (secrets in `KEY_VAULT_SECRET_POLICY`) |
+| `/tables` | `st<prefix>state` table endpoint | `https://storage.azure.com` | Supervisor MI |
+| `/blob` | `st<prefix>docs` blob endpoint | `https://storage.azure.com` | MCP MI |
+| `/search` | AI Search endpoint | `https://search.azure.com` | MCP MI |
+| `/foundry` | Host of the Foundry project endpoint (`https://aif-<prefix>.services.ai.azure.com`) | `https://ai.azure.com` | MCP MI |
+| `/mcp` | `https://<mcp_fqdn>` (MCP external ingress) | `api://igm-pilot-mcp` and the MCP app client ID | The agents app (the OBO client of the user's MCP token) |
+
+Each audience is accepted with and without the trailing slash; issuers are the tenant's v1 (`https://sts.windows.net/<tenant>/`, managed-identity tokens for Azure services) and v2 endpoints.
+
+**`passthrough.xml` inbound, in order:**
+
+1. `<base />`.
+2. `set-variable ksRoute = "*:<facade>"`, then `include-fragment igm-kill-switch` (**before authentication**): a `global` kill or a route kill on `*:<facade>` → 503 (see [kill_switch](#kill_switch--kill-switch-apim-side-and-detection) for which route targets the CLI accepts).
+3. `validate-jwt` for the facade's audiences (token kept in `jwt`). Failure → 401.
+4. `azp` (else `appid`) must be one of the facade's allowed client IDs, else 403.
+5. `include-fragment igm-kill-switch` (**after authentication**): the calling agent, from `azp` through `kill-switch-agent-ids`.
+6. The `Authorization` header is forwarded **unchanged**: no `authentication-managed-identity`, so the backend authorizes the caller's own identity (each agent's Key Vault key, the one table, the docs container, the search index) and least privilege is unchanged.
+
+APIM is the Consumption tier (not VNet-integrated), so every facade backend is reached on its public endpoint and must keep public network access enabled (storage accounts: `publicNetworkAccess = Enabled`; MCP: external ingress).
+
+**Output:** `outbound_api_urls` (facade → `<gateway>/<facade>`). `container_apps` does not use it: the root builds the same URLs from `module.apim.gateway_url`.
+
+### Locals and module calls
 
 The root also defines `local.delegation_policy` (from `module.identity.agent_user_group_ids`, or `var.delegation_policy` when set), the `kill_switch` module call (with `agent_client_ids` = the three agent MI client IDs plus `mcp`), and the `audit_envelope` module call (`depends_on = [module.container_apps]`).
 
 ---
 
 ## Variables
+
+Every stage sets them in `env/<stage>/stage.tfvars` (the only input of the platform plan, locally and in CI/CD); the defaults below apply when a stage file leaves a variable out.
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
@@ -795,8 +917,6 @@ The root also defines `local.delegation_policy` (from `module.identity.agent_use
 | `hr_image` | string | `crigmpilot.azurecr.io/agents/hr:latest` | HR specialist image |
 | `mcp_image` | string | `crigmpilot.azurecr.io/mcp-server:latest` | MCP server image |
 | `agent_user_groups` | map(object) | `hr`, `research` (`igm-pilot-<agent>-agent-users`) | One Entra user group per specialist; `DELEGATION_POLICY` is built from their IDs |
-| `agent_user_group_members` | map(list(string)) | `{}` | Specialist → user object IDs. Set in `terraform.tfvars`. Authoritative. Each member is also assigned to the agents app; users in no group cannot sign in to the chatbot (`AADSTS50105`) |
-| `ingestion_user_ids` | list(string) | `[]` | User object IDs given the `Agent` app role so they can call APIM `/openai` directly (`make ingest`). Everyone else reaches the LLM only through the agents. Sign in again after a change |
 | `delegation_policy` | string (JSON object or empty, validated) | `""` | Override for `DELEGATION_POLICY` (specialist → allowed group IDs; `[]` = any authenticated caller; unlisted specialists denied). Empty = built from `agent_user_groups` |
 | `frontend_redirect_uris` | list(string) | `["http://localhost:5173", "http://localhost:3000"]` | Local-dev SPA redirect URIs (Front Door and static-site URLs are added automatically) |
 | `preauthorize_azure_cli` | bool | `true` | Pre-authorize the Azure CLI for `agent_access` (operators, Phase 6). Set `false` in production if not needed |
@@ -807,15 +927,14 @@ The root also defines `local.delegation_policy` (from `module.identity.agent_use
 | `llm_token_budget_per_hour` | number | `500000` | Hourly LLM token budget; the `llm-token-budget` alert fires above it |
 | `cost_alert_emails` | list(string) | `["zach.zhao@atos.net"]` | Budget alert emails; the first is also the monitoring action group's email |
 | `monthly_budget_amount` | number | `500` | Monthly budget in USD |
-| `azure_ad_groups` | map(object) | developers / operators / admins (`igm-pilot-*`) | Entra security groups created and granted Contributor on the resource group |
+| `azure_ad_groups` | map(object) | developers / operators / admins (`igm-pilot-*`) | Entra security groups created and granted Contributor on the resource group. No `members` attribute any more: members come from `env_group_members` in `infra/access` |
 | `document_groups` | map(object) | `hr-admins`, `people-managers` (`igm-pilot-*`) | Entra groups for HR document ACLs; keys are the group names in the ingestion manifest. Document access only |
-| `document_group_members` | map(list(string)) | `{}` | Group key → user object IDs. Set in `terraform.tfvars` (gitignored; see `terraform.tfvars.example`). Authoritative |
 | `content_safety_endpoint` | string | `""` | **Unused** (Content Safety comes from `core`) |
 | `content_safety_key` | string, sensitive | `""` | **Unused** |
-| `github_organization` | string | `""` | With `github_repository`, creates the GitHub Actions OIDC deploy identity (`modules/identity/github.tf`) |
-| `github_repository` | string | `""` | Repository name for the deploy identity's federated credentials |
-| `github_federated_identities` | map(object) | `{}` | Federated credentials by name (`repository`, `environment`, optional `description`); empty = one for environment `dev` |
 | `key_vault_secret_policy` | string (JSON object, validated) | `"{}"` | MCP `key_vault` tool: secret name → Entra group object IDs allowed to read it (`[]` = any authenticated user); unlisted secrets denied; `{}` denies all. MCP gets Key Vault Secrets User on each listed secret, so a secret must exist before it is listed |
+| `entra_owner_ids` | list(string) | — (required) | Owners of the Entra groups and service principals this configuration creates: the operators and the CI apply identity (object IDs). Explicit, so a CI run never makes itself the only owner. Set in `env/<stage>/stage.tfvars`; the apply identity's ID is the `infra/access` output `github_object_ids.apply` |
+
+**Removed root variables** (2026-11-10): `agent_user_group_members`, `document_group_members`, `ingestion_user_ids` (now variables of `infra/access`, set in `env/<stage>/members.tfvars`), `github_organization`, `github_repository` (now in `env/<stage>/access.tfvars`) and `github_federated_identities` (replaced by `github_environments` in `infra/access`). A leftover value for one of them in a `-var-file` only produces an undeclared-variable warning. The variables of `infra/access` are listed under [Access configuration](#access-configuration).
 
 The kill switch and the audit envelope add no root variables: the kill switch state is owned by its CLI, not Terraform, and the curator settings are module defaults (see [audit_envelope](#audit_envelope--unified-audit-envelope)); change them in the `module "audit_envelope"` block of `main.tf`.
 
@@ -828,7 +947,7 @@ The kill switch and the audit envelope add no root variables: the kill switch st
 | `openai_endpoint` | `ai` | AOAI endpoint |
 | `apim_gateway_url` | `apim` | `https://apim-<prefix>.azure-api.net` |
 | `agent_urls` | `container_apps` | Map agent → ingress FQDN |
-| `mcp_server_url` | `container_apps` | MCP internal FQDN |
+| `mcp_server_url` | `container_apps` | MCP ingress FQDN (external since the `/mcp` facade; the apps use `<gateway>/mcp`) |
 | `acr_login_server` | `core` | `cr<prefix>.azurecr.io` |
 | `frontend_storage_primary_web_endpoint` | `core` | Static website URL |
 | `storage_docs_primary_blob_endpoint` | `core` | Docs blob endpoint |
@@ -844,11 +963,14 @@ The kill switch and the audit envelope add no root variables: the kill switch st
 | `frontdoor_url` | `waf` | Front Door endpoint URL (use this for the SPA) |
 | `servicebus_namespace` | `messaging` | Fully qualified namespace |
 | `servicebus_topic_name` | `messaging` | `agent-tasks` |
-| `github_deploy_client_id` | `identity` | `AZURE_CLIENT_ID` for `.github/workflows/deploy.yml`; null unless `github_organization`/`github_repository` are set |
 | `agent_user_group_ids` | `identity` | Specialist → user group object ID |
 | `delegation_policy` | root | `DELEGATION_POLICY` as deployed |
 | `web_search_project_endpoint` | `web_search` | Foundry project of the web search agent |
-| `document_group_ids` | `identity` | JSON map of manifest group name → Entra group object ID; `make ingest` passes it as `DOCUMENT_GROUP_IDS` (GitHub variable of the same name for CI) |
+| `document_group_ids` | `identity` | JSON map of manifest group name → Entra group object ID; `make ingest` passes it as `DOCUMENT_GROUP_IDS` (GitHub variable of the same name for CI, set by `infra/access/github_settings.tf` from this output) |
+| `outbound_api_urls` | root (`apim_outbound.tf`) | Facade → `<gateway>/<facade>` for the seven outbound facades |
+| `access_targets` | `identity` + root | Read by `infra/access` through the remote state: the agents service principal object ID, the `User` / `Agent` role IDs, the app registration IDs, the group IDs, and `resource_group_id`, `key_vault_id`, `storage_docs_id`, `frontend_storage_id`, `search_service_id`. No secrets |
+
+`github_deploy_client_id` was removed: the workflows' `AZURE_CLIENT_ID` values are the `infra/access` output `github_client_ids` (keys `deploy`, `plan`, `apply`), which `github_settings.tf` writes into the GitHub environments.
 
 No root outputs for `kill_switch` or `audit_envelope`. Their fixed names: governance URL `<apim_gateway_url>/governance/kill-switch`, APIM named value `kill-switch-state`, curator job `caj-<prefix>-turn-curator`, DCR `dcr-<prefix>-turn-envelope`, table `IgmTurnEnvelope_CL`.
 
@@ -858,82 +980,203 @@ No root outputs for `kill_switch` or `audit_envelope`. Their fixed names: govern
 
 ### Prerequisites
 
-- Terraform ≥ 1.6, Azure CLI, `az login` to the target tenant and subscription.
-- **Azure:** Owner on the resource group (role assignments, Key Vault keys).
-- **Entra:** rights to create app registrations, service principals, app roles, app role assignments (including the `Gateway` and `Agent` roles to managed identities) and security groups.
+- Terraform 1.17.0 (the version CI/CD pins; the state must not be written by a newer one), Azure CLI, `az login` to the target tenant and subscription. The CLI session is also used by the `terraform_data.frontend_static_website` step (`az storage blob service-properties update --auth-mode login`).
+- **Azure:** Owner on the resource group (role assignments), Storage Blob Data Contributor on the state container, and the data-plane roles `infra/access` grants to `operator_ids` (Key Vault Crypto Officer for the task-token keys; Storage Blob Data Contributor on `st<prefix>web` for the static website step). Owner alone does not give Key Vault or storage data-plane rights.
+- **Entra:** rights to create app registrations, service principals, app roles, app role assignments (including the `Gateway` and `Agent` roles to managed identities) and security groups, and to be listed in `entra_owner_ids`.
 - One free (F0) Content Safety account per subscription: delete any other F0 Content Safety account first.
 - `web_search` registers the `Microsoft.Bing` resource provider on the subscription, which needs subscription-level register rights unless it is already registered.
-- `infra/terraform.tfvars` (from `terraform.tfvars.example`) with `agent_user_group_members` and `document_group_members` (and `ingestion_user_ids` for whoever runs `make ingest`); without them the groups are empty and nobody can sign in to the chatbot (the agents app requires assignment).
+- For `infra/access`: `infra/env/dev/members.tfvars` (from `env/members.tfvars.example`) with `operator_ids` (required), `agent_user_group_members`, `document_group_members`, `env_group_members` (and `ingestion_user_ids` for whoever runs `make ingest`); without them the groups are empty and nobody can sign in to the chatbot (the agents app requires assignment). Also `GITHUB_TOKEN` with admin rights on the repository (`export GITHUB_TOKEN=$(gh auth token)`).
 - `audit/turn-curator:latest` in ACR before the curator job's first scheduled run (`make acr-build`); the job is created regardless, but its runs fail to pull until the image exists.
 
 ### Apply
 
 ```bash
-# terraform init is needed once per new module or provider (kill_switch and
+# Once per stage, and after adding a module or provider (kill_switch and
 # audit_envelope are local modules: init registers them; without it plan fails
-# with "Module not installed").
-terraform -chdir=infra init
+# with "Module not installed"). Connects to the stage's remote state.
+make tf-init                 # STAGE defaults to dev
 
+make tf-plan                 # saved to infra/env/dev/dev.tfplan
+make tf-apply                # applies exactly that plan
+
+# The same without make:
+export TF_DATA_DIR=.terraform-dev
+terraform -chdir=infra init -backend-config=env/dev/backend.hcl
 terraform -chdir=infra plan \
-  -var="subscription_id=<subscription-id>" \
-  -var="tenant_id=<tenant-id>" \
-  -var="github_organization=<org>" \
-  -var="github_repository=<repo>"
+  -var-file=env/dev/stage.tfvars \
+  -out=env/dev/dev.tfplan
+terraform -chdir=infra apply env/dev/dev.tfplan
 
-terraform -chdir=infra apply \
-  -var="subscription_id=<subscription-id>" \
-  -var="tenant_id=<tenant-id>" \
-  -var="github_organization=<org>" \
-  -var="github_repository=<repo>"
-
-# then images, rollout, specialist replicas and the SPA (see After apply)
-make acr-build rollout min-replicas deploy-frontend
+# then images, rollout and the SPA, together (see After apply)
+make acr-build rollout deploy-frontend
 ```
 
-Pass `github_organization` / `github_repository` on **every** apply once the GitHub deploy identity exists: leaving them out plans to destroy it (`github.tf` is conditional on both). `terraform.tfvars` is read automatically from `infra/`. `make tf-plan` / `make tf-apply` run plain `terraform -chdir=infra plan|apply` and prompt for the required variables.
+The platform plan reads only `stage.tfvars`: `members.tfvars` belongs to the access configuration.
+
+**Each stage is a folder**, `infra/env/<stage>/`:
+
+| File | Committed | Holds |
+|---|---|---|
+| `stage.tfvars` | yes | The stage's platform settings (the only input of the platform plan) |
+| `backend.hcl` | yes | Where the stage's platform state lives |
+| `access.tfvars` | yes | Settings of the access configuration |
+| `access-backend.hcl` | yes | Where the stage's access state lives |
+| `members.tfvars` | no (gitignored) | People: user object IDs (access configuration only) |
+| `<stage>.tfplan`, `<stage>-access.tfplan` | no (gitignored) | The last `make tf-plan` / `make access-plan`; short-lived, may hold sensitive values |
+
+**State is remote**, one blob per stage and configuration, in Azure Storage with Entra auth only (no account keys), ZRS, blob versioning, 30-day soft delete for blobs and containers, a `CanNotDelete` lock and, when `STATE_LOG_WORKSPACE_ID` is set, read/write/delete logs to Log Analytics: `stigmtfstate` (`rg-igm-tfstate`, container `tfstate`) holds `dev.tfstate`, `dev-access.tfstate` and `staging.tfstate` / `staging-access.tfstate`; prod gets its own account (`stigmtfstateprd` in `rg-igm-tfstate-prd`, not created yet). The storage is created by `infra/bootstrap/state-storage.sh`, outside this configuration, so a destroy can never delete it. Readers and writers need **Storage Blob Data Contributor** on the `tfstate` container (the script grants it to `STATE_PRINCIPALS`, default the signed-in user; `infra/access` grants it to the CI plan and apply identities). Until 2026-11-10 the dev state was local (`infra/terraform.tfstate`).
+
+**One data directory per stage:** Terraform remembers the backend in its data directory, so each stage has its own, `infra/.terraform-<stage>` (dev too: `infra/.terraform-dev`). The Makefile (`export TF_DATA_DIR := .terraform-$(STAGE)`, also for `make ingest`), `scripts/tf-script.sh`, `scripts/test.sh` and the CI/CD jobs set `TF_DATA_DIR` from the stage (`infra/access/.terraform-<stage>` for the access configuration), so a stage can never plan against another stage's state. When running `terraform` by hand, set it first, or Terraform uses `infra/.terraform`, which belongs to no stage:
+
+```bash
+export TF_DATA_DIR=.terraform-dev
+terraform -chdir=infra output
+```
+
+**Stage settings** live in `infra/env/<stage>/stage.tfvars` (`dev`, `staging`, `prod`), committed and reviewed like code: subscription, tenant, location, resource group, `name_prefix`, tags, `entra_owner_ids`, images, models, frontend redirect URIs, sizes and budgets. Pass the stage's file on every plan. It no longer holds anything GitHub-related (the GitHub repository is in `access.tfvars`) or any user object ID other than the owners. `env/staging/stage.tfvars` and `env/prod/stage.tfvars` are templates (`scripts/tf-script.sh` refuses a stage whose files still contain `<...>` placeholders): their placeholders, and the Entra identifier URIs and group names fixed in the modules, must be dealt with before they can be applied.
+
+**People** (user object IDs: `operator_ids`, `agent_user_group_members`, `document_group_members`, `env_group_members`, `ingestion_user_ids`) stay out of git, in one file per stage: `infra/env/<stage>/members.tfvars` (copy `env/members.tfvars.example`). It is read only by the access configuration (see [Access configuration](#access-configuration)); CI/CD never sees it. Nothing is loaded automatically: there is no `terraform.tfvars`, so a stage never picks up another stage's members. `make access-plan` refuses to run without the members file, because every member list is authoritative and an empty one would remove everyone's access.
+
+### Access configuration
+
+Who and what may do what is a **separate Terraform configuration**, `infra/access`, with its own state per stage (`<stage>-access.tfstate`). It is applied by an **operator only** (a Global Administrator or Privileged Role Administrator, for the Microsoft Graph grants), never by CI:
+
+| `infra/access` manages | Why not in the platform configuration |
+|---|---|
+| The GitHub OIDC identities: `deploy`, `plan`, `apply` (`github.tf`): apps, federated credentials, Azure roles, Graph permissions, state access, two custom roles | The CI apply identity must not be able to change any CI identity: a federated credential added to one would make it usable from anywhere |
+| The GitHub side (`github_settings.tf`): the environments `<stage>-plan`, `<stage>-infra`, `<stage>`, their variables (`AZURE_CLIENT_ID`, tenant, subscription, and the deploy settings read from the platform state), the main-only branch policy on `-infra` and the deploy environment, and repository variables such as `TF_PLAN_ENABLED` | Changing who may deploy needs GitHub admin rights, which CI never has. Run with `export GITHUB_TOKEN=$(gh auth token)`, or `scripts/github-setup.sh <stage>` |
+| People (`people.tf`): group memberships, the users' `User` (chatbot sign-in) and `Agent` (`make ingest`) role assignments, operators' data-plane roles | Membership changes need tenant-wide Graph rights (`GroupMember.ReadWrite.All`), and app role assignments need `AppRoleAssignment.ReadWrite.All` (it can grant any permission, Graph included). Neither is given to CI |
+| Owners of the platform's app registrations (`azuread_application_owner.platform`: each operator; `.platform_apply`: the apply identity) | Ownership is what the apply identity's owner-only Graph permission works on |
+
+**The CI identities** (`github.tf`), one app registration and service principal per job kind, each with one federated credential (issuer `https://token.actions.githubusercontent.com`, subject `repo:<org>/<repo>:environment:<env>`, audience `api://AzureADTokenExchange`):
+
+| Identity | Name | GitHub environment (dev) | Azure roles | Entra / Graph |
+|---|---|---|---|---|
+| `deploy` | `<prefix>-github-deploy` | `dev` (`deploy.yml`; main only) | Contributor on the resource group (`az acr build`, `az containerapp update`), Storage Blob Data Contributor on `st<prefix>web` and `st<prefix>docs`, Search Service Contributor and Search Index Data Contributor | `Agent` app role on the agents app (ingestion embeds through `/openai`) |
+| `plan` | `<prefix>-github-plan` | `dev-plan` (`ci.yml`, `cd.yml`; any branch) | Reader on the resource group, Key Vault Reader, custom `<prefix> Terraform plan reader` (read calls that list keys or secrets during refresh), Storage Blob Data Contributor on the state container (lock) | Graph `Application.Read.All`, `Group.Read.All`, `User.Read.All` |
+| `apply` | `<prefix>-github-terraform` | `dev-infra` (`cd.yml`; main only) | Contributor and Role Based Access Control Administrator on the resource group, custom `<prefix> Terraform role definition writer` (the custom role in `web_search`), Key Vault Crypto Officer, Storage Blob Data Contributor on the state container | Graph `Application.ReadWrite.OwnedBy`, `Group.Create`, `Group.Read.All`, `User.Read.All`; owner of the platform's app registrations |
+
+**The CI apply identity's Entra rights are owner-only:** Graph `Application.ReadWrite.OwnedBy` (the platform's apps and service principals, which it owns), `Group.Create` (the platform's groups, which it owns through `entra_owner_ids`), and read rights. It cannot change apps or groups it doesn't own, group memberships, or anyone's role assignments (no `AppRoleAssignment` or `GroupMember` permission).
+
+**People** (`people.tf`, all authoritative: a membership or assignment not listed is removed on apply): `azuread_group_member.agent_users`, `.documents`, `.env` (from `agent_user_group_members`, `document_group_members`, `env_group_members`); `azuread_app_role_assignment.chatbot_user` (the `User` role for every agent user, per user); `azuread_app_role_assignment.ingestion_user` (the `Agent` role for `ingestion_user_ids`); `azurerm_role_assignment.operator` (for each of `operator_ids`: Key Vault Crypto Officer, Storage Blob Data Contributor on docs and on the frontend account, Search Service Contributor, Search Index Data Contributor).
+
+**GitHub side** (`github_settings.tf`, provider `integrations/github`): the three environments; the variables each workflow reads as `vars.*` (all: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`; deploy also `VITE_AAD_TENANT_ID`, `VITE_AAD_CLIENT_ID`, `SEARCH_ENDPOINT`, `APIM_BASE_URL`, `STORAGE_DOCS_ENDPOINT`, `DOCUMENT_GROUP_IDS`, from the platform state); a custom branch policy `main` on the apply and deploy environments (the plan environment is open to every branch and PR); required reviewers on the apply environment when `github_apply_reviewers` is set (GitHub offers them on private repositories only with GitHub Enterprise); repository variables from `github_repository_variables` (dev sets `TF_PLAN_ENABLED = "true"`; set them in one stage only). A value edited on github.com is put back by the next `make access-apply`. No secrets.
+
+| File (`infra/env/<stage>/`) | Committed | Holds |
+|---|---|---|
+| `access.tfvars` | yes | Subscription, tenant, `name_prefix`, where the platform state is (`main_state`), the GitHub repository and environments, reviewers, repository variables |
+| `access-backend.hcl` | yes | Where the access state lives (dev: `dev-access.tfstate` in the dev state account) |
+| `members.tfvars` | no | People: `operator_ids` (required), `agent_user_group_members`, `document_group_members`, `env_group_members`, `ingestion_user_ids` |
+
+**Variables of `infra/access`:**
+
+| Variable | Type | Default | Set in | Description |
+|---|---|---|---|---|
+| `subscription_id`, `tenant_id`, `name_prefix` | string | — (required) | `access.tfvars` | Same values as the stage's platform configuration (`name_prefix` names the GitHub identities and custom roles) |
+| `main_state` | object (`resource_group_name`, `storage_account_name`, `container_name`, `key`) | — (required) | `access.tfvars` | The platform state (same values as `backend.hcl`), read for `access_targets`; the CI identities also get access to this container |
+| `github_organization`, `github_repository` | string | — (required) | `access.tfvars` | Repository the CI identities trust (dev: `zach-zhao1/IGM_pilot1`) |
+| `github_environments` | object (`deploy`, `plan`, `apply`) | — (required) | `access.tfvars` | GitHub environment each identity trusts (dev: `dev`, `dev-plan`, `dev-infra`) |
+| `github_apply_reviewers` | list(number) | `[]` | `access.tfvars` | GitHub user IDs required to approve each apply (GitHub Enterprise on private repositories) |
+| `github_repository_variables` | map(string) | `{}` | `access.tfvars` | Repository-wide Actions variables (e.g. `TF_PLAN_ENABLED`) |
+| `operator_ids` | list(string), validated non-empty | — (required) | `members.tfvars` | Operators: owners of the app registrations, Key Vault Crypto Officer, the data-plane roles for `make ingest` and `make deploy-frontend`. Required, so a missing members file fails instead of removing everyone |
+| `agent_user_group_members` | map(list(string)) | `{}` | `members.tfvars` | Specialist → user object IDs; each member also gets the `User` role |
+| `document_group_members` | map(list(string)) | `{}` | `members.tfvars` | Document group key → user object IDs |
+| `env_group_members` | map(list(string)) | `{}` | `members.tfvars` | `azure_ad_groups` key (developers, operators, admins) → user object IDs (Contributor on the resource group) |
+| `ingestion_user_ids` | list(string) | `[]` | `members.tfvars` | Users given the `Agent` role to call `/openai` directly (`make ingest`) |
+
+**Outputs of `infra/access`:** `github_client_ids` (`AZURE_CLIENT_ID` per identity: keys `deploy`, `plan`, `apply`), `github_object_ids` (service principal object IDs; the `apply` one goes into `entra_owner_ids`).
+
+```bash
+make access-init                 # once per stage (STAGE defaults to dev)
+export GITHUB_TOKEN=$(gh auth token)
+make access-plan                 # saved to infra/env/dev/dev-access.tfplan
+make access-apply
+
+# or, all three with a confirmation prompt:
+bash scripts/github-setup.sh dev
+```
+
+`make access-plan` stops when `access.tfvars`, `members.tfvars` or `GITHUB_TOKEN` is missing.
+
+It reads the platform's `access_targets` output (group IDs, the agents app and its roles, resource IDs) through the remote state, so **a new stage is applied in this order**:
+
+1. `make tf-apply` with `entra_owner_ids` = the operators: creates the platform, its apps and groups.
+2. `make access-apply`: the CI identities, their rights, and people.
+3. Add the apply identity (`terraform -chdir=infra/access output github_object_ids`, key `apply`) to `entra_owner_ids` in `stage.tfvars`, then `make tf-apply` again: from then on CI can manage the platform's Entra objects.
+
+Step 1 also creates the task-token keys and sets the static website, which need Key Vault Crypto Officer and a blob data role that only step 2 grants (Owner on the resource group is not enough). On a brand-new stage expect step 1 to stop there with 403; complete step 2 (it needs `access_targets` in the platform state) and re-run `make tf-apply`. Not verified on a new stage: dev already had these roles when the split was made.
+
+Graph grants are app role assignments on Microsoft Graph's service principal: applying them **is** the admin consent.
+
+### One-off migrations
+
+The move of people and CI identities from the platform to `infra/access` (2026-11-10) adopts the existing objects; nothing is destroyed or recreated, so sign-in, group access and CI keep working:
+
+| File | Blocks | What it does |
+|---|---|---|
+| `infra/access_migration.tf` (platform) | `removed { lifecycle { destroy = false } }` | Forgets, without destroying: the GitHub deploy identity (`azuread_application_registration.github_deploy`, its service principal, `github` federated credentials, `github_deploy` role assignments, `github_deploy_agent`), the people's app role assignments (`agent_app_user`, `ingestion_user_agent`) and the operators' data-plane roles (`deployer_kv_crypto`, `ingestion_storage`, `ingestion_search_service`, `ingestion_search_data`, `deployer_frontend_storage`) |
+| `infra/access/imports_migration.tf` (gitignored: contains object IDs; `infra/access/imports_*.tf`) | `import` | Adopts the existing objects at their new addresses: the deploy identity (`azuread_application_registration.github["deploy"]`, its service principal and federated credential, `azurerm_role_assignment.github["deploy:*"]`, `github_deploy_agent`), `chatbot_user`, `ingestion_user`, `azurerm_role_assignment.operator`, `azuread_application_owner.platform`, and the existing group memberships (`azuread_group_member.agent_users`, `.documents`). Generated from the platform state |
+
+The platform's groups no longer set `members` (and `owners` moved from "whoever runs Terraform" to `entra_owner_ids`), so the platform stops managing memberships without removing them. The plan and apply identities did not exist before and are created, not imported. Apply both configurations once (platform first: `infra/access` needs its new `access_targets` output), check that both plans are clean, then delete both files.
+
+### CI/CD
+
+The platform configuration also runs in GitHub Actions (Terraform 1.17.0, `TF_DATA_DIR=.terraform-dev`, `-lock-timeout=5m`, OIDC sign-in, no secrets); `infra/access` never does.
+
+| Workflow | Terraform jobs |
+|---|---|
+| `ci.yml` (push to `dev_zz1`, PRs to `main`, `workflow_call` from `cd.yml`) | `terraform`: `fmt -recursive -check`, `init -backend=false`, `validate`. `plan`: dev, plan identity, environment `dev-plan`, only when the repository variable `TF_PLAN_ENABLED == 'true'` (and not for forks); plan text in the job summary |
+| `cd.yml` (push to `main`, or by hand) | `checks` (`ci.yml` with `skip_plan`) → `plan` (`dev-plan`, `-detailed-exitcode`, plan saved as an artifact for 1 day) → `apply` (`dev-infra`, only in a manual run with the `apply` input ticked and a plan with changes) → `deploy` (`deploy.yml`, `ingest: false`). A push whose plan has changes stops before deploy. `skip_terraform` skips plan and apply (Terraform applied by an operator). Concurrency group `tfstate-dev` |
+
+Both plan jobs fail if the initialized backend is not `azurerm`, so CI never plans against an empty local state.
 
 ### tf-script.sh
 
-`infra/tf-script.sh` is the operator's unattended apply for this environment. Run it with `bash infra/tf-script.sh` (from any directory: it changes into `infra/` itself; the file is not marked executable).
+`scripts/tf-script.sh` (moved from `infra/tf-script.sh`) is the operator's unattended apply of the platform configuration for one stage. Run it with `bash scripts/tf-script.sh` (from any directory: it changes into `infra/` itself). Platform only: people and CI identities are `make access-plan` / `make access-apply`.
 
 | Step | What it does |
 |---|---|
 | Strict mode | `set -euo pipefail`; unknown arguments exit 2; `--help` prints the header |
-| IDs | Subscription `1129899c-…`, tenant `fedaeb04-…`, GitHub `zach-zhao1/IGM_pilot1` as defaults; override with `TF_SUBSCRIPTION_ID`, `TF_TENANT_ID`, `TF_GITHUB_ORG`, `TF_GITHUB_REPO` |
+| Stage | `TF_STAGE` (default `dev`); exports `TF_DATA_DIR=.terraform-<stage>`. Needs `env/<stage>/stage.tfvars` and `env/<stage>/backend.hcl`, exits if either is missing or still contains `<...>` placeholders. Optional overrides `TF_SUBSCRIPTION_ID`, `TF_TENANT_ID` (passed as `-var`, so they win over the stage file) |
 | PATH | Prepends `~/bin` (where terraform is installed on the operator's machine); exits if `terraform` is not found |
-| `--init` | Runs `terraform init -input=false` first (needed after adding a module or provider) |
-| Apply | `terraform apply -input=false -auto-approve` with the four `-var`s; other values from `terraform.tfvars` and defaults. **No plan review and no confirmation**: run a plan first |
-| Background (default) | `nohup ... > infra/tf-apply.log 2>&1 &`, prints the PID and returns at once; the apply survives closing the terminal |
+| `--init` | Runs `terraform init -input=false -backend-config=env/<stage>/backend.hcl` first (new stage, module or provider) |
+| Apply | `terraform apply -input=false -auto-approve -var-file=env/<stage>/stage.tfvars` (plus any overrides). **No plan review and no confirmation**: run `make tf-plan` first |
+| Background (default) | `nohup ... > tf-apply.log 2>&1 &` in `infra/`, prints the PID and returns at once; the apply survives closing the terminal |
 | `--foreground` | Waits, prints the last 5 log lines and exits with terraform's exit code |
 
-Follow it with `tail -f infra/tf-apply.log`; the run ends with `Apply complete! Resources: …` or an `Error:` block. The log is overwritten on every run. Terraform's state lock (local `terraform.tfstate`) stops a second concurrent run. Before 2026-11-02 the script ended in a dangling `&&` (a bash syntax error when run as a file) and only worked when pasted into a shell.
+Follow it with `tail -f infra/tf-apply.log`; the run ends with `Apply complete! Resources: …` or an `Error:` block. The log is overwritten on every run and is not committed (the old `infra/tf-apply.log` and the root `tf-apply.log` were deleted from the repository). The script's header still says to restore the specialist replicas with `make min-replicas` after an apply; that is no longer needed (see [container_apps](#container_apps--agent-runtime)). Terraform's state lock (a lease on the stage's state blob) stops a second concurrent run, from this machine or from CI/CD. Before 2026-11-02 the script ended in a dangling `&&` (a bash syntax error when run as a file) and only worked when pasted into a shell.
 
 ### Things to know on apply
 
 | Situation | What happens / what to do |
 |---|---|
-| First apply creating the task-token keys | The deployer's `Key Vault Crypto Officer` assignment can take minutes to propagate; key creation may fail with 403. Re-run `terraform apply` |
+| First apply creating the task-token keys | Whoever applies needs `Key Vault Crypto Officer`, now granted by `infra/access` (operators, CI apply identity), not by the platform. On a new stage, or right after `make access-apply`, key creation may fail with 403 (missing role or propagation); re-run `make tf-apply`. The apply after the async change created `task-token-supervisor` and its `specialist_task_token["supervisor"]` assignment |
 | Content Safety gains `custom_subdomain_name` | Account is **replaced** (new keys, endpoint `https://cs-<prefix>.cognitiveservices.azure.com/`); moderation is unavailable for a few minutes |
 | Workbook / query-pack queries | Stable `uuidv5` names; one-time replacement when moving from `uuid()` |
-| Container apps | Any env change creates a new revision that pulls the current `:latest`; `min_replicas` is reset to 0 |
+| Container apps | Any env change creates a new revision that pulls the current `:latest`. The agents stay at `min_replicas = 1` (Terraform's value); MCP at 0 |
 | Images | Terraform does not build images; `*_image` must exist in ACR before the apps can start |
-| `ingestion_storage` role change | Reader → Contributor replaces the role assignment; new data-plane roles (`ingestion_*`, `github_deploy`) take a few minutes before `make ingest` / the workflow can use them |
-| GitHub OIDC identity | Created only when `github_organization` and `github_repository` are set; needs the same Entra rights as the other app registrations |
+| Async intake (deploy together) | The facade URLs, `TASK_STORE_*`, `SUPERVISOR_INBOX_SUBSCRIPTION` and `TASK_TOKEN_KEYS` through `/keyvault` create new revisions; old images do not understand them. Roll out new images **and** the new SPA together with the apply (`make acr-build rollout deploy-frontend`): the old SPA expects the answer in the POST response and cannot handle 202 + polling |
+| MCP ingress internal → external | Changes the MCP FQDN (`ca-<prefix>-mcp.<env domain>`, no `.internal.`); the `/mcp` facade's backend follows from `mcp_fqdn` in the same apply |
+| Keyless storage | All three accounts have shared keys disabled: anything still using an account key or SAS (old scripts, Storage Explorer with keys, `az storage ... --auth-mode key`) fails with `KeyBasedAuthenticationNotPermitted`. Use `--auth-mode login` and a data-plane role |
+| Static website step | `terraform_data.frontend_static_website` runs `az storage blob service-properties update --auth-mode login` on the applying machine: it needs the Azure CLI signed in and Storage Blob Data Contributor on `st<prefix>web` (operators get it from `infra/access`). It reruns only when the account is replaced |
+| Data-plane roles for people and CI | Granted by `infra/access` and take a few minutes to propagate before `make ingest`, `make deploy-frontend` or the workflows can use them |
 | MCP Key Vault secrets | `key_vault_secret_policy` drives one `mcp_kv_secret` role assignment per listed secret; create the secret in Key Vault first, or the assignment fails |
 | MCP `KEY_VAULT_SECRET_POLICY` | New env var on the MCP app (new revision); the default `{}` denies every `key_vault` secret until you set `key_vault_secret_policy` |
 | `web_search` module (`azapi`) | Run `terraform init` first (new provider). Writes to the Foundry account are serialized and retried on `RequestConflict`; the Bing resource retries until the `Microsoft.Bing` registration completes. The Bing key is stored in state |
-| Entra group members | `document_group_members` / `agent_user_group_members` are authoritative (portal-added members are removed). Users need a new token (sign in again) before new groups appear in their claims; re-run `make ingest` if the document groups were just created |
-| Agents app assignment / `Agent` role for users | When `app_role_assignment_required` was turned on, agent users and `ingestion_user_ids` got new assignments: after any change to them **the affected users must sign in again** (chatbot, `az login` for `make ingest` and `AGENT_TOKEN`). Users not assigned get `AADSTS50105` |
-| GitHub deploy identity | Created (`github.tf`, `<prefix>-github-deploy`) because `tf-script.sh` passes `github_organization` / `github_repository`. An apply without them destroys it. `deploy.yml` signs in with OIDC and needs no secrets; set the GitHub variable `AZURE_CLIENT_ID` to the `github_deploy_client_id` output |
+| Entra group members | `document_group_members` / `agent_user_group_members` are authoritative in `infra/access` (portal-added members are removed on `make access-apply`). Users need a new token (sign in again) before new groups appear in their claims; re-run `make ingest` if the document groups were just created |
+| Agents app assignment / `User` and `Agent` roles for users | Assigned by `infra/access` (`User` for agent users, since default access is refused on an app that declares roles; `Agent` for `ingestion_user_ids`): after any change to them **the affected users must sign in again** (chatbot, `az login` for `make ingest` and `AGENT_TOKEN`). Users not assigned get `AADSTS50105` |
+| GitHub OIDC identities | `<prefix>-github-deploy`, `-github-plan`, `-github-terraform`, created by `infra/access` (the deploy identity moved there from `modules/identity/github.tf` on 2026-11-10, adopted with import blocks, nothing recreated). The workflows sign in with OIDC and need no secrets; `infra/access/github_settings.tf` sets each GitHub environment's `AZURE_CLIENT_ID` and the other variables |
+| `entra_owner_ids` | Required root variable. Changing it updates the owners of the groups and the agents, frontend and MCP service principals in place. Leaving the CI apply identity out means CI can no longer manage those objects (`Application.ReadWrite.OwnedBy` works only on what it owns) |
+| Plans after the plan-noise fixes | `workload_profile_name = "Consumption"` (container apps, curator job), disabled metric categories on diagnostic settings, no explicit `hidden-link` tag on web tests and no empty APIM diagnostic blocks remove the diffs that every plan used to show for these resources |
 | Kill switch state on apply | `kill-switch-state` has `ignore_changes = [value]`: an apply never resets or releases an engaged kill. The first apply created it empty. Destroying the module (or recreating APIM) does lose the state |
 | `kill-switch-agent-ids` | Rebuilt from the MI client IDs on every apply; recreating an identity (`id-<prefix>-<agent>`) updates it automatically |
 | Kill switch rules | Created against `sentinel_workspace_id`, so after `azurerm_sentinel_log_analytics_workspace_onboarding.sentinel` |
-| MCP kill switch token | Needs `mcp_kill_switch_reader` (`KillSwitch.Read`). The first attempt used a default-access assignment (`mcp_default_access`), which Entra refused with `Request_BadRequest: Permission being assigned was not found on application` (see `tf-apply.log` of that run); replaced by the app role on 2026-11-02. Until MCP has a token it fails closed: every tool call returns 503 |
+| MCP kill switch token | Needs `mcp_kill_switch_reader` (`KillSwitch.Read`). The first attempt used a default-access assignment (`mcp_default_access`), which Entra refused with `Request_BadRequest: Permission being assigned was not found on application` (seen in the `tf-apply.log` of that run, no longer in the repository); replaced by the app role on 2026-11-02. Until MCP has a token it fails closed: every tool call returns 503 |
 | Audit envelope table | `IgmTurnEnvelope_CL` is an `azapi` resource; a column change in `envelope_columns` must also change the DCR stream, `kql/turn_envelopes.kql` and `backend/audit_envelope/schema/envelope.schema.json` (Phase 8.3 checks they match) |
 | Curator job | Created with `:latest`; `make rollout` runs `az containerapp job update --image` for it too. A run with no image in ACR fails and is retried once |
 | New container app settings | `KILL_SWITCH_STATE_URL`, `KILL_SWITCH_TOKEN_SCOPE` (all four apps) and `AGENT_ROLE = mcp` create new revisions; roll out images that contain `igm_kill_switch` (`make acr-build rollout`), since old images ignore the settings |
 
-**History (applied 2026-11-01, kept for reference):** the secretless change planned **14 to add, 14 to change, 46 to destroy**. The 46 destroys were expected: the three tool APIs (`search`, `key_vault`, `storage`) with their policies, releases and 18 pass-through operations, the four subscriptions (3 tool + shared), five named values (`search-endpoint`, `key-vault-url`, `storage-docs-endpoint`, and the unused `content-safety-endpoint` / `content-safety-key`) and ten role assignments (`agent_aoai` ×3, `mcp_aoai`, `agent_kv` ×3, `apim_search`, `apim_kv`, `apim_storage_docs`). `specialist_agent` was moved to `agent_role`, not recreated. New images had to be rolled out right after (old images called the removed APIs and used the user's token for `/openai`).
+**History (kept for reference):** on 2026-11-10 the storage accounts moved from `azurerm_storage_account` / `azurerm_storage_container` to `azapi_resource` (`module.core.azapi_resource.docs`, `.hrdocs`, `.frontend`, `.state`, `.supervisor_tasks`) through a one-off `state_storage_migration.tf` (`removed` blocks that skipped destroy and refresh, plus `import` blocks); nothing was recreated and the file was deleted after the apply. On 2026-11-01 the secretless change planned **14 to add, 14 to change, 46 to destroy**. The 46 destroys were expected: the three tool APIs (`search`, `key_vault`, `storage`) with their policies, releases and 18 pass-through operations, the four subscriptions (3 tool + shared), five named values (`search-endpoint`, `key-vault-url`, `storage-docs-endpoint`, and the unused `content-safety-endpoint` / `content-safety-key`) and ten role assignments (`agent_aoai` ×3, `mcp_aoai`, `agent_kv` ×3, `apim_search`, `apim_kv`, `apim_storage_docs`). `specialist_agent` was moved to `agent_role`, not recreated. New images had to be rolled out right after (old images called the removed APIs and used the user's token for `/openai`).
 
 ---
 
@@ -973,24 +1216,15 @@ Follow it with `tail -f infra/tf-apply.log`; the run ends with `Apply complete! 
      --revision-suffix "rel$(date +%m%d%H%M)"
    ```
 
-3. **Keep specialists running** (they pull from Service Bus; redo after every apply):
-   `make min-replicas`, or:
+3. **Deploy the SPA** in the same change as the backend images (the SPA posts, gets `202` and polls `GET /a2a/tasks/{id}`; the old SPA expects the answer in the POST response and fails against the new supervisor, and the new SPA fails against the old one): create `frontend/.env.local` with `VITE_AAD_TENANT_ID`, `VITE_AAD_CLIENT_ID` (`frontend_app_id`), `VITE_API_SCOPE` (`agent_access_scope`), `VITE_API_BASE_URL=/supervisor`, then `make deploy-frontend` (needs you in `operator_ids`: Storage Blob Data Contributor on `st<prefix>web`, from `infra/access`). Use the app through `frontdoor_url` (on the raw static-site URL, `/supervisor` calls 404).
 
-   ```bash
-   az containerapp update \
-     -n ca-igmpilot-hr \
-     -g rg-igm-architecture-design \
-     --min-replicas 1
-   ```
+   Replicas need no step any more: Terraform keeps every agent at `min_replicas = 1`, and an apply no longer resets them. `make min-replicas` still exists (hr and research, `--min-replicas 1`) but is a no-op against this configuration.
 
-   Same for `ca-igmpilot-research`.
-
-4. **Create the search index and load documents:** `make ingest` (settings from the Terraform outputs; runs as you, with the `ingestion_*` roles above; embeddings through `/openai` need you in `ingestion_user_ids` and a fresh `az login`; fails if any document cannot be embedded).
-5. **Deploy the SPA:** create `frontend/.env.local` with `VITE_AAD_TENANT_ID`, `VITE_AAD_CLIENT_ID` (`frontend_app_id`), `VITE_API_SCOPE` (`agent_access_scope`), `VITE_API_BASE_URL=/supervisor`, then `make deploy-frontend`. Use the app through `frontdoor_url` (on the raw static-site URL, `/supervisor` calls 404).
-6. **Access:** in `infra/terraform.tfvars` (see `terraform.tfvars.example`), add user object IDs to `agent_user_group_members` (who may use each specialist; also assigns them to the agents app so they can sign in), `document_group_members` (who may read restricted HR documents) and `ingestion_user_ids` (who may run `make ingest`), then `terraform apply`. Users get the new groups, assignment and roles at their next sign-in.
-7. **Smoke test:** `AGENT_TOKEN=$(az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv) ./scripts/test.sh phase6`. Checks 6.15–6.25 query Log Analytics and Sentinel (need Log Analytics Reader and the `log-analytics` CLI extension); 6.12 expects 200 or 403 depending on whether `AGENT_TOKEN` carries the `Agent` role; 6.32–6.34 check app assignment, that only APIM can reach Azure OpenAI, and MCP's scoped roles with `az`; `APP_ONLY_TOKEN` enables 6.13 (normally Entra will not even issue one, `AADSTS501051`); `SENTINEL_DRILL=1` runs the 6.21 brute-force drill (creates a real Sentinel alert). `./scripts/test.sh phase7` runs the kill switch suite (state, manifest, enforcement, controller, the APIM policy files, every choke point); `./scripts/test.sh phase8` the audit envelope (KQL on live data, the module and curator deployed; `AUDIT_ENVELOPE_WAIT=1` waits about 30 minutes for a stored envelope, 8.11).
-8. **Kill switch check:** `make kill-switch-status` (should list no kills). A live drill (`engage ... --verify`, then `release-all` and `verify --released`) is described in [`backend/kill_switch/README.md`](../backend/kill_switch/README.md); it really stops traffic.
-9. **Audit envelope check:** after a chat turn, `IgmTurnTimeline("<X-Turn-Id>")` in Log Analytics shows it at once; `IgmTurnEnvelope | where TurnId == "<id>"` after the curator's next run past the 15-minute lag. Check job runs with `az containerapp job execution list -n caj-igmpilot-turn-curator -g rg-igm-architecture-design -o table`.
+4. **Create the search index and load documents:** `make ingest` (settings from the Terraform outputs of `STAGE`; runs as you, with the operator data-plane roles that `infra/access` grants to `operator_ids`; embeddings through `/openai` need you in `ingestion_user_ids` and a fresh `az login`; fails if any document cannot be embedded). Blob uploads use your Entra credential (`DefaultAzureCredential`): the docs account has no keys.
+5. **Access:** in `infra/env/dev/members.tfvars` (see `env/members.tfvars.example`), add user object IDs to `agent_user_group_members` (who may use each specialist; also gives them the `User` role so they can sign in), `document_group_members` (who may read restricted HR documents), `env_group_members` (Contributor on the resource group), `ingestion_user_ids` (who may run `make ingest`) and `operator_ids`, then `make access-plan` and `make access-apply` (the access configuration, not the platform; `GITHUB_TOKEN` must be set). Users get the new groups, assignment and roles at their next sign-in.
+6. **Smoke test:** `AGENT_TOKEN=$(az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv) ./scripts/test.sh phase6`. Checks 6.15–6.25 query Log Analytics and Sentinel (need Log Analytics Reader and the `log-analytics` CLI extension); 6.12 expects 200 or 403 depending on whether `AGENT_TOKEN` carries the `Agent` role; 6.32–6.34 check app assignment, that only APIM can reach Azure OpenAI, and MCP's scoped roles with `az`; `APP_ONLY_TOKEN` enables 6.13 (normally Entra will not even issue one, `AADSTS501051`); `SENTINEL_DRILL=1` runs the 6.21 brute-force drill (creates a real Sentinel alert). `./scripts/test.sh phase7` runs the kill switch suite (state, manifest, enforcement, controller, the APIM policy files, every choke point); `./scripts/test.sh phase8` the audit envelope (KQL on live data, the module and curator deployed; `AUDIT_ENVELOPE_WAIT=1` waits about 30 minutes for a stored envelope, 8.11).
+7. **Kill switch check:** `make kill-switch-status` (should list no kills). A live drill (`engage ... --verify`, then `release-all` and `verify --released`) is described in [`backend/kill_switch/README.md`](../backend/kill_switch/README.md); it really stops traffic.
+8. **Audit envelope check:** after a chat turn, `IgmTurnTimeline("<X-Turn-Id>")` in Log Analytics shows it at once; `IgmTurnEnvelope | where TurnId == "<id>"` after the curator's next run past the 15-minute lag. Check job runs with `az containerapp job execution list -n caj-igmpilot-turn-curator -g rg-igm-architecture-design -o table`.
 
 ---
 
@@ -999,16 +1233,25 @@ Follow it with `tail -f infra/tf-apply.log`; the run ends with `Apply complete! 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `az account get-access-token --resource api://igm-pilot-agents` → `AADSTS65001` / `AADSTS650057` | Azure CLI not pre-authorized for the agents API | `preauthorize_azure_cli = true` and apply |
-| Key Vault key creation 403 on first apply | RBAC propagation of `Key Vault Crypto Officer` | Re-run apply |
+| Key Vault key creation 403 on apply | The applying identity lacks `Key Vault Crypto Officer` (granted by `infra/access` to `operator_ids` and the CI apply identity), or it is still propagating | `make access-apply` if missing; re-run `make tf-apply` |
 | Supervisor 500 `Name or service not known` (Content Safety) | Endpoint without custom subdomain | Content Safety needs `custom_subdomain_name` (present) |
-| Supervisor answers "I encountered an issue…" and logs `Timed out waiting for specialist response` | Specialist at 0 replicas, or not receiving from Service Bus | `--min-replicas 1`; check specialist logs (`hr: received task …`) and the subscription's active/dead-letter counts |
+| Supervisor answers "I encountered an issue…" and logs `Timed out waiting for specialist response` | Specialist not receiving from Service Bus (replica down, scaled to 0 by hand, or failing to unseal / reach APIM) | Check the replica count (Terraform sets 1), specialist logs (`hr: received task …`) and the subscription's active/dead-letter counts |
+| Task stays `submitted`, then GET reports it failed (timed out) | Supervisor inbox worker not receiving from `supervisor-inbox` (replica down, missing `supervisor_inbox_receive`, old image without the inbox worker), or the message expired (5-minute TTL) | Check the supervisor logs and the `supervisor-inbox` active/dead-letter counts; `make rollout` with the current image |
+| Chat shows an error right after the POST, or never polls | Old SPA against the new supervisor (it expects the answer in the POST response) | `make deploy-frontend` with the current frontend |
+| `GET /a2a/tasks/{id}` → 404 | The task belongs to another user (reported as missing), or the ID is wrong | Poll with the token of the user who submitted it |
+| Supervisor 503 on `GET /a2a/tasks/{id}` (log `Task <id> status unavailable`), or POST failing | The supervisor cannot reach the table: `/tables` facade 401/403, missing `supervisor_task_table`, or `TASK_STORE_ENDPOINT` wrong | Check the supervisor logs; `az role assignment list --assignee <supervisor MI> --scope <table ID>` |
+| 401 from an outbound facade (`/keyvault`, `/content-safety`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp`) | Token for the wrong audience, or no token | The app must request a token for the backend's own audience (e.g. `https://vault.azure.net`); APIM forwards it unchanged |
+| 403 from an outbound facade | The caller's `azp` / `appid` is not in that facade's allow-list (`apim_outbound.tf`), e.g. a specialist calling `/search`, or an identity recreated with a new client ID before the policy was re-applied | Re-apply (the allow-lists are built from the current client IDs); call only the facades the identity is listed for |
+| 403 from the backend behind a facade | The caller passed APIM but lacks its own data-plane role | Check that identity's role assignments (the facade does not use APIM's identity) |
+| `KeyBasedAuthenticationNotPermitted` | A client used an account key or SAS on a keyless storage account | Use Entra (`--auth-mode login`, `DefaultAzureCredential`, Storage Explorer signed in with Entra) and a data-plane role |
+| Apply fails in `terraform_data.frontend_static_website` | Azure CLI not signed in on the applying machine, or no blob data role on `st<prefix>web` | `az login`; be in `operator_ids` (or the CI identity's roles); re-run |
 | `/openai` 403 from APIM for an agent | Its MI lacks the `Agent` role | `agent_role` assignment (all 3 agents); apply |
-| `/openai` 403 from APIM with a user token | Expected: only the `Agent` role is admitted, users reach the LLM through the agents | For `make ingest`: add yourself to `ingestion_user_ids`, apply, `az login` again |
-| `AADSTS50105` at sign-in or `az account get-access-token --resource api://igm-pilot-agents` | Agents app requires assignment; user not assigned | Add to `agent_user_group_members` (or `ingestion_user_ids`) and apply |
-| MCP tool 403 from Search / Storage / Key Vault | Role missing or still propagating; Key Vault secret not in `key_vault_secret_policy` | Check `mcp_search_index` / `mcp_storage_docs` / `mcp_kv_secret`; wait a few minutes after apply |
+| `/openai` 403 from APIM with a user token | Expected: only the `Agent` role is admitted (the `User` role is not enough), users reach the LLM through the agents | For `make ingest`: add yourself to `ingestion_user_ids`, `make access-apply`, `az login` again |
+| `AADSTS50105` at sign-in or `az account get-access-token --resource api://igm-pilot-agents` | Agents app requires assignment; user not assigned | Add to `agent_user_group_members` (or `ingestion_user_ids`) in `members.tfvars`, `make access-apply`, sign in again |
+| MCP tool 403 from Search / Storage / Key Vault | Role missing or still propagating; Key Vault secret not in `key_vault_secret_policy`; or the facade's allow-list (see above) | Check `mcp_search_index` / `mcp_storage_docs` / `mcp_kv_secret`; wait a few minutes after apply |
 | `/openai` 400 `Unsupported parameter: 'max_tokens'` | Reasoning model parameters | Don't send `max_tokens` / non-default `temperature` |
 | Apps run old code after a rollout | `:latest` not rebuilt, or pushed to a wrong repository | Check `lastUpdateTime`; rebuild; new revision suffix |
-| `make deploy-frontend` permission error | Missing data-plane role | `deployer_frontend_storage` (Storage Blob Data Contributor) — apply, wait for propagation |
+| `make deploy-frontend` permission error | Missing data-plane role | Be in `operator_ids` (`infra/access` grants Storage Blob Data Contributor on `st<prefix>web`); `make access-apply`, wait for propagation |
 | No `FrontDoor*` rows in `AzureDiagnostics` | Front Door logs not arriving (seen 2026-10-31) | Check `ds-<prefix>-frontdoor` in the portal |
 | Fallback answer and a `delegation_denied` event right after adding a user to a group | Token issued before the membership change | Sign in again (`unset AGENT_TOKEN` for `test.sh`) |
 | 409 `RequestConflict` on the Foundry project or model deployment | Parallel writes to the `aif-<prefix>` account | Handled by the module's retry; re-run apply if it still fails |
@@ -1016,7 +1259,10 @@ Follow it with `tail -f infra/tf-apply.log`; the run ends with `Apply complete! 
 | 503 with `X-IGM-Kill-Switch: engaged` from APIM | A kill is engaged (global, agent `supervisor`, the model, or the calling agent) | `make kill-switch-status`; release with the CLI if approved. Not fixed by `terraform apply` (the value is ignored) |
 | Every request fails (503 from the services, `kill_switch_blocked` with an "unavailable" reason; Sentinel "Kill switch failing closed") | A service cannot read `/governance/kill-switch` for 60 s: token error, APIM down, wrong `KILL_SWITCH_STATE_URL` | Check the app logs for the token/HTTP error; `az account get-access-token --resource api://igm-pilot-agents` and `curl -H "Authorization: Bearer …" <gateway>/governance/kill-switch` should return the JSON |
 | MCP token error `invalid_scope` / AADSTS for `api://igm-pilot-agents/.default`; all tools 503 | MCP MI has no app role on the agents app (assignment required) | `mcp_kill_switch_reader` must exist; apply, then restart MCP (`make rollout`) so it gets a fresh token |
-| `Request_BadRequest: Permission being assigned was not found on application` on apply | A default-access (`00000000-…`) assignment for a service principal on an app that declares roles | Assign an app role instead (as `mcp_kill_switch_reader` does) |
+| `Request_BadRequest: Permission being assigned was not found on application` on apply | A default-access (`00000000-…`) assignment, for a service principal or a user, on an app that declares roles | Assign an app role instead (as `mcp_kill_switch_reader` and `chatbot_user` with the `User` role do) |
+| `make access-plan` stops: `members.tfvars not found` or `GITHUB_TOKEN not set` | Guard in the Makefile: every member list is authoritative, and the GitHub provider needs a token | Copy `env/members.tfvars.example`; `export GITHUB_TOKEN=$(gh auth token)` |
+| `infra/access` plan fails reading `access_targets` | The platform state has no `access_targets` output yet (platform not applied with the current code) | `make tf-apply` first |
+| Plan against the wrong state, or `Backend initialization required` | `TF_DATA_DIR` not set (Terraform uses `infra/.terraform`) or set to another stage | Use the make targets, or `export TF_DATA_DIR=.terraform-<stage>`; `make tf-init STAGE=<stage>` |
 | APIM 500 / generic `Request failed` on every API call after editing the state by hand | `kill-switch-state` is not valid base64 JSON; the fragment throws (fail closed) | Write the state only with `python -m igm_kill_switch`; `release-all` rewrites a valid state |
 | `IgmTurnEnvelope` empty or stale | Curator job failing (image missing, role propagation) or the lag not passed yet | `az containerapp job execution list -n caj-<prefix>-turn-curator …`; job logs in `ContainerAppConsoleLogs_CL`; check `curator_query` / `curator_ingest` / `curator_pull`; use `IgmTurnTimeline` meanwhile |
 | Logs Ingestion 403 from the curator | `Monitoring Metrics Publisher` on the DCR still propagating, or the DCR was recreated (new immutable ID) | Wait, or re-apply so `DCR_IMMUTABLE_ID` and the role match the current DCR |
@@ -1049,9 +1295,12 @@ A caller with no groups (or a groups-overage claim) sees only `public` documents
 
 ### 4. Identity propagation
 ```
-Frontend (user token) → APIM (validate-jwt) → Supervisor (user + gateway tokens)
-  → Service Bus (sealed MCP token) → Specialist (unseal, verify, delegation policy)
-  → MCP (MCP-audience token, groups claim) → AI Search (filtered by group_ids)
+Frontend (user token) → APIM (validate-jwt) → Supervisor intake (user + gateway tokens, OBO)
+  → Service Bus supervisor-inbox (MCP token sealed with the supervisor's key)
+  → Supervisor inbox worker → Service Bus (MCP token sealed per specialist)
+  → Specialist (unseal, verify, delegation policy) → APIM /mcp
+  → MCP (MCP-audience token, groups claim) → APIM /search (MCP MI token)
+  → AI Search (filtered by group_ids)
 ```
 
 ---
@@ -1060,15 +1309,17 @@ Frontend (user token) → APIM (validate-jwt) → Supervisor (user + gateway tok
 
 | Area | Limitation | Impact |
 |---|---|---|
-| APIM SKU | Consumption | No VNet integration (backends over public endpoints; supervisor needs external ingress), no zone redundancy, no static outbound IP, 60 s timeout, no `rate-limit-by-key`/`quota-by-key` (per-user limits done by the supervisor and MCP); without subscription keys `/openai` has no gateway rate limit (deployment quota and token budget alert instead) |
-| Specialist scaling | `min_replicas = 0`, HTTP scale rule only | Specialists pull from Service Bus; nothing wakes them at 0 replicas. Keep `--min-replicas 1` (reset by every apply) or add a KEDA `azure-servicebus` scale rule |
+| APIM SKU | Consumption | No VNet integration (backends, including every facade backend, over public endpoints with public network access enabled; supervisor and MCP need external ingress), no zone redundancy, no static outbound IP, 60 s timeout, no `rate-limit-by-key`/`quota-by-key` (per-user limits done by the supervisor and MCP); without subscription keys `/openai` has no gateway rate limit (deployment quota and token budget alert instead) |
+| Agent scaling | `min_replicas = 1`, HTTP scale rule only | Every agent pulls from Service Bus and nothing wakes a replica at 0, so one replica per agent always runs (and is billed). Scaling above 1 follows HTTP concurrency, not queue length; a KEDA `azure-servicebus` scale rule would allow scale-to-zero and queue-based scaling |
+| Asynchronous requests | 202 + polling | The client polls (Retry-After 2 s, backoff to 5 s, gives up after 6 minutes); a request the inbox worker never picks up expires after 5 minutes on Service Bus and is reported failed after `TASK_RESULT_TIMEOUT_SECONDS` (600 s). Task state is kept in `supervisortasks`; Terraform sets no retention or cleanup for it |
+| Outbound through APIM | Every HTTP call of the agents and MCP passes the gateway | Adds a hop and the Consumption limits (60 s timeout, cold start) to Key Vault, Content Safety, Search, Blob, Foundry and MCP calls; an APIM outage or a global kill stops them all. MCP has a public ingress (it still validates the OBO token, and `/mcp` admits only the agents app's tokens) |
 | WAF SKU | Standard | Built-in rules only; no custom managed rule sets, bot manager, or WAF rate limiting. The two "WAF" metric alerts count total Front Door requests |
 | Front Door logs | Not arriving as of 2026-10-31 | WAF Sentinel rule and WAF/Front Door saved searches have no data until fixed |
 | Service Bus SKU | Standard | No private endpoint; public endpoint with Entra auth |
 | Token in Service Bus | Specialists need a user-derived token for MCP | MCP-only token sealed per specialist (AES-GCM + Key Vault RSA wrap); readers and the dead-letter queue see ciphertext; 5-minute TTL; supervisor's role also allows unwrap |
 | Identity model | One API registration for three agents, one for MCP | No per-agent audience; document access enforced in code via group filters |
 | Search SKU | Basic | Up to 3 replicas, no semantic ranker; local (key) auth still enabled alongside RBAC (no service uses the keys; `SEARCH_API_KEY` is local dev only) |
-| Remaining keys | Bing key (Foundry connection) | In Terraform state (as are the account keys of Content Safety, Search and Storage); Content Safety and Storage still have account keys enabled, unused by the services |
+| Remaining keys | Bing key (Foundry connection) | In Terraform state (as are the account keys of Content Safety and Search); Content Safety and Search still have keys enabled, unused by the services. The storage accounts have shared keys disabled |
 | App assignment | Per user, not per group | Group assignment needs Entra ID P1 |
 | AOAI | GlobalStandard chat deployment | Data may be processed in any Azure region; reasoning model rejects `max_tokens`/`temperature` |
 | Content Safety | F0 | One free account per subscription; rate-limited; replaced when its subdomain changes |
@@ -1078,10 +1329,11 @@ Frontend (user token) → APIM (validate-jwt) → Supervisor (user + gateway tok
 | Sentinel / Log Analytics | Pay per GB | App logs (INFO) add volume; noisy SDK loggers are kept at WARNING |
 | Telemetry privacy | Regex redaction | Names and free-text personal data in prompts/answers are not masked |
 | Storage | LRS | No geo-redundancy |
-| State | Local backend | Not suitable for CI or multiple operators until the `azurerm` backend is enabled |
+| State | Remote, one account for dev and staging | Prod's own state account is not created yet; anyone with Storage Blob Data Contributor on the container can read every dev/staging state, which holds the Bing key and other sensitive values |
 | Budget | Hard-coded `start_date` | Update before it is in the past |
-| Unused variables | `content_safety_*` | Can be removed in a cleanup |
-| Kill switch, APIM | Only global, agent `supervisor` (on `/supervisor`), model and calling agent (on `/openai`) are checked in APIM; no policy sets `ksRoute` | Route kills and kills of `hr` / `research` / `mcp` traffic that does not pass APIM are enforced in the services, up to `KILL_SWITCH_REFRESH_SECONDS` (5 s) late |
+| Unused settings | `content_safety_*` variables; `SPECIALIST_RESEARCH_URL` / `SPECIALIST_HR_URL` env vars | Can be removed in a cleanup |
+| Access split | Two configurations, applied in order | A new stage needs platform → access → platform (see [Access configuration](#access-configuration)); people and CI identities change only when an operator runs `make access-apply` |
+| Kill switch, APIM | Checked in APIM: global, agent `supervisor` (on `/supervisor`), model and calling agent (on `/openai` and the facades), route `*:<facade>` (facades). The agent manifest lists no facade names except `mcp`, so the CLI cannot engage `*:keyvault` and the like | Other route kills, and kills of `hr` / `research` traffic on `/mcp` (whose token names the agents app, not the agent), are enforced in the services, up to `KILL_SWITCH_REFRESH_SECONDS` (5 s) late |
 | Kill switch, services | Fail closed after 60 s without a readable state | An APIM or Entra outage stops the agents as if globally killed (by design) |
 | Kill switch, state | Plain (non-secret) named value; any assigned principal can read it through `/governance` | Reveals engaged scopes and incident IDs to anyone with a token for the agents app; writes need ARM rights on APIM, audited in the Activity Log but not alerted by Azure Monitor |
 | Kill switch, triggering | Manual (CLI) | Sentinel detects and records kills; nothing engages one automatically |

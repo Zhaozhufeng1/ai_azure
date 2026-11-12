@@ -1,13 +1,52 @@
 name: CI
 
+# Continuous integration for the working branch (dev_zz1) and for pull
+# requests into main:
+#   backend    ruff lint + format check, pytest
+#   frontend   vitest, type-check + build
+#   terraform  fmt, validate
+#   plan       terraform plan against the remote state, read-only identity
+#              (skipped until repository variable TF_PLAN_ENABLED is "true")
+#
+# Also called by cd.yml (workflow_call) as the gate before deploying; the
+# caller skips the plan job, because CD makes its own plan to apply.
+#
+# The plan job's one-time setup:
+#   - Remote state: infra/env/dev/backend.hcl (committed; the storage is
+#     created by infra/bootstrap/state-storage.sh). The plan identity needs
+#     Storage Blob Data Contributor on the state container (it takes the
+#     lock): STATE_PRINCIPALS in that script.
+#   - Stage settings: infra/env/dev/stage.tfvars (committed).
+#   - Repository variable TF_PLAN_ENABLED = "true" once the plan identity
+#     and the dev-plan environment exist.
+#   - GitHub environment "dev-plan" with variables AZURE_CLIENT_ID (the plan
+#     identity: infra/access output github_client_ids.plan), AZURE_TENANT_ID,
+#     AZURE_SUBSCRIPTION_ID. No secrets: the platform configuration holds no
+#     people (those are infra/access, applied by an operator).
+#   - The plan identity, its federated credential, read roles and state access
+#     are created by infra/access (github.tf).
+
 on:
   push:
-    branches: [main]
+    branches: [dev_zz1]
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      skip_plan:
+        description: Skip the terraform plan job (the caller plans itself).
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TERRAFORM_VERSION: "1.17.0" # Same as local applies: state written by a newer version can't be read by an older one.
 
 jobs:
   backend:
@@ -15,20 +54,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - name: Install shared + service deps
+          python-version: "3.11" # Same as the images (python:3.11-slim).
+          cache: pip
+          cache-dependency-path: backend/**/requirements.txt
+
+      - name: Install dependencies
         run: |
-          pip install -e backend/shared
-          pip install -e backend/kill_switch
+          python -m pip install --upgrade pip
+          pip install -e backend/shared -e backend/kill_switch
+          for agent in supervisor specialist_hr specialist_research; do
+            pip install -r "backend/agents/${agent}/requirements.txt"
+          done
           pip install -r backend/mcp_server/requirements.txt
-          pip install -r backend/agents/supervisor/requirements.txt
-          pip install ruff
-      - name: Syntax check
-        run: python -m py_compile $(find backend -name '*.py')
+          pip install -r backend/ingestion/requirements.txt
+          pip install -r backend/audit_envelope/curator/requirements.txt
+          pip install ruff==0.17.3 pytest==9.2.0 pytest-asyncio==1.4.1
+
       - name: Lint
         run: ruff check backend
+
+      - name: Format check
+        run: ruff format --check backend
+
+      - name: Tests
+        working-directory: backend
+        run: python -m pytest -q
 
   frontend:
     name: Frontend (React/TS)
@@ -38,26 +91,102 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: npm
-          cache-dependency-path: frontend/package.json
-      - run: npm install
-      - name: Type-check & build
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+
+      - name: Tests
+        run: npm test
+
+      - name: Type-check and build
         run: npm run build
 
-  infra:
-    name: Infra (Terraform)
+  terraform:
+    name: Terraform (fmt, validate)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.9.0"
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+
       - name: Format check
         run: terraform -chdir=infra fmt -recursive -check
+
       - name: Validate
         run: |
-          terraform -chdir=infra init -backend=false
+          terraform -chdir=infra init -backend=false -input=false
           terraform -chdir=infra validate
+
+  plan:
+    name: Terraform plan (dev)
+    needs: terraform
+    if: ${{ !inputs.skip_plan && vars.TF_PLAN_ENABLED == 'true' && github.event.pull_request.head.repo.fork != true }}
+    runs-on: ubuntu-latest
+    environment: dev-plan
+    permissions:
+      contents: read
+      id-token: write # OIDC sign-in, no client secret
+    # One Terraform run at a time against the dev state (CD applies use the same group).
+    concurrency:
+      group: tfstate-dev
+      cancel-in-progress: false
+    env:
+      # azurerm, azuread and azapi providers and the azurerm backend: OIDC + Entra auth.
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # Stage files: infra/env/<stage>/ (stage.tfvars, backend.hcl). No people: see infra/access.
+      STAGE: dev
+      TF_DATA_DIR: .terraform-dev # one data directory per stage, as locally
+      TF_IN_AUTOMATION: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Init (remote state)
+        run: |
+          terraform -chdir=infra init -input=false \
+            -backend-config="env/${STAGE}/backend.hcl"
+
+      - name: Check the state is remote
+        run: |
+          if ! grep -q '"type": "azurerm"' "infra/${TF_DATA_DIR}/terraform.tfstate" 2>/dev/null; then
+            echo "::error::No azurerm backend after init: check infra/versions.tf and env/${STAGE}/backend.hcl."
+            exit 1
+          fi
+
+      - name: Plan
+        run: |
+          terraform -chdir=infra plan -input=false -no-color -lock-timeout=5m \
+            -var-file="env/${STAGE}/stage.tfvars" \
+            -out=tfplan
+          terraform -chdir=infra show -no-color tfplan > plan.txt
+
+      - name: Plan summary
+        if: always()
+        run: |
+          {
+            echo "## Terraform plan (dev)"
+            echo
+            grep -E '^(Plan:|No changes\.)' plan.txt 2>/dev/null || echo "No plan produced: see the Plan step."
+            echo
+            echo '<details><summary>Full plan</summary>'
+            echo
+            echo '```'
+            head -c 60000 plan.txt 2>/dev/null || true
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"

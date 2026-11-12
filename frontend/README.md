@@ -2,8 +2,9 @@
 
 A single-page **React 18 + TypeScript** chat app built with **Vite**. Users sign in with
 **Entra ID through MSAL** (OIDC, redirect flow); the SPA then gets an access token for the agents
-API and sends each question to the **supervisor agent**, which routes it to the HR and research
-specialists and returns one answer.
+API and sends each question to the **supervisor agent**. The supervisor accepts the question
+(`202 Accepted`) and answers it asynchronously, routing it to the HR and research specialists; the
+SPA polls for the answer (see [API](#api)).
 
 In Azure the SPA is a static website (storage account `stigmpilotweb`, container `$web`) served
 through **Azure Front Door + WAF**. Front Door also routes `/supervisor/*` to the APIM `supervisor`
@@ -23,9 +24,12 @@ Browser (SPA) ──▶ Front Door afd-igmpilot (WAF policy, HTTP -> HTTPS)
                                                X-User-Id, X-Turn-Id / X-Conversation-Id
                                                  │
                                                  ▼
-                                               supervisor agent (POST /a2a/tasks)
+                                               supervisor agent:
+                                                 POST /a2a/tasks      -> 202 + task ID
+                                                 GET  /a2a/tasks/{id} <- polled until done
+                                               ══ Service Bus ══▶ supervisor inbox worker
                                                ══ Service Bus ══▶ HR / research specialists
-                                                                  ──▶ MCP tools
+                                                                  ──▶ APIM /mcp ──▶ MCP tools
 ```
 
 The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks to Front Door
@@ -49,7 +53,7 @@ The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks 
 | `index.html` | HTML shell: `<div id="root">`, loads `/src/main.tsx`, title "IGM Pilot Chatbot" |
 | `src/main.tsx` | Entry point: renders `<App />` inside `<MsalProvider instance={msalInstance}>` (React `StrictMode`), imports `styles.css` |
 | `src/authConfig.ts` | MSAL configuration: `msalInstance` (`PublicClientApplication`), `loginRequest` (scopes), `apiScope`, `apiBaseUrl` |
-| `src/api.ts` | `useChatApi()` hook: token acquisition, `POST {apiBaseUrl}/a2a/tasks` with the turn headers (`X-Turn-Id`, `X-Conversation-Id`), error mapping, conversation history in `sessionStorage`; `Message` and `Conversation` types |
+| `src/api.ts` | `useChatApi()` hook: token acquisition, `POST {apiBaseUrl}/a2a/tasks` with the turn headers (`X-Turn-Id`, `X-Conversation-Id`), polling `GET {apiBaseUrl}/a2a/tasks/{id}` for the answer, error mapping, conversation history in `sessionStorage`; `Message` and `Conversation` types |
 | `src/App.tsx` | The whole UI: header (sign in/out, New Chat, sidebar toggle), history sidebar, chat bubbles (Markdown for assistant), welcome screen with suggestion chips, typing indicator, composer |
 | `src/styles.css` | All styling (layout, header, sidebar, bubbles, Markdown, code blocks, suggestion chips, typing indicator) |
 | `src/vite-env.d.ts` | Types for the four `VITE_*` variables on `import.meta.env` |
@@ -65,8 +69,8 @@ The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks 
 
 - **Sign in / sign out** with `loginRedirect` / `logoutRedirect`. Signed-out users see only a
   "Please sign in" screen; everything else is wrapped in `AuthenticatedTemplate`.
-- **Chat**: the composer is disabled while a request is in flight; a typing indicator shows; the
-  view scrolls to the newest message.
+- **Chat**: the composer is disabled while a request is in flight (from the POST until the polled
+  task is finished); a typing indicator shows; the view scrolls to the newest message.
 - **Markdown answers**: assistant messages render through `react-markdown`; inline code gets
   `.inline-code`, fenced code a `<pre class="code-block">`. User messages are plain text.
 - **Suggestion chips** on the welcome screen fill the input ("What is the PTO policy?",
@@ -99,6 +103,10 @@ cp .env.example .env.local
 
 All four values are public (they end up in the JavaScript bundle); none of them is a secret.
 
+The `terraform output` commands read the stage's remote state, so run them with the stage's data
+directory after `make tf-init`: `export TF_DATA_DIR=.terraform-dev` (see
+[`infra/README.md`](../infra/README.md)).
+
 Example `.env.local` for the deployed environment:
 
 ```bash
@@ -126,42 +134,52 @@ Flow:
 1. **Sign in**: `instance.loginRedirect({ scopes: [api://igm-pilot-agents/agent_access] })`.
    No consent prompt: `agent_access` is an admin-consent scope, but Terraform pre-authorizes the
    frontend app for it (`azuread_application_pre_authorized.frontend_obo`). The agents app
-   requires assignment, so only users assigned to it get a token: Terraform assigns the members
-   of the agent user groups (`agent_user_group_members`). Anyone else in the tenant is refused by
-   Entra (`AADSTS50105`).
-2. **Token per request**: `useChatApi().getToken()` calls `acquireTokenSilent({ scopes, account:
-   accounts[0] })`. MSAL returns the cached token or refreshes it silently.
+   requires assignment, so only users assigned to it get a token: the access configuration
+   (`infra/access/people.tf`, `chatbot_user`) gives every member of an agent user group
+   (`agent_user_group_members` in `infra/env/<stage>/members.tfvars`) the app role `User`. The
+   role grants nothing by itself (no API checks it; which specialists a user may reach is
+   decided by the agent user groups). Anyone else in the tenant is refused by Entra
+   (`AADSTS50105`).
+2. **Token per call**: `useChatApi().getToken()` calls `acquireTokenSilent({ scopes, account:
+   accounts[0] })` before the POST and again before every poll. MSAL returns the cached token or
+   refreshes it silently, so a long wait does not outlive the token.
 3. **Call**: the token goes in `Authorization: Bearer <token>`. It is a delegated (user) token
    for the agents app: `aud` = the agents app client ID, `scp` = `agent_access`, plus the user's
    `oid` and `groups`.
 4. **Downstream**: APIM `validate-jwt` checks it; the supervisor verifies it again and requires
    APIM's gateway token. The user's `groups` claim drives the delegation policy (which
-   specialists the user may reach) and document-level filtering in AI Search and Storage. The
-   supervisor exchanges the token (OBO) for an MCP-only token for the specialists; the browser's
-   token never leaves the supervisor.
+   specialists the user may reach) and document-level filtering in AI Search and Storage. When it
+   accepts the request, the supervisor exchanges the token (OBO) for an MCP-only token, seals it
+   with its own Key Vault key and queues it with the task; the browser's token itself is never
+   queued and never leaves the supervisor.
 
 ### Redirect URIs (Terraform)
 
 `azuread_application_redirect_uris.frontend_spa` (`infra/modules/identity`) registers, as SPA
 redirect URIs, the union of:
 
-- `var.frontend_redirect_uris` (default `http://localhost:5173`, `http://localhost:3000`) for
-  local development, and
+- `var.frontend_redirect_uris` for local development, set per stage in
+  `infra/env/<stage>/stage.tfvars` (dev: `http://localhost:5173`, `http://localhost:3000`;
+  staging and prod: none), and
 - the deployed origins: the Front Door endpoint and the static website endpoint.
 
-If you serve the SPA from any other origin, add it to `frontend_redirect_uris` and apply, or
-sign-in fails with `AADSTS50011` (redirect URI mismatch).
+If you serve the SPA from any other origin, add it to `frontend_redirect_uris` in the stage's
+`stage.tfvars` and apply (`make tf-plan`, `make tf-apply`), or sign-in fails with `AADSTS50011`
+(redirect URI mismatch).
 
 ## API
 
-`src/api.ts` sends one request per question:
+Requests are asynchronous: `sendMessage` in `src/api.ts` submits the question, then polls for
+the answer.
+
+**1. Submit** (one per question):
 
 ```http
 POST {VITE_API_BASE_URL}/a2a/tasks
 Authorization: Bearer <access token>
 Content-Type: application/json
 X-Conversation-Id: <conversation ID>
-X-Turn-Id: <task_id>
+X-Turn-Id: <client task_id>
 
 {
   "task_id": "<random UUID per request>",
@@ -169,62 +187,121 @@ X-Turn-Id: <task_id>
 }
 ```
 
-Success (`200`), from the supervisor's `A2ATaskResponse`, with an `X-Turn-Id` response header:
+The supervisor checks the request, queues it and answers `202 Accepted` with `Location:
+tasks/{id}`, `Retry-After: 2` and an `X-Turn-Id` header:
 
 ```json
-{ "task_id": "<same id>", "status": "completed", "content": "<Markdown answer>" }
+{ "task_id": "<server task ID>", "status": "submitted", "content": "" }
 ```
 
-The SPA displays `content`. Only the current prompt is sent: the supervisor does not see
-earlier messages, so each answer is independent of the conversation so far.
+The body's `task_id` is generated by the supervisor; the client's `task_id` is ignored by the
+server (the SPA uses it only as `X-Turn-Id`). A `200` whose status is already `completed` or
+`failed` is accepted too and handled like a finished poll.
+
+**2. Poll** `GET {VITE_API_BASE_URL}/a2a/tasks/{task_id}` (with `Authorization` only) until the
+status is `completed` or `failed`:
+
+| Setting | Value |
+| --- | --- |
+| First delay | The POST's `Retry-After` (seconds), else 2 s |
+| Next delays | `min(max(Retry-After, previous delay × 1.5), 5 s)`: the server sends `Retry-After: 2` while the task is `submitted` or `working`, so the delay grows 2 s, 3 s, 4.5 s, then stays at 5 s |
+| Token | A fresh `getToken()` before each poll |
+| Give up | After 6 minutes: `Error("The request took too long to complete. Please try again.")` |
+
+Each poll returns the same `A2ATaskResponse` shape. `completed`: the SPA displays `content`
+(Markdown). `failed`: `content` is the server's user-facing message, and the SPA throws it as an
+error (shown as `**Error:** <message>`). The supervisor itself reports a task still pending after
+`TASK_RESULT_TIMEOUT_SECONDS` (default 600 s) as `failed` with the same "took too long" text; the
+SPA's 6-minute limit is shorter, so the SPA normally gives up first. Polls are owner-only: another
+user's task ID answers `404 Task not found`, like an unknown one. Polls are not rate-limited by the
+supervisor.
+
+Only the current prompt is sent: the supervisor does not see earlier messages, so each answer is
+independent of the conversation so far.
+
+**Deploy the SPA together with the backend.** A build from before the asynchronous API expects
+the answer in the POST response: against the current supervisor it shows an empty answer for
+every question (the 202 body has empty `content`). The current SPA against an old supervisor
+works (a `200 completed` is accepted), but there is no reason to run that mix. Roll out
+Terraform, the images and the SPA in one change.
 
 The two headers identify the request for the
 [Unified Audit Envelope](../backend/audit_envelope/README.md) (one audit record per turn):
 
 | Header | Value | Lifetime |
 | --- | --- | --- |
-| `X-Turn-Id` | The request's `task_id` (`crypto.randomUUID()`) | One per message |
+| `X-Turn-Id` | The request's client `task_id` (`crypto.randomUUID()`) | One per message |
 | `X-Conversation-Id` | The conversation's ID: the active conversation's `id`, or a new UUID for the first message of a new chat (then saved as that conversation's `id` once the answer arrives) | All messages of one chat in the sidebar. If the first message of a new chat fails, nothing is saved and the next attempt gets a new ID |
 
 APIM keeps both when they match `^[A-Za-z0-9._:-]{1,64}$` (UUIDs do); otherwise it replaces the
 turn ID with a new GUID and blanks the conversation ID. The supervisor returns the turn ID in
-`X-Turn-Id` on answers and on its own error responses (400, 503, ...). The SPA does not read it
-or show it; to find a turn for support, take `X-Turn-Id` from the request in the browser's
-developer tools (Network tab) and query `IgmTurnTimeline("<id>")` in Log Analytics.
+`X-Turn-Id` on the `202` and on its own error responses to the POST (400, 503, ...); polls carry
+no turn headers. The turn lasts until the answer is stored, not until the POST returns (see the
+[audit envelope](../backend/audit_envelope/README.md#how-a-turn-is-identified)). The SPA does
+not read the header or show it; to find a turn for support, take `X-Turn-Id` from the POST in
+the browser's developer tools (Network tab) and query `IgmTurnTimeline("<id>")` in Log Analytics.
 
-Behind that one call (all server side, for orientation): APIM checks the kill switch, validates
-the token and adds `X-Gateway-Authorization` and `X-User-Id`; the supervisor screens the prompt with Content Safety,
-asks the LLM which specialists to use, fans the task out over Service Bus, collects the replies
-(up to about 2 minutes), aggregates them with the LLM, screens the answer, and responds. Expect
-answers to take several seconds; the browser `fetch` has no timeout of its own.
+Behind those calls (all server side, for orientation): APIM checks the kill switch, validates the
+token and adds `X-Gateway-Authorization` and `X-User-Id`. On the POST the supervisor checks the
+rate limit and the kill switch, screens the prompt with Content Safety (a block is an immediate
+400), exchanges the user's token for an MCP token, records the task as `submitted` and publishes
+it to its own Service Bus inbox (`supervisor-inbox`). Its inbox worker then marks the task
+`working`, asks the LLM which specialists to use, fans the task out over Service Bus, collects
+the replies (up to about 2 minutes), aggregates them with the LLM, screens the answer, and stores
+the result (`completed` or `failed`) in the task table, where the polls read it. Expect answers
+to take several seconds.
 
 ### Error handling
 
-On a non-2xx response `sendMessage` reads the body and throws `Error(message)`, where message is,
-in order: `detail.message` (JSON), else `detail` (JSON string), else `Request failed: <status>`.
-`App.tsx` shows it as `**Error:** <message>`. There is no retry and no special handling per status
-(the SPA ignores `Retry-After`); the failed prompt stays in the chat, and the conversation is not
-saved. A `detail` that is an object without `message` (for example FastAPI's 422 validation list,
-which the SPA's own requests do not trigger) would show as `[object Object]`.
+On a non-2xx response, to the POST or to any poll, `sendMessage` reads the body and throws
+`Error(message)`, where message is, in order: `detail.message` (JSON), else `detail` (JSON
+string), else `Request failed: <status>`. A poll that returns a `failed` task throws its
+`content` (or "The request failed. Please try again." when empty), and the polling timeout
+throws "The request took too long to complete. Please try again.". `App.tsx` shows each as
+`**Error:** <message>`. There is no retry and no special handling per status (the SPA uses
+`Retry-After` only as the polling delay, not to retry an error); one failed poll ends the
+request; the failed prompt stays in the chat, and the conversation is not saved. A `detail`
+that is an object without `message` (for example FastAPI's 422 validation list, which the
+SPA's own requests do not trigger) would show as `[object Object]`.
 
 | Status | Where it comes from | Body | What the user sees |
 | --- | --- | --- | --- |
-| 400 | Supervisor: prompt blocked by Content Safety | `{"detail": {"error": "content_safety", "message": "...", "categories": {...}}}` | The Content Safety reason (`detail.message`) |
+| 400 | Supervisor POST: prompt blocked by Content Safety (nothing is queued) | `{"detail": {"error": "content_safety", "message": "...", "categories": {...}}}` | The Content Safety reason (`detail.message`) |
 | 401 | APIM `validate-jwt` (missing, expired or wrong-audience token), or the supervisor's own checks | APIM: `{"error": "Unauthorized", "requestId": "..."}`; supervisor: `{"detail": "..."}` | `Request failed: 401`, or the supervisor's `detail` |
 | 403 | APIM policy | `{"error": "Forbidden", ...}` | `Request failed: 403` |
 | 404 | `/supervisor` not routed (wrong origin, see [Troubleshooting](#troubleshooting)) | static-site `index.html` or APIM error | `Request failed: 404` |
-| 429 | Supervisor per-user rate limit (`Retry-After: 60`) | `{"detail": "Rate limit exceeded. Please try again later."}` | That message |
-| 503 | **Kill switch at APIM**: global kill or the supervisor agent killed ([`backend/kill_switch`](../backend/kill_switch/README.md)). Headers `X-IGM-Kill-Switch: engaged`, `Retry-After: 300` | `{"error": "Service disabled", "requestId": "..."}` (no `detail`) | `Request failed: 503` |
-| 503 | **Kill switch in the supervisor**: it refused the request itself, for example when it cannot read the kill switch state (fails closed). Same headers, plus `X-Turn-Id` | `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}` | `This assistant is temporarily disabled. Please try again later.` |
+| 404 | Supervisor poll: no such task, or the task belongs to another user | `{"detail": "Task not found"}` | `Task not found` |
+| 429 | Supervisor per-user rate limit on the POST (`Retry-After: 60`) | `{"detail": "Rate limit exceeded. Please try again later."}` | That message |
+| 503 | **Kill switch at APIM**: global kill or the supervisor agent killed ([`backend/kill_switch`](../backend/kill_switch/README.md)), on the POST or on a poll. Headers `X-IGM-Kill-Switch: engaged`, `Retry-After: 300` | `{"error": "Service disabled", "requestId": "..."}` (no `detail`) | `Request failed: 503` |
+| 503 | **Kill switch in the supervisor POST**: it refused the request itself before queuing it, for example when it cannot read the kill switch state (fails closed). Same headers, plus `X-Turn-Id` | `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}` | `This assistant is temporarily disabled. Please try again later.` |
+| 503 | Supervisor could not queue the task (Service Bus, token exchange, Key Vault or task store failure) on the POST, or could not read the task store on a poll | `{"detail": "I encountered an issue while processing your request. Please try again later."}` | That message |
 | 5xx | Supervisor or APIM failure (APIM masks details) | `{"error": "Request failed", "requestId": "..."}` or plain text | `Request failed: <status>` |
 
-Two cases return **200** but still mean something went wrong: if no specialist answered, the
-supervisor replies "I encountered an issue while processing your request. Please try again
-later."; if the answer fails Content Safety, it is replaced with "I'm unable to provide a response
-to that query at this time...". The SPA shows these as normal answers. Kills of a specialist,
-a tool or a model (rather than the supervisor) also end this way: the supervisor answers with
-what is left, or with the "I encountered an issue" text, and the status is 200 (see
-[What a kill looks like to the user](../backend/kill_switch/README.md#what-a-kill-looks-like-to-the-user)).
+A task that **fails** after it was accepted comes back as `200` with `status: "failed"`; the SPA
+shows its `content` as an error:
+
+| Failed task `content` | Cause |
+| --- | --- |
+| "This assistant is temporarily unavailable. Please try again later." | The inbox worker refused the queued task because of the kill switch (a route kill such as `*:supervisor`, checked when the worker picks it up), or the handler hit a `KillSwitchEngaged`. A global or agent `supervisor` kill shows the 503 rows instead: APIM blocks the polls, and the worker cannot store this text |
+| "I encountered an issue while processing your request. Please try again later." | The supervisor's handler failed, the task expired in the queue (`TASK_MAX_AGE_SECONDS`, default 240 s), or its sealed token could not be opened or verified |
+| "The request took too long to complete. Please try again." | Still `submitted` or `working` after `TASK_RESULT_TIMEOUT_SECONDS` (default 600 s); the SPA's own 6-minute limit throws the same text |
+
+Some **completed** answers still mean something went wrong. The SPA shows them as normal
+answers:
+
+- No specialist answered: "I encountered an issue while processing your request. Please try
+  again later."
+- No specialist answered and the delegation policy refused at least one: "I encountered an
+  issue while processing your request because you lack permission or access to the HR
+  assistant. Contact your administrator if you need access." (or the research assistant, or
+  both; followed by the "Please try again later" text when another specialist failed too). When
+  another specialist did answer, the aggregated answer notes briefly that the user has no access
+  to that assistant (no group names or policy text).
+- The answer failed Content Safety: replaced with "I'm unable to provide a response to that
+  query at this time...".
+- Kills of a specialist, a tool or a model (rather than the supervisor): the supervisor answers
+  with what is left, or with the "I encountered an issue" text (see
+  [What a kill looks like to the user](../backend/kill_switch/README.md#what-a-kill-looks-like-to-the-user)).
 
 `acquireTokenSilent` errors (for example `InteractionRequiredAuthError` after the session expires)
 are also shown as an error bubble; there is no automatic fallback to an interactive login, so the
@@ -261,7 +338,11 @@ the Vite dev server alongside the compose backend, stop that container first
 URI.
 
 Locally there is no APIM: the supervisor must run with `REQUIRE_GATEWAY_TOKEN` unset or `false`
-(the default), or every call is rejected for lacking the gateway token. Sign-in still goes to
+(the default), or every call is rejected for lacking the gateway token. The supervisor queues
+every question on Service Bus, so it also needs `SERVICE_BUS_CONNECTION_STRING` or
+`SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE` (root `.env`); without either, every POST answers 503
+("I encountered an issue ..."). Without `TASK_STORE_ENDPOINT` the task state is kept in the
+supervisor process, which works with the single local replica. Sign-in still goes to
 Entra, so `.env.local` needs real tenant and client IDs, and `http://localhost:5173` must be a
 registered redirect URI (it is, by default).
 
@@ -297,12 +378,22 @@ az storage blob upload-batch \
 Prerequisites:
 
 1. **`frontend/.env.local`** with the deployed values (see [Configuration](#configuration)).
-2. **`az login`** as a user with **Storage Blob Data Contributor** on `stigmpilotweb`. Terraform
-   grants it to the deployer (`azurerm_role_assignment.deployer_frontend_storage` in
-   `infra/modules/identity`); role assignments can take a few minutes to apply. Override the
-   account with `make deploy-frontend FRONTEND_STORAGE=<account>`.
-3. The static website is configured by Terraform (`infra/modules/core`): `index_document` and
-   `error_404_document` are both `index.html`.
+2. **`az login`** as a user with **Storage Blob Data Contributor** on `stigmpilotweb`. The
+   access configuration grants it to every operator in `operator_ids`
+   (`infra/env/<stage>/members.tfvars`; `azurerm_role_assignment.operator["frontend_blob:<id>"]`
+   in `infra/access/people.tf`, applied with `make access-plan` / `make access-apply`), and to the
+   GitHub deploy identity (`deploy:frontend_blob`, see [GitHub Actions](#github-actions)); role
+   assignments can take a few minutes to apply. Override the account with
+   `make deploy-frontend FRONTEND_STORAGE=<account>`.
+3. The storage account has **no account keys** (`allowSharedKeyAccess = false`, like every
+   storage account in the platform), so uploads must use Entra (`--auth-mode login`, as the
+   Makefile and the workflow do); a key or SAS does not work, and Storage Explorer must sign in
+   with Entra.
+4. The static website is configured by Terraform (`infra/modules/core`). It is a data-plane
+   setting, so `terraform_data.frontend_static_website` runs `az storage blob service-properties
+   update --auth-mode login --static-website --index-document index.html --404-document
+   index.html` on the machine that applies, when the account is created or replaced. That needs
+   the Azure CLI signed in there, with data-plane access to the account.
 
 **Use the Front Door URL** (`terraform -chdir=infra output -raw frontdoor_url`, currently
 `https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net`). The static website URL
@@ -318,13 +409,16 @@ hard-refresh the browser if it still shows the old version.
 
 ### GitHub Actions
 
-The `frontend` job of `.github/workflows/deploy.yml` (manual `workflow_dispatch`) does the same
-without `.env.local`: Node 20, `npm install && npm run build` with `VITE_AAD_TENANT_ID` /
+The `frontend` job of `.github/workflows/deploy.yml` (manual `workflow_dispatch`, or called by
+`cd.yml` after a push to `main`) does the same without `.env.local`: Node 20, `npm install && npm run build` with `VITE_AAD_TENANT_ID` /
 `VITE_AAD_CLIENT_ID` from the GitHub environment variables (`VITE_API_SCOPE` and
 `VITE_API_BASE_URL` are fixed in the workflow), then `az storage blob upload-batch` to
 `st${NAME_PREFIX}web` / `$web`. It signs in with the OIDC deploy identity from
-`infra/modules/identity/github.tf`, which Terraform grants Storage Blob Data Contributor on the
-storage account (`frontend_blob`).
+`infra/access/github.tf`, which the access configuration grants Storage Blob Data Contributor on
+the storage account (`deploy:frontend_blob`). The same workflow builds and rolls out the images
+(`build-and-deploy`), so the SPA and the supervisor change together (see [API](#api)); the two
+jobs run in parallel. The `frontend` job of `ci.yml` (pushes to `dev_zz1`, pull requests into
+`main`, and the CD gate) runs `npm ci`, `npm test` and the build.
 
 ## Testing
 
@@ -339,13 +433,13 @@ npx vitest run                 # or: npm test
 | File | Tests | Covers |
 | --- | --- | --- |
 | `src/__tests__/App.test.tsx` | 16 | 5.1 renders (header, welcome screen, suggestion chips, sign-in/new-chat buttons); 5.2 chat input (field, send button enable/disable, chips fill the input); 5.3 send message (user message shown, API error shown, input disabled while busy); 5.6 Markdown (bold, inline code, code blocks, lists) |
-| `src/__tests__/api.test.ts` | 7 | 5.4 conversation storage: empty, save new, update existing, list, delete one, clear all, corrupt `sessionStorage` handled |
+| `src/__tests__/api.test.ts` | 11 | 5.4 conversation storage (7): empty, save new, update existing, list, delete one, clear all, corrupt `sessionStorage` handled. `sendMessage` submit and poll (4, `fetch` stubbed, fake timers): polls until `completed` and returns the answer (POST URL and method, poll URL, bearer token on the poll), a `failed` task becomes an error with its message, a rejected submission (Content Safety 400) shows `detail.message`, gives up after the polling timeout ("took too long") |
 | `src/__tests__/authConfig.test.ts` | 3 | 5.5 exports (`apiScope`, `loginRequest`, `msalInstance`), `msalInstance` is a `PublicClientApplication`, `apiBaseUrl` defaults to `/supervisor` |
 
-26 tests in total (counted from the test files). Not covered: the request itself (`fetch`, the
-`X-Turn-Id` / `X-Conversation-Id` headers, error-body parsing), since `App.test.tsx` mocks
-`useChatApi` and `api.test.ts` tests only the storage functions. Phase 8 check 8.6 sends the
-same headers with curl against APIM.
+30 tests in total (counted from the test files). Not covered: the `X-Turn-Id` /
+`X-Conversation-Id` headers, the backoff delays themselves, and a non-2xx poll, since
+`App.test.tsx` mocks `useChatApi` and the polling tests check only the outcome. Phase 8 check 8.6
+sends the same headers with curl against APIM.
 
 In `scripts/test.sh` the frontend is covered by:
 
@@ -353,7 +447,7 @@ In `scripts/test.sh` the frontend is covered by:
 | --- | --- |
 | 1.4 TypeScript compilation | `cd frontend && npx tsc --noEmit` |
 | 1.5 Vite build | `npm --prefix frontend run build` |
-| 5.1–5.6 Frontend tests | `cd frontend && npx vitest run` (26 tests) |
+| 5.1–5.6 Frontend tests | `cd frontend && npx vitest run` (30 tests) |
 | 6.1 Frontend loads | `GET` the static website URL, expects 200 |
 | 6.2 Frontend via Front Door | `GET` the Front Door URL, expects 200 |
 
@@ -381,13 +475,19 @@ production uses the static website.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `AADSTS50011` redirect URI mismatch on sign-in | Page origin not registered | Add it to `frontend_redirect_uris` and `terraform apply` |
-| `AADSTS50105` on sign-in (user not assigned to the application) | The agents app requires assignment and the user is in no agent user group | Add the user to `agent_user_group_members` in `infra/terraform.tfvars` and `terraform apply`, then sign in again |
+| `AADSTS50011` redirect URI mismatch on sign-in | Page origin not registered | Add it to `frontend_redirect_uris` in `infra/env/<stage>/stage.tfvars`, then `make tf-plan` and `make tf-apply` |
+| `AADSTS50105` on sign-in (user not assigned to the application) | The agents app requires assignment and the user is in no agent user group, so has no `User` role | Add the user to `agent_user_group_members` in `infra/env/<stage>/members.tfvars`, then `make access-plan` and `make access-apply` (the access configuration, `infra/access`; operators only), then sign in again |
 | `AADSTS65001` consent error | Frontend app not pre-authorized for `agent_access` (the scope needs admin consent otherwise) | Check `azuread_application_pre_authorized.frontend_obo` was applied |
 | Every chat request fails with `Request failed: 404` | Opened the static website URL, or `npm run preview`, which have no `/supervisor` route | Use the Front Door URL (or `npm run dev` / `docker compose` locally) |
 | `Request failed: 401` | Token missing, expired, or for the wrong audience; or a stale build with old `VITE_*` values | Sign out and in; check `VITE_API_SCOPE` and rebuild |
 | Blank page or MSAL `invalid_request` | `VITE_AAD_TENANT_ID` / `VITE_AAD_CLIENT_ID` empty in the build | Fill `.env.local` (for docker compose: your shell or the root `.env`), rebuild, redeploy |
-| `make deploy-frontend`: "You do not have the required permissions" | No Storage Blob Data Contributor on `stigmpilotweb` | `terraform apply` (`deployer_frontend_storage`), wait a few minutes |
+| `make deploy-frontend`: "You do not have the required permissions" | No Storage Blob Data Contributor on `stigmpilotweb` | Add your object ID to `operator_ids` in `infra/env/<stage>/members.tfvars`, `make access-plan` and `make access-apply`, wait a few minutes |
+| Upload or Storage Explorer fails with `KeyBasedAuthenticationNotPermitted` | Account keys and SAS are disabled on every storage account | Use Entra: `--auth-mode login`, or sign Storage Explorer in with Entra |
+| Every answer is empty | An SPA build from before the asynchronous API: it expects the answer in the POST, which now returns `202` with empty `content` | Redeploy the current SPA (`make deploy-frontend`, or the `deploy.yml` workflow) |
+| "The request took too long to complete. Please try again." | The answer was not ready within the SPA's 6 minutes (or the supervisor's 600 s): the inbox worker is down or backed up, or the task message was lost | Check the supervisor logs for the task (`AppTraces`, "Task ... queued", "Task ... answered") and the `supervisor-inbox` subscription (active and dead-lettered messages); `IgmTurnTimeline("<X-Turn-Id>")` |
+| `Task not found` | The poll is for a task the signed-in user does not own (another user's ID, or the account changed mid-request), or the record does not exist: locally, without `TASK_STORE_ENDPOINT`, records live in the supervisor process and are lost on restart | Ask again; in Azure check that `TASK_STORE_ENDPOINT` is set (records are not deleted, so an old task of the same user is still found) |
+| "I encountered an issue while processing your request. Please try again later." as an **error** (not an answer) | The POST could not queue the task (503: Service Bus, OBO, Key Vault or task store), a poll could not read the task store (503), or the queued task failed | Supervisor logs: "Task not accepted: ...", "Task ... status unavailable", or the task's failure |
+| "This assistant is temporarily unavailable. Please try again later." | The kill switch stopped the queued task in the supervisor's inbox worker | As for the 503 kill switch rows: `make kill-switch-status` |
 | Answer is "I encountered an issue while processing your request" | No specialist answered (server side): a specialist or MCP error, a timeout, or a kill switch on a specialist, tool or model (on 2026-11-01 the MCP server failing closed caused exactly this) | Check the supervisor and specialist logs (Log Analytics `AppTraces`, "Specialist ... failed", `kill_switch_blocked`), or the turn's `IgmTurnTimeline` |
 | History disappeared | It lives in `sessionStorage` | Expected after closing the tab or signing in from another tab |
 | `Request failed: 503` on every message | A kill switch is engaged at APIM (global or agent `supervisor`): response header `X-IGM-Kill-Switch: engaged` | Intended containment; operators check `make kill-switch-status` and release it when approved |
