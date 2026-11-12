@@ -78,8 +78,12 @@ The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks 
 - **Conversation history** (sidebar): saved after each successful answer (failed requests are not
   saved); a new conversation is added at the top, and an existing one is updated in place. The
   title is the first 60 characters (plus "…") of the **latest** prompt, so it changes with each
-  answer. Select, delete one, or clear all; "+ New Chat" starts an empty conversation. Stored in the browser's **`sessionStorage`** under the key
-  `igm-conversations`, so it is per tab and lost when the tab closes. Nothing is stored server
+  answer. Select, delete one, or clear all; "+ New Chat" starts an empty conversation. Stored in the browser's **`sessionStorage`**, **one key per
+  signed-in user**: `igm-conversations:<homeAccountId>`. Each user sees only their own history,
+  even after someone else signed in to the same tab; the sidebar reloads when the account changes.
+  **Sign out** deletes that user's history from the tab, and "Clear" clears only the current
+  user's. The old shared key `igm-conversations` is deleted on first load. Per tab, and lost when
+  the tab closes. Nothing is stored server
   side, and history is **not** sent to the supervisor: every request carries only the current
   prompt.
 - **Errors** appear as an assistant bubble: `**Error:** <message>` (see
@@ -433,7 +437,7 @@ npx vitest run                 # or: npm test
 | File | Tests | Covers |
 | --- | --- | --- |
 | `src/__tests__/App.test.tsx` | 16 | 5.1 renders (header, welcome screen, suggestion chips, sign-in/new-chat buttons); 5.2 chat input (field, send button enable/disable, chips fill the input); 5.3 send message (user message shown, API error shown, input disabled while busy); 5.6 Markdown (bold, inline code, code blocks, lists) |
-| `src/__tests__/api.test.ts` | 11 | 5.4 conversation storage (7): empty, save new, update existing, list, delete one, clear all, corrupt `sessionStorage` handled. `sendMessage` submit and poll (4, `fetch` stubbed, fake timers): polls until `completed` and returns the answer (POST URL and method, poll URL, bearer token on the poll), a `failed` task becomes an error with its message, a rejected submission (Content Safety 400) shows `detail.message`, gives up after the polling timeout ("took too long") |
+| `src/__tests__/api.test.ts` | 16 | 5.4 conversation storage (7): empty, save new, update existing, list, delete one, clear all, corrupt `sessionStorage` handled. Per-user history (5): the key is per account, a second user in the same tab sees none of the first user's history, Clear clears only the current user's, the old shared key is removed, nothing is shown or stored when signed out. `sendMessage` submit and poll (4, `fetch` stubbed, fake timers): polls until `completed` and returns the answer (POST URL and method, poll URL, bearer token on the poll), a `failed` task becomes an error with its message, a rejected submission (Content Safety 400) shows `detail.message`, gives up after the polling timeout ("took too long") |
 | `src/__tests__/authConfig.test.ts` | 3 | 5.5 exports (`apiScope`, `loginRequest`, `msalInstance`), `msalInstance` is a `PublicClientApplication`, `apiBaseUrl` defaults to `/supervisor` |
 
 30 tests in total (counted from the test files). Not covered: the `X-Turn-Id` /
@@ -489,7 +493,7 @@ production uses the static website.
 | "I encountered an issue while processing your request. Please try again later." as an **error** (not an answer) | The POST could not queue the task (503: Service Bus, OBO, Key Vault or task store), a poll could not read the task store (503), or the queued task failed | Supervisor logs: "Task not accepted: ...", "Task ... status unavailable", or the task's failure |
 | "This assistant is temporarily unavailable. Please try again later." | The kill switch stopped the queued task in the supervisor's inbox worker | As for the 503 kill switch rows: `make kill-switch-status` |
 | Answer is "I encountered an issue while processing your request" | No specialist answered (server side): a specialist or MCP error, a timeout, or a kill switch on a specialist, tool or model (on 2026-11-01 the MCP server failing closed caused exactly this) | Check the supervisor and specialist logs (Log Analytics `AppTraces`, "Specialist ... failed", `kill_switch_blocked`), or the turn's `IgmTurnTimeline` |
-| History disappeared | It lives in `sessionStorage` | Expected after closing the tab or signing in from another tab |
+| History disappeared | It lives in `sessionStorage`, per user | Expected after closing the tab, signing out, or signing in from another tab |
 | `Request failed: 503` on every message | A kill switch is engaged at APIM (global or agent `supervisor`): response header `X-IGM-Kill-Switch: engaged` | Intended containment; operators check `make kill-switch-status` and release it when approved |
 | "This assistant is temporarily disabled. Please try again later." | The supervisor refused the request (kill switch), often because it cannot read the kill switch state and fails closed | See [Troubleshooting](../backend/kill_switch/README.md#troubleshooting) in the kill switch README |
 | Need to trace one answer server side | — | Copy `X-Turn-Id` from the request in the browser's Network tab; `IgmTurnTimeline("<id>")` in Log Analytics (live) or `IgmTurnEnvelope \| where TurnId == "<id>"` (stored 15–25 min later) |
