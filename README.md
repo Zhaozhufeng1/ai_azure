@@ -660,7 +660,7 @@ Backfill a window with `python curator.py --start … --end …` in `backend/aud
 | `backend/agents/specialist_research/` | Service Bus worker: answers from the web via MCP `web_search` (Grounding with Bing Search) | [`backend/README.md`](backend/README.md) |
 | `backend/mcp_server/` | MCP tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs` | [`backend/mcp_server/README.md`](backend/mcp_server/README.md) |
 | `backend/ingestion/` | AI Search index schema, HR sample corpus, `ingest.py` | [`backend/ingestion/README.md`](backend/ingestion/README.md) |
-| `backend/tests/` | Pytest suite (464 tests): 298 for the services (285 in phases 2–4, plus 13 in `test_task_store.py` and `test_apim_outbound_policy.py`, which no `test.sh` phase runs yet), 129 in `kill_switch/` (Phase 7), 37 in `audit_envelope/` (Phase 8) | [`test-plan.md`](test-plan.md) |
+| `backend/tests/` | Pytest suite (464 tests): 298 for the services (phases 2–4: 109, 113, 76), 129 in `kill_switch/` (Phase 7), 37 in `audit_envelope/` (Phase 8) | [`test-plan.md`](test-plan.md) |
 | `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` serve it in Docker Compose only (Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
 | `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`); `access_migration.tf` (one-off `removed` blocks, delete once `infra/access` has imported the objects) | [`infra/README.md`](infra/README.md) |
 | `infra/env/` | One folder per stage (`dev` = the pilot, `staging`, `prod` = templates): `stage.tfvars` (settings), `backend.hcl` (where the state lives), `access.tfvars`, `access-backend.hcl` (committed); `members.tfvars` (people, gitignored, from `env/members.tfvars.example`) | [`infra/README.md`](infra/README.md#apply) |
@@ -1055,8 +1055,8 @@ make kill-switch-status                           # expect no kills engaged
 `make ingest` stores the object IDs of the Terraform-managed document groups
 (`document_group_ids` output) in each document's `group_ids`; an unmapped group name stops it.
 `test.sh` gets the same Azure CLI token itself when `AGENT_TOKEN` is unset; get a fresh one after
-group membership changes. Some Phase 6 and 8 checks still expect a synchronous answer
-([Testing](#testing)); until they are updated, verify a question end to end in the chatbot.
+group membership changes. The checks that ask a question submit it and poll for the answer, as
+the chatbot does ([Testing](#testing)); expect each to take as long as a chat answer.
 
 ### CI/CD
 
@@ -1108,25 +1108,27 @@ Phase 8 run against the deployment.
 |---|---|---|
 | 1 | `./scripts/test.sh phase1` | Python syntax, ruff lint/format, `tsc`, Vite build, `terraform validate`/`fmt` |
 | 2 | `./scripts/test.sh phase2` | Shared-library unit tests (109) + pytest warnings as errors |
-| 3 | `./scripts/test.sh phase3` | Mocked integration tests (100): AOAI, MCP, Key Vault, Service Bus, task tokens, observability, ingestion ACL group mapping |
+| 3 | `./scripts/test.sh phase3` | Mocked integration tests (113): AOAI, MCP, Key Vault, Service Bus, task tokens, observability, ingestion ACL group mapping, the task store (3.12) and the APIM outbound facade policy (3.13) |
 | 4 | `./scripts/test.sh phase4` | FastAPI app tests (76), including the `202` intake and `GET` polling (owner only, timeout), the supervisor's inbox worker and the specialists' Service Bus handlers, gateway enforcement, the MCP `key_vault` secret policy, the `ai_search` ACL filter, managed identity tool calls and the `web_search` Foundry agent |
 | 5 | `./scripts/test.sh phase5` | Frontend tests with Vitest (30, including the `202` + polling flow in `api.test.ts`) |
-| 6 | `./scripts/test.sh phase6` | End-to-end against Azure (34 checks): routing and auth through APIM, tool backends not exposed through APIM, `/openai` caller rule (`Agent` role only), an HR question end to end, telemetry arrival, Sentinel rules and log alerts, research routing and Grounding with Bing Search, document ACLs, delegation policy groups, app assignment required, Azure OpenAI reachable only through APIM, MCP data roles narrowly scoped |
+| 6 | `./scripts/test.sh phase6` | End-to-end against Azure (35 checks): routing and auth through APIM, `/search` only through its token-checked facade and the old key-based tool APIs gone, `/openai` caller rule (`Agent` role only), an HR question end to end (submitted, then polled until answered), telemetry arrival, Sentinel rules and log alerts, research routing and Grounding with Bing Search, document ACLs, delegation policy groups, app assignment required, Azure OpenAI reachable only through APIM, MCP data roles narrowly scoped, every outbound facade closed without the backend's token (6.35) |
 | 7 | `./scripts/test.sh phase7` | Kill switch (129 tests, no Azure): state matching and encoding, manifest consistency with the code, enforcer caching/staleness/fail-closed, the controller against a mocked ARM, the CLI, every choke point in the services, the APIM policy files, and killed turns in the audit envelope |
-| 8 | `./scripts/test.sh phase8` | Unified Audit Envelope (11 checks): lint and Terraform format (8.1–8.2), curator and schema consistency (8.3, 11 tests), turn context hooks (8.4, 26 tests), envelope KQL on live data (8.5), one real turn through APIM: `X-Turn-Id` echoed, turn events, turn IDs on spans across Service Bus, console lines tagged (8.6–8.9), table/rule/job/functions deployed (8.10), and opt-in 8.11 (`AUDIT_ENVELOPE_WAIT=1`, up to 35 min) for the stored envelope |
+| 8 | `./scripts/test.sh phase8` | Unified Audit Envelope (11 checks): lint and Terraform format (8.1–8.2), curator and schema consistency (8.3, 11 tests), turn context hooks (8.4, 26 tests), envelope KQL on live data (8.5), one real turn through APIM (submitted, polled until the inbox worker stores the answer): `X-Turn-Id` echoed on the `202`, turn events, turn IDs on spans across Service Bus, console lines tagged (8.6–8.9), table/rule/job/functions deployed (8.10), and opt-in 8.11 (`AUDIT_ENVELOPE_WAIT=1`, up to 35 min) for the stored envelope |
 
 `./scripts/test.sh` with no argument runs all phases; `FAIL_FAST=true` stops at the first failure.
 Phase 1.6 (`terraform validate`) needs the providers that `make tf-init` installs in the stage's
 data directory (`test.sh` exports `TF_DATA_DIR=.terraform-${STAGE:-dev}`).
 
-**Not yet updated for the asynchronous intake and the APIM facades:** the end-to-end checks in
-`test.sh` still expect `200` and the answer in the `POST` response, so the checks that ask the
-supervisor a question and read the reply (6.14, 6.28, 6.29, 6.31) and 8.6 now get `202` and need
-polling; 6.26/6.27 look for log lines keyed by the client's task ID, which the server no longer
-uses; 6.6 still expects `404` from `/search`, which is now a facade (401 without a token). `test_task_store.py` and `test_apim_outbound_policy.py` are not in any phase;
-CI and `pytest` on the whole suite run them.
+**Asking the supervisor in tests.** Every check that asks a question (6.14, 6.26–6.29, 6.31,
+8.6) uses one helper, `ask_supervisor`: it submits the question (`POST /supervisor/a2a/tasks`
+must return `202`), then polls `GET /supervisor/a2a/tasks/{id}` every `Retry-After` seconds (at
+most 5) until the task is `completed` or `failed`, for up to `TASK_POLL_TIMEOUT` seconds (default
+360, as the SPA). A refused POST or poll fails the check with its status; a request that is never
+answered fails as a timeout. 6.26/6.27 query the logs with the server's task ID.
 
-**Latest results** ([`test-plan.md`](test-plan.md)), from before these changes: full run on
+**Latest results** ([`test-plan.md`](test-plan.md)). On 2026-11-11, after `test.sh` was updated
+for the asynchronous flow: local phases 1–5 and 7 and the 37 Phase 8 unit tests all pass; Phases 6
+and 8 have not been run against the new deployment yet. Before the asynchronous change: full run on
 2026-11-01 right after deploying the secretless change, kill switch and audit envelope: 59 passed,
 3 failed, 4 skipped (opt-in).
 The 3 failures (6.14, 6.27, 6.28) had one cause, MCP failing closed on the kill switch
@@ -1137,11 +1139,12 @@ Phase 6 environment variables:
 
 | Variable | Needed for | How to get it |
 |---|---|---|
-| `AGENT_TOKEN` | 6.4 (authenticated), 6.11, 6.12, 6.14, 6.15, 6.22–6.24, 6.26–6.28 | `az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv`; `test.sh` gets this itself if unset, and warns if the token lacks the agent user group claims |
+| `AGENT_TOKEN` | 6.4 (authenticated), 6.11, 6.12, 6.14, 6.15, 6.22–6.24, 6.26–6.28, 6.35 (the user-token half) | `az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv`; `test.sh` gets this itself if unset, and warns if the token lacks the agent user group claims |
 | `APP_ONLY_TOKEN` | 6.13 | Client-credentials token for `api://igm-pilot-agents` from a service principal **without** the `Agent` role (expects 403). Since the agents app requires assignment, Entra normally refuses to issue one (`AADSTS501051`) |
 | `SENTINEL_DRILL=1` | 6.21 | Sends 25 unauthenticated requests and waits up to 20 min for the brute-force alert. **Creates a real Sentinel alert/incident** |
 | `LIMITED_TOKEN` | 6.29 | Token of a second user in `igm-pilot-hr-agent-users` but in no document group (must not see restricted documents) |
-| `OUTSIDER_TOKEN` | 6.31 | Token of a user in neither agent user group (expects `delegation_denied`). Such a user normally gets no token (`AADSTS50105`); assign one to the agents app by hand (Enterprise apps > Users and groups) |
+| `OUTSIDER_TOKEN` | 6.31 | Token of a user in neither agent user group (expects the no-access answer and `delegation_denied`). Such a user normally gets no token (`AADSTS50105`); assign one to the agents app by hand (Enterprise apps > Users and groups) |
+| `TASK_POLL_TIMEOUT` | 6.14, 6.26–6.29, 6.31, 8.6 | Seconds to poll a submitted question for its answer (default 360) |
 | `FRONTEND_URL`, `FRONTDOOR_URL`, `APIM_URL`, `SUPERVISOR_URL`, `RESOURCE_GROUP`, `SERVICEBUS_NAMESPACE`, `SERVICEBUS_TOPIC`, `SEARCH_ENDPOINT`, `EMBEDDING_DEPLOYMENT`, `NAME_PREFIX`, `LOG_ANALYTICS_WORKSPACE`, `AGENT_GROUP_PREFIX` | overrides | Defaults match the current deployment |
 
 6.12 expects 200 if `AGENT_TOKEN` carries the `Agent` role (you are in `ingestion_user_ids`) and 403
@@ -1271,7 +1274,7 @@ secretless change, the kill switch and the Unified Audit Envelope (applied 2026-
 `KillSwitch.Read` fix applied 2026-11-02). Since then: the `User` sign-in role, the asynchronous
 intake with Service Bus in front of every agent and the APIM outbound facades, secretless
 storage, remote state per stage, the access configuration and CI/CD (`ci.yml`, `cd.yml`). The
-backend suite passes (464 tests) and the frontend suite (30 tests); the end-to-end checks of
-Phases 6 and 8 still need updating for the `202` + polling flow ([Testing](#testing)). The last
-Phase 6 rerun, on 2026-11-02 before these changes, passed 30 of 34 checks with the 4 opt-in
-checks skipped. See [`test-plan.md`](test-plan.md) for details and open items.
+backend suite passes (464 tests) and the frontend suite (30 tests); `test.sh` was updated for the
+`202` + polling flow on 2026-11-11 and its local phases pass, but Phases 6 and 8 have not been run
+against the new deployment yet ([Testing](#testing)). The last Phase 6 rerun, on 2026-11-02 before
+these changes, passed 30 of 34 checks with the 4 opt-in checks skipped. See [`test-plan.md`](test-plan.md) for details and open items.

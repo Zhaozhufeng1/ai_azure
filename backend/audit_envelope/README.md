@@ -339,7 +339,7 @@ documented with results in [`test-plan.md`](../../test-plan.md#phase-8-unified-a
 | 8.3 | Curator (8 tests: window, query skips stored turns, record shaping, list and text trimming, dry run, upload, nothing to upload) and schema consistency (3 tests) |
 | 8.4 | Turn context hooks (26 tests: IDs on spans and logs, baggage across Service Bus, turn events with outcome, `X-Turn-Id` on the `202` and on errors; the deferred turn: no `turn_completed` at the `202`, the inbox worker logs it with outcome, caller, server task ID and duration, a worker failure is an `error` turn, a queue failure carries the turn ID) |
 | 8.5 | `run_kql.py --hours 48 --synthetic` builds envelopes with spans from live data (needs only Log Analytics) |
-| 8.6 | One real turn through APIM (`What is the PTO policy?`, fresh `X-Turn-Id` and `X-Conversation-Id`): expects 200 and the same `X-Turn-Id` back. The POST now answers `202`, so this check fails until `scripts/test.sh` expects `202` (and polls for the answer) |
+| 8.6 | One real turn through APIM (`What is the PTO policy?`, fresh `X-Turn-Id` and `X-Conversation-Id`): expects `202` with the same `X-Turn-Id` back, then polls `GET /a2a/tasks/{id}` until the task is `completed`, so the turn has ended (the inbox worker logged `turn_completed`) before 8.7–8.9 and 8.11 look for it |
 | 8.7–8.9 | That turn in Log Analytics: `turn_started` and `turn_completed`; `turn.id` on spans in the supervisor and a specialist, and `conversation.id`; console lines with `[turn=<id> ` |
 | 8.10 | Table `IgmTurnEnvelope_CL`, rule `dcr-igmpilot-turn-envelope`, job with a Schedule trigger whose latest run succeeded, and the three functions run |
 | 8.11 | Opt-in (`AUDIT_ENVELOPE_WAIT=1`, waits up to 35 min): `IgmTurnEnvelope` has that turn with its conversation ID and spans |
@@ -513,8 +513,8 @@ In short:
 - `pytest backend/tests` passes with both features in place (432 tests at deployment; 464 on
   2026-11-11, after the asynchronous intake, with 37 in `backend/tests/audit_envelope`).
 - The deferred turn (POST `202`, `turn_completed` from the inbox worker) is covered by the local
-  tests only: `test-plan.md` records no Phase 8 run since the asynchronous intake, and 8.6
-  still expects the old `200`.
+  tests so far: `scripts/test.sh` was updated for it on 2026-11-11 (8.6 expects `202` and polls
+  for the answer), but `test-plan.md` records no Phase 8 run against the new deployment yet.
 
 ## Design notes and limits
 
