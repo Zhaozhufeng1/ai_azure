@@ -4,7 +4,20 @@ import { apiBaseUrl, loginRequest } from "./authConfig";
 export type Message = { role: "user" | "assistant"; content: string; id: string };
 export type Conversation = { id: string; title: string; messages: Message[]; updatedAt: string };
 
-const CONVERSATIONS_KEY = "igm-conversations";
+// History is kept in this tab's sessionStorage, one entry per signed-in user:
+// "igm-conversations:<account id>". A user only ever reads their own key, so
+// signing in as someone else in the same tab shows that user's history only.
+const CONVERSATIONS_PREFIX = "igm-conversations:";
+// The old key, shared by every user of the tab. Removed on first use.
+const LEGACY_CONVERSATIONS_KEY = "igm-conversations";
+
+/** Storage key of an account's history; null when nobody is signed in. */
+export function conversationsKey(
+  account: { homeAccountId?: string; username?: string } | undefined
+): string | null {
+  const id = account?.homeAccountId || account?.username;
+  return id ? CONVERSATIONS_PREFIX + id : null;
+}
 
 /** A2A task as returned by POST (202) and GET /a2a/tasks/{id}. */
 type TaskResponse = {
@@ -48,24 +61,28 @@ function finish(task: TaskResponse, conversationId: string): { answer: string; c
   return { answer: task.content, conversationId };
 }
 
-/** Load conversations from session storage. */
-function loadConversations(): Conversation[] {
+/** Load one user's conversations from session storage. */
+function loadConversations(key: string | null): Conversation[] {
+  if (!key) return [];
   try {
-    const raw = sessionStorage.getItem(CONVERSATIONS_KEY);
+    sessionStorage.removeItem(LEGACY_CONVERSATIONS_KEY);
+    const raw = sessionStorage.getItem(key);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
   }
 }
 
-/** Save conversations to session storage. */
-function saveConversations(convs: Conversation[]) {
-  sessionStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(convs));
+/** Save one user's conversations to session storage. */
+function saveConversations(key: string | null, convs: Conversation[]) {
+  if (!key) return;
+  sessionStorage.setItem(key, JSON.stringify(convs));
 }
 
 /** Acquire an access token and call the supervisor agent through APIM. */
 export function useChatApi() {
   const { instance, accounts } = useMsal();
+  const storageKey = conversationsKey(accounts[0]);
 
   async function getToken(): Promise<string> {
     const account = accounts[0];
@@ -136,35 +153,37 @@ export function useChatApi() {
     throw new Error("The request took too long to complete. Please try again.");
   }
 
-  /** Get conversations from session storage. */
+  /** Get the signed-in user's conversations. */
   function getConversations(): Conversation[] {
-    return loadConversations();
+    return loadConversations(storageKey);
   }
 
-  /** Save a conversation to session storage. */
+  /** Save a conversation to the signed-in user's history. */
   function saveConversation(conv: Conversation) {
-    const convs = loadConversations();
+    const convs = loadConversations(storageKey);
     const idx = convs.findIndex((c) => c.id === conv.id);
     if (idx >= 0) {
       convs[idx] = conv;
     } else {
       convs.unshift(conv);
     }
-    saveConversations(convs);
+    saveConversations(storageKey, convs);
   }
 
-  /** Delete a conversation. */
+  /** Delete a conversation of the signed-in user. */
   function deleteConversation(id: string) {
-    const convs = loadConversations().filter((c) => c.id !== id);
-    saveConversations(convs);
+    const convs = loadConversations(storageKey).filter((c) => c.id !== id);
+    saveConversations(storageKey, convs);
   }
 
-  /** Clear all conversations. */
+  /** Clear the signed-in user's conversations (other users' are untouched). */
   function clearConversations() {
-    sessionStorage.removeItem(CONVERSATIONS_KEY);
+    if (storageKey) sessionStorage.removeItem(storageKey);
   }
 
   return {
+    // Changes when a different user signs in: reload the history then.
+    accountKey: storageKey,
     sendMessage,
     getConversations,
     saveConversation,

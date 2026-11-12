@@ -2,8 +2,19 @@ name: Deploy to ACA
 
 # Builds and deploys the app images, the SPA and (optionally) the search index.
 # Run by hand (workflow_dispatch), or called by cd.yml after its Terraform
-# apply. Run by hand, Terraform is the operator's job (`terraform -chdir=infra
-# apply`) and must already match this commit.
+# plan or apply. Run by hand, Terraform must already match this commit.
+#
+# Three toggles, any combination:
+#   agents    build and roll out supervisor, research, hr, mcp
+#   frontend  build the SPA and upload it to the static website
+#   ingest    rebuild the search index (waits for the agents only if they run)
+# cd.yml deploys agents and frontend, never ingests. Ingest only, by hand:
+#   gh workflow run deploy.yml --ref main -f environment=dev \
+#     -f agents=false -f frontend=false -f ingest=true
+#
+# Only main can deploy: the GitHub environment (dev) allows main alone
+# (infra/access/github_settings.tf), so a run from another branch is refused
+# before it gets the deploy identity.
 #
 # One-time setup:
 #   1. make access-apply (infra/access/github.tf creates the OIDC deploy
@@ -31,8 +42,16 @@ on:
           - dev
           - staging
           - prod
+      agents:
+        description: 'Build and deploy the agents and MCP server'
+        type: boolean
+        default: true
+      frontend:
+        description: 'Build and deploy the SPA'
+        type: boolean
+        default: true
       ingest:
-        description: 'Also run the ingestion pipeline (reindex the HR documents)'
+        description: 'Run the ingestion pipeline (reindex the HR documents)'
         type: boolean
         default: true
   workflow_call:
@@ -40,6 +59,12 @@ on:
       environment:
         type: string
         default: dev
+      agents:
+        type: boolean
+        default: true
+      frontend:
+        type: boolean
+        default: true
       ingest:
         type: boolean
         default: false
@@ -56,6 +81,7 @@ env:
 jobs:
   build-and-deploy:
     name: Build and deploy ${{ matrix.service.app }}
+    if: ${{ inputs.agents }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || 'dev' }}
     strategy:
@@ -104,6 +130,7 @@ jobs:
 
   frontend:
     name: Build and deploy SPA
+    if: ${{ inputs.frontend }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || 'dev' }}
     steps:
@@ -143,7 +170,9 @@ jobs:
   ingest:
     name: Run ingestion pipeline
     needs: build-and-deploy
-    if: ${{ inputs.ingest }}
+    # After the agents when they were deployed; on its own when they were not.
+    # Never after a failed agent deploy.
+    if: ${{ !cancelled() && inputs.ingest && (needs.build-and-deploy.result == 'success' || needs.build-and-deploy.result == 'skipped') }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || 'dev' }}
     steps:
@@ -162,7 +191,9 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -e backend/shared
+          # igm_shared imports igm_kill_switch (AoaiClient enforces model
+          # kills) but cannot declare it: neither package is on an index.
+          pip install -e backend/shared -e backend/kill_switch
           pip install -r backend/ingestion/requirements.txt
 
       # Runs as the deploy identity (Azure CLI credential): Search and Storage

@@ -10,8 +10,14 @@ import { Conversation, Message, useChatApi } from "./api";
 
 export function App() {
   const { instance } = useMsal();
-  const { sendMessage, getConversations, saveConversation, deleteConversation, clearConversations } =
-    useChatApi();
+  const {
+    accountKey,
+    sendMessage,
+    getConversations,
+    saveConversation,
+    deleteConversation,
+    clearConversations,
+  } = useChatApi();
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -21,10 +27,13 @@ export function App() {
   const [showSidebar, setShowSidebar] = useState(true);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  // Load conversations on mount
+  // Load the signed-in user's conversations, again whenever the user changes,
+  // and drop whatever the previous user had open.
   useEffect(() => {
     setConversations(getConversations());
-  }, []);
+    setActiveConvId(null);
+    setMessages([]);
+  }, [accountKey]);
 
   // Scroll to bottom on new messages
   useEffect(() => {
@@ -104,6 +113,16 @@ export function App() {
     }
   }
 
+  // Signing out removes this user's history from the tab, so the next person
+  // to use the browser cannot read it from storage either.
+  function signOut() {
+    clearConversations();
+    setConversations([]);
+    setActiveConvId(null);
+    setMessages([]);
+    instance.logoutRedirect();
+  }
+
   function handleClear() {
     clearConversations();
     setConversations([]);
@@ -123,7 +142,7 @@ export function App() {
             <button className="btn-secondary" onClick={newConversation}>
               + New Chat
             </button>
-            <button onClick={() => instance.logoutRedirect()}>Sign out</button>
+            <button onClick={signOut}>Sign out</button>
           </AuthenticatedTemplate>
           <UnauthenticatedTemplate>
             <button onClick={() => instance.loginRedirect(loginRequest)}>

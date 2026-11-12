@@ -222,4 +222,6 @@ jobs:
     uses: ./.github/workflows/deploy.yml
     with:
       environment: dev
+      agents: true
+      frontend: true
       ingest: false

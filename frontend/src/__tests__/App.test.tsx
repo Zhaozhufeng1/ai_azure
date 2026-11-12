@@ -37,6 +37,7 @@ vi.mock("../authConfig", () => ({
 const mockSendMessage = vi.fn();
 vi.mock("../api", () => ({
   useChatApi: () => ({
+    accountKey: "igm-conversations:test",
     sendMessage: mockSendMessage,
     getConversations: () => [],
     saveConversation: vi.fn(),

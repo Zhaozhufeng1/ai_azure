@@ -8,15 +8,20 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
-import { useChatApi, Conversation } from "../api";
+import { useChatApi, Conversation, conversationsKey } from "../api";
 
 // ── Mock @azure/msal-react ──────────────────────────────────────────
+// The signed-in account; tests switch it to sign in as someone else.
+const USER_A = { homeAccountId: "oid-a.tid", username: "a@contoso.com" };
+const USER_B = { homeAccountId: "oid-b.tid", username: "b@contoso.com" };
+const msal = vi.hoisted(() => ({ accounts: [] as object[] }));
+
 vi.mock("@azure/msal-react", () => ({
   useMsal: () => ({
     instance: {
       acquireTokenSilent: vi.fn().mockResolvedValue({ accessToken: "mock-token" }),
     },
-    accounts: [{ username: "test@contoso.com" }],
+    accounts: msal.accounts,
   }),
 }));
 
@@ -28,13 +33,15 @@ vi.mock("../authConfig", () => ({
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
-function seedStorage(convs: Conversation[]) {
-  sessionStorage.setItem("igm-conversations", JSON.stringify(convs));
+const KEY_A = "igm-conversations:oid-a.tid";
+
+function seedStorage(convs: Conversation[], key = KEY_A) {
+  sessionStorage.setItem(key, JSON.stringify(convs));
 }
 
-function readStorage(): Conversation[] {
+function readStorage(key = KEY_A): Conversation[] {
   try {
-    return JSON.parse(sessionStorage.getItem("igm-conversations") || "[]");
+    return JSON.parse(sessionStorage.getItem(key) || "[]");
   } catch {
     return [];
   }
@@ -55,6 +62,7 @@ const sampleConv: Conversation = {
 describe("useChatApi — conversation storage", () => {
   beforeEach(() => {
     sessionStorage.clear();
+    msal.accounts.splice(0, msal.accounts.length, USER_A);
   });
 
   it("getConversations returns empty array when no data", () => {
@@ -132,9 +140,64 @@ describe("useChatApi — conversation storage", () => {
   });
 
   it("handles corrupt sessionStorage gracefully", () => {
-    sessionStorage.setItem("igm-conversations", "not-json");
+    sessionStorage.setItem(KEY_A, "not-json");
     const { result } = renderHook(() => useChatApi());
     expect(result.current.getConversations()).toEqual([]);
+  });
+});
+
+describe("useChatApi — history is per user", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    msal.accounts.splice(0, msal.accounts.length, USER_A);
+  });
+
+  it("keys the history by the account", () => {
+    expect(conversationsKey(USER_A)).toBe(KEY_A);
+    expect(conversationsKey(undefined)).toBeNull();
+    const { result } = renderHook(() => useChatApi());
+    expect(result.current.accountKey).toBe(KEY_A);
+  });
+
+  it("another user in the same tab does not see the first user's history", () => {
+    const { result: a } = renderHook(() => useChatApi());
+    act(() => a.current.saveConversation(sampleConv));
+
+    msal.accounts.splice(0, msal.accounts.length, USER_B);
+    const { result: b } = renderHook(() => useChatApi());
+    expect(b.current.getConversations()).toEqual([]);
+
+    act(() => b.current.saveConversation({ ...sampleConv, id: "conv-b", title: "B's" }));
+    expect(b.current.getConversations().map((c) => c.id)).toEqual(["conv-b"]);
+    // A's history is unchanged.
+    expect(readStorage(KEY_A).map((c) => c.id)).toEqual(["conv-1"]);
+  });
+
+  it("clearConversations clears only the signed-in user's history", () => {
+    seedStorage([sampleConv], KEY_A);
+    seedStorage([{ ...sampleConv, id: "conv-b" }], "igm-conversations:oid-b.tid");
+    msal.accounts.splice(0, msal.accounts.length, USER_B);
+    const { result } = renderHook(() => useChatApi());
+
+    act(() => result.current.clearConversations());
+
+    expect(sessionStorage.getItem("igm-conversations:oid-b.tid")).toBeNull();
+    expect(readStorage(KEY_A)).toHaveLength(1);
+  });
+
+  it("removes the old history shared by every user", () => {
+    sessionStorage.setItem("igm-conversations", JSON.stringify([sampleConv]));
+    const { result } = renderHook(() => useChatApi());
+    expect(result.current.getConversations()).toEqual([]);
+    expect(sessionStorage.getItem("igm-conversations")).toBeNull();
+  });
+
+  it("shows and stores nothing when nobody is signed in", () => {
+    msal.accounts.splice(0, msal.accounts.length);
+    const { result } = renderHook(() => useChatApi());
+    act(() => result.current.saveConversation(sampleConv));
+    expect(result.current.getConversations()).toEqual([]);
+    expect(sessionStorage.length).toBe(0);
   });
 });
 // ── Asynchronous requests: POST 202, then poll GET /a2a/tasks/{id} ──

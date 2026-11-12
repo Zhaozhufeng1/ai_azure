@@ -17,12 +17,13 @@
 #                   (2.1-2.10; backend/tests/)
 #   phase3  local   Integration tests with mocked Azure SDKs/HTTP: AOAI, MCP,
 #                   Key Vault, Service Bus, task token, observability,
-#                   ingestion (3.1-3.11; backend/tests/)
+#                   ingestion, task store, APIM outbound facade policy
+#                   (3.1-3.13; backend/tests/)
 #   phase4  local   FastAPI TestClient tests of every agent app and the MCP
 #                   server, gateway enforcement (4.1-4.11; backend/tests/)
 #   phase5  local   Frontend vitest suite (5.1-5.6; frontend/src/__tests__/)
 #   phase6  AZURE   End-to-end smoke tests against the deployed stack
-#                   (6.1-6.34). SENDS REAL REQUESTS through APIM, Front Door
+#                   (6.1-6.35). SENDS REAL REQUESTS through APIM, Front Door
 #                   and the supervisor (HR, research and ACL questions use
 #                   the LLM), and queries Entra, ARM, Log Analytics, Sentinel
 #   phase7  local   Kill switch suite (7.1; backend/tests/kill_switch/)
@@ -61,7 +62,9 @@
 #   FRONTDOOR_URL           Front Door endpoint (6.2).
 #                           Default https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net/
 #   APIM_URL                APIM gateway (6.3-6.8, 6.12-6.14, 6.21, 6.26-6.31,
-#                           8.6). Default https://apim-igmpilot.azure-api.net
+#                           6.35, 8.6). Default https://apim-igmpilot.azure-api.net
+#   TASK_POLL_TIMEOUT       Seconds to poll a submitted question for its answer
+#                           (6.14, 6.26-6.29, 6.31, 8.6). Default 360, like the SPA
 #   SUPERVISOR_URL          Supervisor Container App, called directly to prove
 #                           the APIM bypass is refused (6.11). Default
 #                           https://ca-igmpilot-supervisor.calmbush-d1618e62.eastus.azurecontainerapps.io
@@ -86,8 +89,8 @@
 # Prerequisites:
 #   Local phases (1-5, 7, 8.1-8.4): .venv with backend dev deps (pytest,
 #   pytest-asyncio, ruff, ...; activated automatically if present), npm
-#   install in frontend/ (tsc, vite, vitest), terraform with `terraform init`
-#   already run in infra/ (1.6 needs the providers).
+#   install in frontend/ (tsc, vite, vitest), terraform with `make tf-init`
+#   already run (1.6 needs the providers in infra/.terraform-<stage>).
 #   Azure phases (6, 8.5-8.11): `az login` to the deployment's tenant and
 #   subscription, the log-analytics CLI extension
 #   (az extension add --name log-analytics), Log Analytics Reader on the
@@ -190,51 +193,126 @@ expect_http() {
 }
 
 # ---------------------------------------------------------------------------
-# Helper: Assert a supervisor task got a real answer
+# Helper: ask the supervisor one question (submit, then poll)
 # ---------------------------------------------------------------------------
-# Usage: expect_answer <url> [curl args...]
-# Expects HTTP 200 and a reply that is not the supervisor's "no specialist
-# answered" fallback, which it returns when every specialist failed (for
-# example a 403 from APIM /openai on the specialist's managed identity token).
-# The supervisor answers 200 even then, so the status alone proves nothing.
-# 180 s timeout: one turn fans out over Service Bus and makes several LLM
-# calls. Prints the status and the first 300 characters of the body.
-# Used by 6.14.
+# Usage: ask_supervisor <apim-url> <token> <question> [curl args for the POST...]
+# The supervisor answers asynchronously: POST /supervisor/a2a/tasks returns
+# 202 with {"task_id", "status": "submitted"} and Retry-After; the answer is
+# then read by polling GET /supervisor/a2a/tasks/<task_id> until its status
+# is "completed" (content = the answer) or "failed" (content = the error
+# shown to the user). This is what the SPA does (frontend/src/api.ts).
+#
+# Sets globals (call it directly, not in $(...), or they are lost):
+#   ASK_HTTP      status of the POST (202 when accepted)
+#   ASK_HEADERS   the POST's response headers (8.6 reads X-Turn-Id)
+#   ASK_TASK_ID   the server's task ID ("" if not accepted)
+#   ASK_STATUS    completed | failed | timeout | http-<code> (POST or poll
+#                 refused, e.g. http-503 kill switch, http-404 not found)
+#   ASK_CONTENT   the answer, the error text, or the refused response's body
+# Always returns 0; callers decide. Extra arguments go to the POST only (8.6
+# passes -H "X-Turn-Id: ..."). Polls every Retry-After seconds (default 2,
+# at most 5) for TASK_POLL_TIMEOUT seconds (default 360, like the SPA).
+# The question's JSON is built by python3, so quotes in it are safe.
+# Used by 6.14, 6.26-6.29, 6.31, 8.6.
 # ---------------------------------------------------------------------------
 
-expect_answer() {
-    local url="$1"
-    shift
-    local body code
-    body=$(curl -s -m 180 -w "\n%{http_code}" "$@" "$url" || true)
-    code="${body##*$'\n'}"
-    body="${body%$'\n'*}"
-    echo "  $url -> $code"
-    echo "  ${body:0:300}"
-    [ "$code" = "200" ] && ! grep -q "I encountered an issue while processing" <<<"$body"
+# One field of a task JSON body ("" when absent or not JSON).
+task_field() {
+    python3 -c 'import json, sys
+try:
+    print(json.loads(sys.argv[1]).get(sys.argv[2]) or "")
+except Exception:
+    print("")' "$1" "$2"
+}
+
+ask_supervisor() {
+    local apim_url="$1" token="$2" question="$3"
+    shift 3
+    local payload headers out code body delay deadline
+    ASK_HTTP="" ASK_HEADERS="" ASK_TASK_ID="" ASK_STATUS="" ASK_CONTENT=""
+    payload=$(python3 -c 'import json, sys; print(json.dumps({"message": {"role": "user", "content": sys.argv[1]}}))' \
+        "$question")
+    headers=$(mktemp)
+    out=$(curl -s -m 60 -D "$headers" -w "\n%{http_code}" \
+        -X POST "$apim_url/supervisor/a2a/tasks" \
+        -H "Content-Type: application/json" \
+        -H "Authorization: Bearer $token" \
+        "$@" \
+        -d "$payload" || true)
+    ASK_HEADERS=$(tr -d '\r' <"$headers")
+    rm -f "$headers"
+    ASK_HTTP="${out##*$'\n'}"
+    body="${out%$'\n'*}"
+    if [ "$ASK_HTTP" != "202" ]; then
+        ASK_STATUS="http-$ASK_HTTP"
+        ASK_CONTENT="$body"
+        echo "  POST -> $ASK_HTTP (expected 202): ${body:0:300}"
+        return 0
+    fi
+    ASK_TASK_ID=$(task_field "$body" task_id)
+    echo "  POST -> 202, task $ASK_TASK_ID; polling"
+
+    delay=$(grep -i '^retry-after:' <<<"$ASK_HEADERS" | awk '{print $2}')
+    deadline=$((SECONDS + ${TASK_POLL_TIMEOUT:-360}))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        sleep "${delay:-2}"
+        out=$(curl -s -m 30 -D - -w "\n%{http_code}" \
+            "$apim_url/supervisor/a2a/tasks/$ASK_TASK_ID" \
+            -H "Authorization: Bearer $token" || true)
+        code="${out##*$'\n'}"
+        out="${out%$'\n'*}"
+        # Headers and body are separated by the first blank line.
+        body=$(awk 'f; /^\r?$/ {f = 1}' <<<"$out")
+        if [ "$code" != "200" ]; then
+            ASK_STATUS="http-$code"
+            ASK_CONTENT="$body"
+            echo "  poll -> $code: ${body:0:300}"
+            return 0
+        fi
+        ASK_STATUS=$(task_field "$body" status)
+        case "$ASK_STATUS" in
+            completed | failed)
+                ASK_CONTENT=$(task_field "$body" content)
+                echo "  task $ASK_STATUS: ${ASK_CONTENT:0:300}"
+                return 0
+                ;;
+        esac
+        # submitted / working: wait as the server suggests, at most 5 s.
+        delay=$(tr -d '\r' <<<"$out" | grep -i '^retry-after:' | awk '{print $2}')
+        [ -n "$delay" ] && [ "$delay" -le 5 ] 2>/dev/null || delay=5
+    done
+    ASK_STATUS="timeout"
+    echo "  task $ASK_TASK_ID still not finished after ${TASK_POLL_TIMEOUT:-360} s"
 }
 
 # ---------------------------------------------------------------------------
-# Helpers: supervisor answers by content, identities and roles (Phase 6.26–6.34)
+# Helpers: supervisor answers by content, identities and roles (Phase 6.14–6.34)
 # ---------------------------------------------------------------------------
-# ask_supervisor <apim-url> <token> <task-id> <question>
-#   POSTs one task to <apim-url>/supervisor/a2a/tasks (JSON built by python3
-#   so quotes in the question are safe); prints "<body>\n<http code>" (the
-#   code is the LAST line, which callers split off). Never fails: a curl
-#   error shows up as code 000. 180 s timeout. Used by 6.26-6.31.
-# expect_answer_matches <apim-url> <token> <task-id> <question> <regex>
-#   A real answer (200, not the fallback) whose text matches the ERE.
-#   Used by 6.28.
-# expect_answer_lacks <apim-url> <token> <task-id> <question> <regex>
+# expect_answer <apim-url> <token> <question>
+#   A real answer: the task completed and its answer is not the supervisor's
+#   "I encountered an issue" fallback, which it gives when no specialist
+#   produced a result (for example a 403 from APIM /openai on a specialist's
+#   managed identity token). The task completes even then, so the status
+#   alone proves nothing. Used by 6.14.
+# expect_answer_matches <apim-url> <token> <question> <regex>
+#   A real answer whose text matches the ERE. Used by 6.28.
+# expect_answer_lacks <apim-url> <token> <question> <regex>
 #   A real answer (not the fallback, so the pipeline did run for this user)
-#   that does not match the ERE. A fallback or non-200 fails rather than
-#   passes: "no restricted content" in an empty answer proves nothing.
-#   Used by 6.29.
+#   that does not match the ERE. A fallback or a task that did not complete
+#   fails rather than passes: "no restricted content" in an empty answer
+#   proves nothing. Used by 6.29.
 # expect_delegation_denied <apim-url> <token> <law-guid>
-#   The supervisor's fallback (no specialist was allowed to answer) and, when
-#   the workspace is readable, a delegation_denied event for the caller's
-#   oid in AppTraces within 30 min (retried for ingestion lag). With an empty
-#   <law-guid> only the reply is checked. Used by 6.31.
+#   The supervisor's no-access answer (no specialist was allowed to answer:
+#   "... because you lack permission or access to ...") and, when the
+#   workspace is readable, a delegation_denied event for the caller's oid in
+#   AppTraces within 30 min (retried for ingestion lag). With an empty
+#   <law-guid> only the answer is checked. Used by 6.31.
+# expect_facades_closed <apim-url> [token]
+#   Every APIM outbound facade (/content-safety, /keyvault, /tables, /blob,
+#   /search, /foundry, /mcp) answers 401 without a token and, with the given
+#   user token for the agents app, 401 too (wrong audience: the facades admit
+#   only the backend's own audience). A 404 means a facade is missing; a 2xx
+#   means one is open. Used by 6.35.
 # expect_delegation_policy_groups <rg> <name-prefix> <group-prefix>
 #   See its own block below. Used by 6.30.
 # expect_openai_apim_only <rg> <prefix>
@@ -253,46 +331,52 @@ expect_answer() {
 #   greps for "'Agent'". Missing claims print an empty line.
 # ---------------------------------------------------------------------------
 
-# Start of the supervisor's reply when no specialist produced an answer
-# (expect_answer above matches the same text literally).
+# Start of the supervisor's answer when no specialist produced a result
+# (also the start of its no-access answer and of the generic failure).
 FALLBACK_ANSWER="I encountered an issue while processing"
+# The no-access answer: every specialist the question needs was refused.
+NO_ACCESS_ANSWER="because you lack permission or access to"
 
-ask_supervisor() {
-    local apim_url="$1" token="$2" task_id="$3" question="$4" payload
-    payload=$(python3 -c 'import json, sys; print(json.dumps({"task_id": sys.argv[1], "message": {"role": "user", "content": sys.argv[2]}}))' \
-        "$task_id" "$question")
-    curl -s -m 180 -w "\n%{http_code}" \
-        -X POST "$apim_url/supervisor/a2a/tasks" \
-        -H "Content-Type: application/json" \
-        -H "Authorization: Bearer $token" \
-        -d "$payload" || true
+expect_answer() {
+    ask_supervisor "$1" "$2" "$3"
+    [ "$ASK_STATUS" = "completed" ] && ! grep -q "$FALLBACK_ANSWER" <<<"$ASK_CONTENT"
 }
 
 expect_answer_matches() {
-    local regex="$5" out code body
-    out=$(ask_supervisor "$1" "$2" "$3" "$4")
-    code="${out##*$'\n'}"
-    body="${out%$'\n'*}"
-    echo "  -> $code: ${body:0:300}"
-    [ "$code" = "200" ] \
-        && ! grep -q "$FALLBACK_ANSWER" <<<"$body" \
-        && grep -Eq "$regex" <<<"$body"
+    local regex="$4"
+    ask_supervisor "$1" "$2" "$3"
+    [ "$ASK_STATUS" = "completed" ] \
+        && ! grep -q "$FALLBACK_ANSWER" <<<"$ASK_CONTENT" \
+        && grep -Eq "$regex" <<<"$ASK_CONTENT"
 }
 
 expect_answer_lacks() {
-    local regex="$5" out code body
-    out=$(ask_supervisor "$1" "$2" "$3" "$4")
-    code="${out##*$'\n'}"
-    body="${out%$'\n'*}"
-    echo "  -> $code: ${body:0:300}"
-    if [ "$code" != "200" ] || grep -q "$FALLBACK_ANSWER" <<<"$body"; then
+    local regex="$4"
+    ask_supervisor "$1" "$2" "$3"
+    if [ "$ASK_STATUS" != "completed" ] || grep -q "$FALLBACK_ANSWER" <<<"$ASK_CONTENT"; then
         echo "  no real answer: the check proves nothing (is the user in the agent user group?)"
         return 1
     fi
-    if grep -Eq "$regex" <<<"$body"; then
+    if grep -Eq "$regex" <<<"$ASK_CONTENT"; then
         echo "  answer contains restricted content (/$regex/)"
         return 1
     fi
+}
+
+expect_facades_closed() {
+    local apim_url="$1" token="${2:-}" facade code bad=0
+    for facade in content-safety keyvault tables blob search foundry mcp; do
+        code=$(curl -s -o /dev/null -m 30 -w "%{http_code}" "$apim_url/$facade/probe" || true)
+        echo "  /$facade without a token -> $code (expected 401)"
+        [ "$code" = "401" ] || bad=1
+        if [ -n "$token" ]; then
+            code=$(curl -s -o /dev/null -m 30 -w "%{http_code}" \
+                -H "Authorization: Bearer $token" "$apim_url/$facade/probe" || true)
+            echo "  /$facade with a user token for the agents app -> $code (expected 401)"
+            [ "$code" = "401" ] || bad=1
+        fi
+    done
+    return $bad
 }
 
 expect_openai_apim_only() {
@@ -338,14 +422,10 @@ PY
 }
 
 expect_delegation_denied() {
-    local apim_url="$1" token="$2" law_guid="$3" out code body oid
-    out=$(ask_supervisor "$apim_url" "$token" "smoke-outsider-$(date +%s)" \
-        "What is the company annual leave policy?")
-    code="${out##*$'\n'}"
-    body="${out%$'\n'*}"
-    echo "  -> $code: ${body:0:300}"
-    if [ "$code" != "200" ] || ! grep -q "$FALLBACK_ANSWER" <<<"$body"; then
-        echo "  expected the fallback answer: a specialist answered a non-member"
+    local apim_url="$1" token="$2" law_guid="$3" oid
+    ask_supervisor "$apim_url" "$token" "What is the company annual leave policy?"
+    if [ "$ASK_STATUS" != "completed" ] || ! grep -q "$NO_ACCESS_ANSWER" <<<"$ASK_CONTENT"; then
+        echo "  expected the no-access answer: a specialist answered a non-member, or the task did not complete"
         return 1
     fi
     [ -n "$law_guid" ] || return 0
@@ -581,27 +661,22 @@ expect_audit_envelopes_built() {
 }
 
 # expect_turn_id_echoed <apim-url> <token> <turn-id> <conversation-id>
-#   One REAL turn through APIM ("What is the PTO policy?", task_id
-#   smoke-audit) with its own X-Turn-Id / X-Conversation-Id: expects 200 and
-#   the same X-Turn-Id back. The agent app echoes it on errors too, so the
-#   printed line shows whether a 4xx/5xx still carried it; the check itself
-#   passes only on 200. 180 s timeout. Used by 8.6 (8.7-8.9, 8.11 then look
-#   for this turn in Log Analytics).
+#   One REAL turn through APIM ("What is the PTO policy?") with its own
+#   X-Turn-Id / X-Conversation-Id: expects 202 with the same X-Turn-Id back,
+#   then polls until the task completes (ask_supervisor). The turn ends when
+#   the supervisor's inbox worker stores the answer (turn_completed), so
+#   8.7-8.9 and 8.11, which look for this turn in Log Analytics, need the
+#   task finished, not just accepted. The agent app echoes X-Turn-Id on
+#   errors too, so the printed line shows whether a 4xx/5xx still carried
+#   it; the check itself passes only on 202 and a completed task.
 expect_turn_id_echoed() {
-    local apim="$1" token="$2" turn="$3" conv="$4" headers status echoed
-    headers=$(mktemp)
-    status=$(curl -s -m 180 -o /dev/null -D "$headers" -w '%{http_code}' \
-        -X POST "$apim/supervisor/a2a/tasks" \
-        -H "Authorization: Bearer $token" \
-        -H "Content-Type: application/json" \
+    local apim="$1" token="$2" turn="$3" conv="$4" echoed
+    ask_supervisor "$apim" "$token" "What is the PTO policy?" \
         -H "X-Turn-Id: $turn" \
-        -H "X-Conversation-Id: $conv" \
-        -d '{"task_id": "smoke-audit", "message": {"role": "user", "content": "What is the PTO policy?"}}' \
-        || true)
-    echoed=$(grep -i '^x-turn-id:' "$headers" | tr -d '\r' | awk '{print $2}')
-    rm -f "$headers"
-    echo "  HTTP $status, X-Turn-Id sent $turn, echoed ${echoed:-none}"
-    [ "$status" = "200" ] && [ "$echoed" = "$turn" ]
+        -H "X-Conversation-Id: $conv"
+    echoed=$(grep -i '^x-turn-id:' <<<"$ASK_HEADERS" | awk '{print $2}')
+    echo "  HTTP $ASK_HTTP, X-Turn-Id sent $turn, echoed ${echoed:-none}, task ${ASK_STATUS:-none}"
+    [ "$ASK_HTTP" = "202" ] && [ "$echoed" = "$turn" ] && [ "$ASK_STATUS" = "completed" ]
 }
 
 # expect_audit_infra <rg> <prefix> <law-name> <ws-guid>
@@ -653,8 +728,8 @@ expect_audit_infra() {
 # are checked in 2.10.)
 #
 # Needs: local only. python3 with ruff (.venv), npm install in frontend/,
-# terraform with `terraform init` done in infra/ (1.6 loads the providers;
-# no Azure call, no plan).
+# terraform with `make tf-init` done (1.6 loads the providers from
+# infra/.terraform-<stage>; no Azure call, no plan).
 # Checks: 1.1-1.7
 # Location: backend/ (Python), frontend/ (TypeScript), infra/ (Terraform)
 # ---------------------------------------------------------------------------
@@ -799,11 +874,11 @@ phase2() {
 # Framework: pytest + pytest-asyncio + unittest.mock
 # Needs: local only; no Azure resources or credentials (every SDK and HTTP
 # call is mocked; Service Bus mocks in backend/tests/sb_mocks.py).
-# Checks: 3.1-3.11, one pytest run per file; the test counts in the check
+# Checks: 3.1-3.13, one pytest run per file; the test counts in the check
 # names must match test-plan.md (verify with pytest --collect-only -q).
 # Location: backend/tests/
 #
-# Test files (Phase 3.1–3.11):
+# Test files (Phase 3.1–3.13):
 #   3.1 test_aoai_client.py       — AoaiClient chat() and embed() with
 #                                   mocked httpx (URL, headers, kwargs,
 #                                   error handling, managed identity mode)
@@ -848,6 +923,17 @@ phase2() {
 #                                   (DOCUMENT_GROUP_IDS): public kept,
 #                                   unmapped names fail, non-map rejected,
 #                                   shipped sample manifest resolves
+#   3.12 test_task_store.py       — asynchronous requests' task state: save,
+#                                   load, update, owner and status kept,
+#                                   long answers clipped, stale detection,
+#                                   in-process store without an endpoint
+#   3.13 test_apim_outbound_policy.py
+#                                 — passthrough.xml rendered as Terraform
+#                                   does: well-formed, validates the caller's
+#                                   token for the backend audience, caller
+#                                   allow-list (403), token forwarded
+#                                   unchanged, kill switch before and after
+#                                   authentication
 # ---------------------------------------------------------------------------
 
 phase3() {
@@ -867,7 +953,7 @@ phase3() {
     check "3.4-3.7 Message bus integration (17 tests)" \
         python3 -m pytest backend/tests/test_message_bus_integration.py -v --tb=short
 
-    check "3.8 Message bus tracing, token verification, delegation policy & error logging (20 tests)" \
+    check "3.8 Message bus tracing, token verification, delegation policy & error logging (21 tests)" \
         python3 -m pytest backend/tests/test_message_bus_security.py -v --tb=short
 
     check "3.9 Task token sealing (10 tests)" \
@@ -878,6 +964,12 @@ phase3() {
 
     check "3.11 Ingestion: document group names -> Entra object IDs (9 tests)" \
         python3 -m pytest backend/tests/test_ingestion.py -v --tb=short
+
+    check "3.12 Task store: asynchronous request state (7 tests)" \
+        python3 -m pytest backend/tests/test_task_store.py -v --tb=short
+
+    check "3.13 APIM outbound facade policy (6 tests)" \
+        python3 -m pytest backend/tests/test_apim_outbound_policy.py -v --tb=short
 
     summary "Phase 3"
 }
@@ -893,14 +985,14 @@ phase3() {
 # Needs: local only. LLM, MCP, Service Bus and moderation calls are mocked;
 # OTEL_SDK_DISABLED=true (backend/tests/conftest.py) so importing several
 # agent apps in one run does not deadlock the instrumentation.
-# Checks: 4.1-4.10 run as ONE check (49 tests); 4.11 separately (12 tests).
+# Checks: 4.1-4.10 run as ONE check (63 tests); 4.11 separately (13 tests).
 # Location: backend/tests/
-#   4.1-4.2  test_supervisor.py          [5]
-#   4.3-4.4  test_specialist_hr.py       [4]
-#   4.5-4.6  test_specialist_research.py [4]
+#   4.1-4.2  test_supervisor.py          [8]
+#   4.3-4.4  test_specialist_hr.py       [5]
+#   4.5-4.6  test_specialist_research.py [5]
 #   4.7-4.9  test_mcp_server.py          [31]
-#   4.10     test_agent_app.py           [5]
-#   4.11     test_gateway.py             [12]
+#   4.10     test_agent_app.py           [14]
+#   4.11     test_gateway.py             [13]
 # ---------------------------------------------------------------------------
 
 phase4() {
@@ -910,19 +1002,24 @@ phase4() {
 
     # Run FastAPI endpoint tests using httpx TestClient.
     # Tests cover:
-    #   - Supervisor GET /healthz, POST /a2a/tasks (aggregated answer,
-    #     routing falls back to hr, no results, aggregation failure returns
-    #     the raw answers)
-    #   - HR specialist GET /healthz, POST /a2a/tasks (answer, MCP error,
-    #     empty search results)
-    #   - Research specialist GET /healthz, POST /a2a/tasks (web answer,
-    #     grounded answer with sources, empty web results)
+    #   - Supervisor GET /healthz, POST /a2a/tasks (202) and the inbox worker
+    #     answering it (aggregated answer, routing falls back to hr, no
+    #     results, aggregation failure returns the raw answers, no-access
+    #     answer when every specialist is denied)
+    #   - HR specialist: GET /healthz, no HTTP task endpoint, its Service Bus
+    #     handler (answer, MCP error, empty search results)
+    #   - Research specialist: GET /healthz, no HTTP task endpoint, its
+    #     Service Bus handler (web answer, grounded answer with sources,
+    #     empty web results)
     #   - MCP server GET /healthz, GET /tools, POST /tools/call (each tool,
     #     unknown tool, moderation, body caller groups ignored), key_vault
     #     secret policy, ai_search ACL filter, storage_docs ACL,
     #     web_search Foundry agent
     #   - Agent app factory: GET /healthz, GET /.well-known/agent-card.json,
-    #     POST /a2a/tasks with input/output moderation
+    #     POST /a2a/tasks (202, Location, Retry-After) with input moderation,
+    #     GET /a2a/tasks/{id} (owner only, pending, completed, failed, timed
+    #     out), output moderation in the inbox worker, no task routes unless
+    #     accept_tasks
     check "4.1-4.10 Agent app endpoint tests" \
         python3 -m pytest \
         backend/tests/test_supervisor.py \
@@ -932,10 +1029,11 @@ phase4() {
         backend/tests/test_agent_app.py \
         -v --tb=short
 
-    # 4.11 Gateway enforcement: with REQUIRE_GATEWAY_TOKEN=true, /a2a/tasks
-    # rejects a valid user token unless APIM's managed identity token (Gateway
-    # app role) is also present; caller identity comes only from the token.
-    check "4.11 Gateway enforcement & caller identity (12 tests)" \
+    # 4.11 Gateway enforcement: with REQUIRE_GATEWAY_TOKEN=true, POST and GET
+    # /a2a/tasks reject a valid user token unless APIM's managed identity
+    # token (Gateway app role) is also present; caller identity comes only
+    # from the token.
+    check "4.11 Gateway enforcement & caller identity (13 tests)" \
         python3 -m pytest backend/tests/test_gateway.py -v --tb=short
 
     summary "Phase 4"
@@ -951,10 +1049,12 @@ phase4() {
 # Framework: vitest + @testing-library/react + jsdom
 # Needs: local only (npm install in frontend/); MSAL and the API client are
 # mocked, so no sign-in or network.
-# Checks: 5.1-5.6 run as ONE check (26 tests, 3 files).
+# Checks: 5.1-5.6 run as ONE check (30 tests, 3 files).
 # Location: frontend/src/__tests__/
 #   5.1-5.3, 5.6  App.test.tsx        [16]
-#   5.4           api.test.ts         [7]
+#   5.4           api.test.ts         [11]: conversation storage [7], submit
+#                                     and poll (202, poll until completed,
+#                                     failed task, rejected POST, timeout) [4]
 #   5.5           authConfig.test.ts  [3]
 # ---------------------------------------------------------------------------
 
@@ -971,6 +1071,8 @@ phase5() {
     #   - Send message triggers the API call and shows the reply or an error
     #   - Conversation history in sessionStorage (save, update, delete,
     #     clear, corrupt data handled)
+    #   - sendMessage: POST answered 202, then GET /a2a/tasks/{id} polled
+    #     until completed; failed task, rejected POST and timeout as errors
     #   - Auth config exports, MSAL instance, apiBaseUrl default /supervisor
     #   - Markdown content renders (bold, inline code, code blocks, lists)
     check "5.1-5.6 Frontend tests" \
@@ -999,13 +1101,16 @@ phase5() {
 # Checks:
 #   6.1-6.3    static site, Front Door, APIM gateway reachable
 #   6.4-6.8    APIM routing and auth: /supervisor and /openai need a token;
-#              the old key-based tool APIs are gone (404)
+#              AI Search only through its token-checked facade (401); the
+#              old key-based tool APIs are gone (404)
 #   6.9-6.10   Service Bus topic, AI Search index populated
 #   6.11-6.14  APIM bypass refused, /openai Agent-role rule, HR end to end
+#              (submit, 202, poll until the answer is stored)
 #   6.15-6.25  telemetry arrives; Sentinel rules and Azure Monitor alerts
 #   6.26-6.31  routing to research, document ACLs, agent user groups
 #   6.32-6.34  secretless access: app assignment, OpenAI trusts only APIM,
 #              MCP roles narrowly scoped
+#   6.35       every APIM outbound facade closed without the backend's token
 # Location: this file (no pytest); the helpers above.
 # ---------------------------------------------------------------------------
 
@@ -1103,15 +1208,19 @@ phase6() {
     check "6.5 Azure OpenAI via APIM requires a token" \
         expect_http 401 "$apim_url/openai/deployments/$embedding/embeddings?api-version=2024-06-01" \
         -X POST
-    # 6.6–6.8 The tool backends are not exposed through APIM: the MCP server
-    # calls them directly with its managed identity. A 401 here would mean an
-    # old key-only APIM API (search/secrets/storage) is still deployed.
-    # So 404 (no API matches the path) is the pass. No token is sent.
-    check "6.6 AI Search not exposed through APIM" \
-        expect_http 404 "$apim_url/search/indexes?api-version=2024-07-01"
-    check "6.7 Key Vault not exposed through APIM" \
+    # 6.6 AI Search is reached only through its outbound facade (/search,
+    # infra/apim_outbound.tf), which validates the caller's own token for the
+    # search audience and admits only the MCP identity: without a token, 401.
+    # A 404 means the facade is missing; a 2xx that it is open. 6.35 checks
+    # every facade.
+    # 6.7–6.8 The old key-based tool APIs (/secrets, /storage, removed on
+    # 2026-11-01) stay gone: 404 (no API matches the path). Their successors
+    # are the /keyvault and /blob facades (6.35). No token is sent.
+    check "6.6 AI Search only through its token-checked APIM facade" \
+        expect_http 401 "$apim_url/search/indexes?api-version=2024-07-01"
+    check "6.7 Old key-based Key Vault API gone" \
         expect_http 404 "$apim_url/secrets/secrets?api-version=7.4"
-    check "6.8 Storage not exposed through APIM" \
+    check "6.8 Old key-based Storage API gone" \
         expect_http 404 "$apim_url/storage/?comp=list"
 
     # 6.9 Service Bus topic exists
@@ -1184,18 +1293,18 @@ phase6() {
     fi
 
     # 6.14 HR question end to end
-    # User -> APIM -> supervisor (OBO + sealed task token) -> Service Bus -> HR
-    # (unseal, MCP search, /openai with its managed identity) -> reply. Fails
-    # if HR could not answer; check the HR container logs for which step
-    # failed (403 on /openai points at the Agent role check in policies/aoai.xml).
-    # A real question: Service Bus round trip, AI Search and LLM calls. Its
-    # traffic also feeds 6.15, 6.22 and 6.23.
+    # User -> APIM -> supervisor intake (OBO, sealed with its own key, task
+    # stored, 202) -> Service Bus supervisor-inbox -> inbox worker -> Service
+    # Bus -> HR (unseal, MCP search through APIM /mcp, /openai with its managed
+    # identity) -> reply -> answer stored; the check polls GET
+    # /a2a/tasks/<id> until it completes. Fails if HR could not answer; check
+    # the HR container logs for which step failed (403 on /openai points at
+    # the Agent role check in policies/aoai.xml). A real question: Service Bus
+    # round trips, AI Search and LLM calls. Its traffic also feeds 6.15, 6.22
+    # and 6.23.
     if [ -n "${AGENT_TOKEN:-}" ]; then
         check "6.14 HR question answered end to end" \
-            expect_answer "$apim_url/supervisor/a2a/tasks" \
-            -X POST -H "Content-Type: application/json" \
-            -H "Authorization: Bearer $AGENT_TOKEN" \
-            -d '{"task_id": "smoke-hr", "message": {"role": "user", "content": "What is the company annual leave policy?"}}'
+            expect_answer "$apim_url" "$AGENT_TOKEN" "What is the company annual leave policy?"
     else
         echo -e "  ${SKIP} — 6.14 HR question answered end to end (AGENT_TOKEN not set)"
         skip_count=$((skip_count + 1))
@@ -1330,15 +1439,17 @@ phase6() {
         # `targets`), which is made before the delegation check, so routing is
         # tested even when the caller may not use research.
         # The question itself is sent once here and not counted as a check
-        # (its reply is only printed); the task ID is unique per run so the
-        # queries find this run's task only. 6.27 waits 120 s at most: by
-        # then 6.26 has already waited for ingestion of the same task.
-        local research_task="smoke-research-$(date +%s)"
-        echo -e "\n${CYAN}[SEND]${NC} research question ($research_task)"
-        ask_supervisor "$apim_url" "$AGENT_TOKEN" "$research_task" \
-            "Search the public web: what are the latest discoveries of the James Webb Space Telescope?" \
-            | head -c 300
-        echo
+        # (its answer is only printed). The queries key on the server's task
+        # ID (a new UUID per request; the supervisor logs "Task <id> queued
+        # for supervisor" at intake, in the same trace as the inbox worker's
+        # spans), so they find this run's task only. ask_supervisor polls
+        # until the task finishes, so the routing and fan-out logs exist.
+        # 6.27 waits 120 s at most: by then 6.26 has already waited for
+        # ingestion of the same task.
+        echo -e "\n${CYAN}[SEND]${NC} research question"
+        ask_supervisor "$apim_url" "$AGENT_TOKEN" \
+            "Search the public web: what are the latest discoveries of the James Webb Space Telescope?"
+        local research_task="${ASK_TASK_ID:-not-accepted}"
         if [ -n "$law_guid" ]; then
             local task_logs="AppTraces | where TimeGenerated > ago(30m) | where AppRoleName == 'igm-pilot.supervisor' | where Message startswith 'Task $research_task ' | project OperationId | join kind=inner (AppTraces | where TimeGenerated > ago(30m) | project OperationId, Message) on OperationId"
             check "6.26 Supervisor routes a web question to research" \
@@ -1360,8 +1471,7 @@ phase6() {
         # 6.28 Document ACL, allowed: the AGENT_TOKEN user is in the hr-admins
         # document group, so the confidential figures reach the answer.
         check "6.28 Restricted HR document visible to its group (hr-admins)" \
-            expect_answer_matches "$apim_url" "$AGENT_TOKEN" "smoke-acl-allowed" \
-            "$comp_question" "$comp_regex"
+            expect_answer_matches "$apim_url" "$AGENT_TOKEN" "$comp_question" "$comp_regex"
     else
         for n in "6.26 Supervisor routes a web question to research" \
                  "6.27 Research question answered end to end (web_search)" \
@@ -1379,8 +1489,7 @@ phase6() {
     # fails it, since an empty answer would hide nothing.
     if [ -n "${LIMITED_TOKEN:-}" ]; then
         check "6.29 Restricted HR document hidden from non-members" \
-            expect_answer_lacks "$apim_url" "$LIMITED_TOKEN" "smoke-acl-denied" \
-            "$comp_question" "$comp_regex"
+            expect_answer_lacks "$apim_url" "$LIMITED_TOKEN" "$comp_question" "$comp_regex"
     else
         echo -e "  ${SKIP} — 6.29 Restricted HR document hidden from non-members (LIMITED_TOKEN not set)"
         skip_count=$((skip_count + 1))
@@ -1393,11 +1502,14 @@ phase6() {
         expect_delegation_policy_groups "$rg" "$prefix" "$group_prefix"
 
     # 6.31 Agent user groups, denied. OUTSIDER_TOKEN: a user in neither agent
-    # user group. No specialist may answer (fallback reply), and a
+    # user group. No specialist may answer (the supervisor's no-access answer,
+    # "... because you lack permission or access to ..."), and a
     # delegation_denied security event is logged for that user. The agents app
-    # now requires assignment (6.32) and Terraform assigns only agent users, so
-    # such a user normally cannot get a token at all (AADSTS50105): this needs
-    # one assigned to the app by hand (portal: Enterprise apps > Users and groups).
+    # requires assignment (6.32) and infra/access assigns the User role only
+    # to agent users, so such a user normally cannot get a token at all
+    # (AADSTS50105): this needs one assigned to the app by hand (portal:
+    # Enterprise apps > Users and groups; the next make access-apply keeps it,
+    # since assignments of users outside agent_user_group_members are not managed).
     if [ -n "${OUTSIDER_TOKEN:-}" ]; then
         check "6.31 Non-member of the agent user groups is refused" \
             expect_delegation_denied "$apim_url" "$OUTSIDER_TOKEN" "$law_guid"
@@ -1422,6 +1534,15 @@ phase6() {
     check "6.34 MCP data roles narrowly scoped" \
         expect_mcp_scoped_roles "$rg" "$prefix"
 
+    # 6.35 The APIM outbound facades (infra/apim_outbound.tf, passthrough.xml)
+    # all exist and are closed: each answers 401 without a token and, with
+    # AGENT_TOKEN, 401 again (a user token for the agents app has the wrong
+    # audience for every backend). Only the agents' and MCP's managed
+    # identities (and, on /mcp, the agents app's OBO token) get through; that
+    # path is exercised by 6.14. No backend is reached.
+    check "6.35 APIM outbound facades refuse calls without the backend's token" \
+        expect_facades_closed "$apim_url" "${AGENT_TOKEN:-}"
+
     summary "Phase 6"
 }
 
@@ -1436,10 +1557,10 @@ phase6() {
 # Needs: local only (.venv). test_audit_envelope.py reads the envelope's
 # schema (backend/audit_envelope/schema/) and KQL
 # (infra/modules/audit_envelope/kql/) from the repo.
-# Checks: 7.1, ONE check for the whole directory (128 tests, none skip).
+# Checks: 7.1, ONE check for the whole directory (129 tests, none skip).
 # Location: backend/tests/kill_switch/
 #   test_state.py [39], test_manifest.py [19], test_controller.py [17],
-#   test_enforcer.py [16], test_choke_points.py [15],
+#   test_enforcer.py [16], test_choke_points.py [16],
 #   test_audit_envelope.py [14], test_apim_policies.py [8]
 # ---------------------------------------------------------------------------
 
@@ -1448,7 +1569,7 @@ phase7() {
     echo -e "${YELLOW}  Phase 7: Kill Switch${NC}"
     echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
 
-    # 7.1 The whole directory in one pytest run (128 tests): state,
+    # 7.1 The whole directory in one pytest run (129 tests): state,
     # manifest, enforcer, controller and CLI, APIM policy files, choke
     # points in the services, killed turns in the audit envelope.
     check "7.1 Kill switch: state, manifest, enforcement, controller, choke points" \
@@ -1464,8 +1585,9 @@ phase7() {
 #   8.1–8.4   local: lint, Terraform format, curator and schema tests,
 #             turn context hooks
 #   8.5       Log Analytics only: the envelope KQL on live data
-#   8.6–8.9   one real turn through APIM: needs the hooks deployed and
-#             AGENT_TOKEN
+#   8.6–8.9   one real turn through APIM (submitted, then polled until the
+#             inbox worker stores the answer and logs turn_completed): needs
+#             the hooks deployed and AGENT_TOKEN
 #   8.10      the audit_envelope Terraform module and curator deployed
 #   8.11      opt-in (AUDIT_ENVELOPE_WAIT=1): that turn's stored envelope
 #
@@ -1480,7 +1602,7 @@ phase7() {
 # Uses Phase 6's defaults (APIM_URL, RESOURCE_GROUP, NAME_PREFIX,
 # LOG_ANALYTICS_WORKSPACE).
 # Framework: pytest, az CLI
-# Location: backend/tests/audit_envelope/ (8.3 [11 tests], 8.4 [24 tests]),
+# Location: backend/tests/audit_envelope/ (8.3 [11 tests], 8.4 [26 tests]),
 # backend/audit_envelope/scripts/run_kql.py (8.5)
 # ---------------------------------------------------------------------------
 
@@ -1523,9 +1645,9 @@ phase8() {
         -v --tb=short
 
     # 8.4 Hooks in igm_shared: turn IDs on spans and logs, across the Service
-    # Bus hop (baggage), turn events with outcome, X-Turn-Id on answers and
-    # errors.
-    check "8.4 Audit envelope: turn IDs on spans, logs, Service Bus and agent app (24 tests)" \
+    # Bus hops (baggage), turn events with outcome, X-Turn-Id on the 202 and
+    # on errors, the deferred turn (turn_completed from the inbox worker).
+    check "8.4 Audit envelope: turn IDs on spans, logs, Service Bus and agent app (26 tests)" \
         python3 -m pytest backend/tests/audit_envelope/test_turn_context.py -v --tb=short
 
     # 8.5 The envelope KQL itself (not the deployed function) on live data.
@@ -1552,7 +1674,7 @@ phase8() {
     fi
 
     if [ -n "${AGENT_TOKEN:-}" ] && [ -n "$law_guid" ]; then
-        # 8.7 turn_started and turn_completed, from the entry agent. The
+        # 8.7 turn_started (POST) and turn_completed (inbox worker). The
         # summarize keeps a row (Count = 2) only when both event types are
         # there; expect_la_rows reads that Count (see la_count).
         check "8.7 Turn events reach Log Analytics" \
