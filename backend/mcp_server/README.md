@@ -72,6 +72,7 @@ Kill switch state, re-read at most every 5 s when a check needs it:
 | [`app.py`](app.py) | FastAPI app: endpoints, auth, rate limiting, kill switch (`mcp.tools_call`), moderation, tool dispatch, telemetry. |
 | [`tools/ai_search.py`](tools/ai_search.py) | `ai_search` tool (HR index, ACL filter). |
 | [`tools/web_search.py`](tools/web_search.py) | `web_search` tool (Azure AI Foundry agent with Grounding with Bing Search; kill switch model check `mcp.web_search`). |
+| [`tools/outbound_check.py`](tools/outbound_check.py) | Outbound check on every `web_search` query before it leaves the tenant: restricted terms (Key Vault secret `OUTBOUND_TERMS_SECRET`), personal data, amounts. |
 | [`tools/key_vault.py`](tools/key_vault.py) | `key_vault` tool (secrets named in `KEY_VAULT_SECRET_POLICY`, from `KEY_VAULT_URL`). |
 | [`tools/storage_docs.py`](tools/storage_docs.py) | `storage_docs` tool (HR documents in Blob Storage, ACL from blob metadata). |
 | [`Dockerfile`](Dockerfile) | `python:3.11-slim`; installs `shared/`, then `kill_switch/`, then `requirements.txt`; copies the code to `/app/mcp_server`; runs `uvicorn mcp_server.app:app --host 0.0.0.0 --port 8080`. Build context `backend/`. |
@@ -182,6 +183,15 @@ The tools still apply the caller's ACLs (`group_ids`, `KEY_VAULT_SECRET_POLICY`)
   To stop web search for everyone with a 503, kill the route `*:web_search` instead.
 - No ACL: public information. Queries leave Azure for Bing under the Grounding with Bing Search
   terms.
+- **Outbound check** (`outbound_check.check`, before the kill switch and any Foundry client;
+  plan layer L4): the query is blocked if it holds a term from the restricted-term list (whole
+  words, any case; a JSON list of strings in the Key Vault secret `OUTBOUND_TERMS_SECRET`, owned by
+  HR, cached 5 minutes; no secret configured = no list, 404 = empty), an email address, a phone
+  number, a US SSN, an IBAN, or an amount of 1,000 or more (`$85,000`, `120000 EUR`, `95k USD`).
+  Blocked → `{"error": "The research assistant couldn't search for this. Try rephrasing without
+  internal details.", "blocked": true}`, nothing sent, and a `outbound_blocked` security event
+  with the rule and the query length (never the query). The list unreadable with nothing cached →
+  every query blocked (rule `unavailable`); with a cached list → that list. No user override.
 
 ### `key_vault`
 

@@ -479,7 +479,7 @@ Images come from `supervisor_image`, `research_image`, `hr_image`, `mcp_image` (
 | `SUPERVISOR_INBOX_SUBSCRIPTION` | `supervisor-inbox` (from `messaging`) | Subscription the supervisor's inbox worker receives user requests from |
 | `TASK_STORE_ENDPOINT` / `TASK_STORE_TABLE` | `<APIM gateway>/tables` / `supervisortasks` | Task state table (supervisor), through APIM `/tables`. Empty endpoint = in-process store (local dev, tests) |
 | `CONVERSATION_STORE_TABLE` | `conversations` | Conversation history (supervisor), same endpoint |
-| `DOCUMENT_GROUP_SENSITIVITY` / `AGENT_LABEL_POLICY` | from `document_groups[*].sensitivity` / `local.agent_label_policy` | Labels on stored history pieces (`igm_shared/labels.py`) |
+| `DOCUMENT_GROUP_SENSITIVITY` / `AGENT_LABEL_POLICY` | from `document_groups[*].sensitivity` / `local.agent_label_policy` | Labels on stored history pieces, and the agent registry for short-term context (`igm_shared/labels.py`): each agent's `default`/`max` sensitivity, `group`, `accepts` and `egress` (hr internal, research external) |
 | `APP_INSIGHTS_CONNECTION_STRING` | From `core` | Traces, logs, metrics export (direct, not through APIM) |
 | `KEY_VAULT_URL` | `<APIM gateway>/keyvault` | Key Vault through APIM (the agents read no secrets; task-token keys come from `TASK_TOKEN_KEYS`) |
 | `CONTENT_SAFETY_ENDPOINT` | `<APIM gateway>/content-safety` | Moderation with managed identity, through APIM |
@@ -488,7 +488,7 @@ Images come from `supervisor_image`, `research_image`, `hr_image`, `mcp_image` (
 
 Kill switch tuning (`KILL_SWITCH_REFRESH_SECONDS`, default 5; `KILL_SWITCH_MAX_STALE_SECONDS`, default 60) and `TASK_RESULT_TIMEOUT_SECONDS` (default 600) are not set by Terraform: the code defaults apply.
 
-**Environment variables — MCP** (no `APIM_BASE_URL`; the service URLs are APIM facades): `SEARCH_ENDPOINT` (`<gateway>/search`), `SEARCH_INDEX_NAME`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `API_AUDIENCE` (`api://igm-pilot-mcp`), `API_CLIENT_ID` (MCP app client ID), `FOUNDRY_PROJECT_ENDPOINT` (the project endpoint with its host replaced: `<gateway>/foundry/api/projects/web-search`), `BING_CONNECTION_ID`, `WEB_SEARCH_AGENT_MODEL` (from `modules/web_search`), `APP_INSIGHTS_CONNECTION_STRING`, `KEY_VAULT_URL` (`<gateway>/keyvault`), `CONTENT_SAFETY_ENDPOINT` (`<gateway>/content-safety`), `STORAGE_DOCS_ENDPOINT` (`<gateway>/blob`), `KEY_VAULT_SECRET_POLICY` (from `key_vault_secret_policy`: secret name → allowed Entra group object IDs for the MCP `key_vault` tool; default `{}` denies all), `AGENT_ROLE = mcp` (its kill switch `agent_id`), `KILL_SWITCH_STATE_URL` and `KILL_SWITCH_TOKEN_SCOPE` (same values as the agents; the MCP MI holds `KillSwitch.Read` on the agents app for this token).
+**Environment variables — MCP** (no `APIM_BASE_URL`; the service URLs are APIM facades): `SEARCH_ENDPOINT` (`<gateway>/search`), `SEARCH_INDEX_NAME`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `API_AUDIENCE` (`api://igm-pilot-mcp`), `API_CLIENT_ID` (MCP app client ID), `FOUNDRY_PROJECT_ENDPOINT` (the project endpoint with its host replaced: `<gateway>/foundry/api/projects/web-search`), `BING_CONNECTION_ID`, `WEB_SEARCH_AGENT_MODEL` (from `modules/web_search`), `APP_INSIGHTS_CONNECTION_STRING`, `KEY_VAULT_URL` (`<gateway>/keyvault`), `CONTENT_SAFETY_ENDPOINT` (`<gateway>/content-safety`), `STORAGE_DOCS_ENDPOINT` (`<gateway>/blob`), `KEY_VAULT_SECRET_POLICY` (from `key_vault_secret_policy`: secret name → allowed Entra group object IDs for the MCP `key_vault` tool; default `{}` denies all), `OUTBOUND_TERMS_SECRET` (from `outbound_terms_secret`: the restricted-term list of the outbound check on `web_search`; empty by default), `AGENT_ROLE = mcp` (its kill switch `agent_id`), `KILL_SWITCH_STATE_URL` and `KILL_SWITCH_TOKEN_SCOPE` (same values as the agents; the MCP MI holds `KillSwitch.Read` on the agents app for this token).
 
 **Registry:** every app's `registry` block uses `crigmpilot.azurecr.io` (hard-coded, not derived from `name_prefix` or `acr_login_server`) with the app's own identity, which holds AcrPull. A different prefix needs this and the `*_image` defaults changed together.
 
@@ -542,7 +542,7 @@ The GitHub OIDC identities (formerly `github.tf` in this module) and every assig
 | Each agent MI (×3) | Key Vault Crypto Service Encryption User | Own `task-token-<agent>` key only (unwrap; the supervisor also wraps its inbox tokens with its own). Address unchanged since only specialists had keys, so existing assignments were kept | `specialist_task_token` |
 | MCP MI | Search Index Data Reader | Index `search_index_name` (`<search>/indexes/hr-docs`) only | `mcp_search_index` |
 | MCP MI | Storage Blob Data Reader | Container `hr-docs` (docs account) only | `mcp_storage_docs` |
-| MCP MI | Key Vault Secrets User | Each secret named in `key_vault_secret_policy` (none by default); no vault-wide access | `mcp_kv_secret` |
+| MCP MI | Key Vault Secrets User | Each secret named in `key_vault_secret_policy` (none by default), and `outbound_terms_secret` when set; no vault-wide access | `mcp_kv_secret` |
 | MCP MI | Cognitive Services User | Content Safety | `mcp_content_safety` |
 | MCP MI | AcrPull | ACR | `mcp_acr` |
 | MCP MI | `<prefix> Foundry agent runner` (custom) | Foundry project `web-search` | `mcp_agent_runner` (in `web_search`) |
@@ -651,7 +651,7 @@ per query.
 | Log search alerts (`azurerm_monitor_scheduled_query_rules_alert_v2.app`, for_each) | 6 | On app telemetry; see table below |
 | Diagnostic settings | 10 | Plus Front Door's in `waf` and 5 in `audit_envelope` (16 total); see table below |
 | Sentinel onboarding | 1 | `azurerm_sentinel_log_analytics_workspace_onboarding.sentinel`; its `workspace_id` is the output `sentinel_workspace_id`, which `kill_switch` uses so its rules are created after onboarding |
-| Sentinel scheduled analytics rules | 10 | 2 infra rules + 8 app rules (`azurerm_sentinel_alert_rule_scheduled.app`, for_each). `kill_switch` adds 3 more (13 total) |
+| Sentinel scheduled analytics rules | 11 | 2 infra rules + 9 app rules (`azurerm_sentinel_alert_rule_scheduled.app`, for_each). `kill_switch` adds 3 more (14 total) |
 | Saved searches (category "IGM Pilot") | 10 | See below. `kill_switch` adds "Kill switch activity" (same category); `audit_envelope` adds 3 functions (category "IGM Audit") and 1 hunting query |
 | Workbook "IGM Pilot Operations Dashboard" | 1 | 9 KQL panels on the workspace |
 | Portal dashboard `<prefix>-operations-dashboard` | 1 | Markdown overview tile, 24 h time range |
@@ -718,6 +718,7 @@ The outbound facades are APIs on the same APIM instance, so their traffic is in 
 | `gateway-bypass` | IGM: Supervisor called around APIM | Medium | 5 min / 15 min | `gateway_bypass` ≥ 3 per IP | DefenseEvasion, InitialAccess |
 | `token-rejections` | IGM: Burst of rejected tokens | Medium | 5 min / 15 min | `token_rejected`/`app_token_as_user`/`task_token_rejected` > 10 per IP | CredentialAccess |
 | `delegation-denials` | IGM: Repeated delegation denials | Medium | 15 min / 1 h | `delegation_denied` ≥ 5 per caller | PrivilegeEscalation, Discovery |
+| `outbound-blocked` | IGM: Query to the web blocked | Medium | 15 min / 1 h | Any `outbound_blocked` (MCP outbound check on `web_search`) or `context_withheld` (supervisor: a rewrite over a specialist's maximum) per caller, with the rules | Exfiltration |
 | `harmful-content` | IGM: Repeated harmful content from a user | Medium | 15 min / 1 h | `content_blocked` (input/tool input) ≥ 3 per caller | Execution |
 | `rate-limit-abuse` | IGM: Sustained rate limiting of a user | Low | 15 min / 1 h | `rate_limited` > 20 per caller | Impact |
 | `secret-access-denied` | IGM: Repeated Key Vault secret access denials | Medium | 15 min / 1 h | `secret_access_denied` ≥ 3 per caller | CredentialAccess, Discovery |
@@ -726,7 +727,7 @@ The outbound facades are APIs on the same APIM instance, so their traffic is in 
 | `kill-switch-fail-closed` (`kill_switch`) | IGM: Kill switch failing closed (state unavailable) | Medium | 5 min / 10 min | `kill_switch_blocked` whose `kill_reason` has "unavailable": a service cannot read the state and refuses all work | Impact |
 | `kill-switch-blocked-traffic` (`kill_switch`) | IGM: Calls blocked by the kill switch | Low | 15 min / 15 min | `kill_switch_blocked` ≥ 10 per killed scope and agent (with the enforcement points) | Impact |
 
-The 8 app rules map entities: **Account** (`AadUserId` ← `CallerOid`) and **IP** (`Address` ← `ClientIp`). The 2 infra rules and the 3 kill switch rules have no entity mapping (and the infra rules no tactics). The kill switch rules read the service events only (`AppTraces` from `igm-pilot.*`, `event_category = security`); refusals by the APIM fragment appear in the "Kill switch activity" saved search (APIM trace `Kill switch blocked ...`).
+The 9 app rules map entities: **Account** (`AadUserId` ← `CallerOid`) and **IP** (`Address` ← `ClientIp`). The 2 infra rules and the 3 kill switch rules have no entity mapping (and the infra rules no tactics). The kill switch rules read the service events only (`AppTraces` from `igm-pilot.*`, `event_category = security`); refusals by the APIM fragment appear in the "Kill switch activity" saved search (APIM trace `Kill switch blocked ...`).
 
 **Sentinel hunting query** (`audit_envelope`, saved search in category "Hunting Queries", so it shows under Sentinel > Hunting): "IGM: conversation turns with security events, failures or blocked content". Reads `IgmTurnEnvelope` and returns turns with `SecurityEventCount`, `ExceptionCount` or `FailedSpanCount` > 0, or `Outcome` in `blocked_input`, `censored_output`, `error`, `incomplete`.
 
@@ -934,6 +935,7 @@ Every stage sets them in `env/<stage>/stage.tfvars` (the only input of the platf
 | `document_groups` | map(object) | `hr-admins`, `people-managers` (`igm-pilot-*`) | Entra groups for HR document ACLs; keys are the group names in the ingestion manifest. Document access only |
 | `content_safety_endpoint` | string | `""` | **Unused** (Content Safety comes from `core`) |
 | `content_safety_key` | string, sensitive | `""` | **Unused** |
+| `outbound_terms_secret` | string | `""` | Key Vault secret with the restricted-term list for the outbound check on web search (JSON list of strings, owned by HR). Not managed by Terraform, so the value is never in git or state: create it first (`az keyvault secret set --vault-name <kv> --name outbound-blocked-terms --file terms.json`, by someone with Key Vault Secrets Officer), then set this variable; MCP gets read on that secret only. Empty = no term list (personal data and amounts are still blocked) |
 | `key_vault_secret_policy` | string (JSON object, validated) | `"{}"` | MCP `key_vault` tool: secret name → Entra group object IDs allowed to read it (`[]` = any authenticated user); unlisted secrets denied; `{}` denies all. MCP gets Key Vault Secrets User on each listed secret, so a secret must exist before it is listed |
 | `entra_owner_ids` | list(string) | — (required) | Owners of the Entra groups and service principals this configuration creates: the operators and the CI apply identity (object IDs). Explicit, so a CI run never makes itself the only owner. Set in `env/<stage>/stage.tfvars`; the apply identity's ID is the `infra/access` output `github_object_ids.apply` |
 

@@ -219,6 +219,12 @@ variable "llm_token_budget_per_hour" {
   default     = 500000
 }
 
+variable "outbound_terms_secret" {
+  type        = string
+  description = "Key Vault secret holding the restricted-term list for the outbound check on web search (a JSON list of strings, owned by HR; set with az keyvault secret set, never in git or state). Set this only once the secret exists: the MCP identity is then granted read on that secret alone. Empty = no term list (personal data and amounts are still blocked)."
+  default     = ""
+}
+
 variable "key_vault_secret_policy" {
   type        = string
   description = "JSON map of Key Vault secret name -> Entra group object IDs allowed to read it through the MCP key_vault tool. Unlisted secrets are denied; an empty list allows any authenticated user. Default denies all."

@@ -14,6 +14,16 @@ object ID from the validated token, never from a request):
                                                 question it got, its answer,
                                                 its labels (reused as context
                                                 in phase 2, never blended)
+  s|<conversation>|<agent>                      summary of that agent's replies
+                                                in that conversation only, with
+                                                their labels (phase 2: context
+                                                from the user's other recent
+                                                conversations)
+
+The turn row also carries the prompt's labels (prompt_sensitivity,
+prompt_document_groups): the context its rewrite drew on and the replies it
+got. Context assembly (context.py) reads turns, replies and summaries and
+filters every piece with labels.may_receive.
 
 Called over REST with the app's managed identity, like task_store.py, through
 the same endpoint (TASK_STORE_ENDPOINT: the account's table endpoint or its
@@ -39,7 +49,7 @@ import httpx
 
 from . import task_store
 from .config import get_settings
-from .labels import Labels, highest
+from .labels import USER, Labels, highest
 
 DAY = 86_400
 RECENT = "recent"
@@ -85,6 +95,23 @@ class Conversation:
             "updatedAt": self.updated_at,
             "turnCount": self.turn_count,
         }
+
+
+@dataclass
+class Piece:
+    """A stored text that may be reused as context, with its labels."""
+
+    kind: str  # "prompt", "reply" or "summary"
+    conversation_id: str
+    turn_id: str
+    accepted_at: float
+    text: str
+    labels: Labels
+    question: str = ""  # replies: the question the agent was given
+
+    @property
+    def key(self) -> str:
+        return f"{self.kind}|{self.conversation_id}|{self.turn_id}|{self.labels.source_agent}"
 
 
 def valid_id(value: str) -> bool:
@@ -251,6 +278,26 @@ def _to_conversation(entity: dict[str, Any]) -> Conversation:
     )
 
 
+def _summary_prefix(conversation_id: str) -> str:
+    return f"s|{conversation_id}|"
+
+
+def _labels_of(entity: dict[str, Any], prefix: str = "") -> Labels:
+    try:
+        groups = json.loads(entity.get(f"{prefix}document_groups") or "[]")
+    except (TypeError, json.JSONDecodeError):
+        groups = None
+    sensitivity = str(entity.get(f"{prefix}sensitivity") or "")
+    if not isinstance(groups, list) or not sensitivity:
+        # Unreadable labels: never reusable (restricted, an unknown group).
+        return Labels(str(entity.get("source_agent", "")), ("<unreadable>",), "restricted")
+    return Labels(
+        source_agent=str(entity.get(f"{prefix}source_agent") or entity.get("source_agent", "")),
+        document_groups=tuple(str(g) for g in groups),
+        sensitivity=sensitivity,
+    )
+
+
 def _labels_fields(labels: Labels) -> dict[str, Any]:
     return {
         "source_agent": labels.source_agent,
@@ -272,9 +319,14 @@ async def record_turn(
     answer: str,
     answer_labels: Labels,
     replies: list[AgentReply],
+    prompt_labels: Labels | None = None,
     now: float | None = None,
 ) -> None:
-    """Store one completed turn, its specialists' replies, and the conversation row."""
+    """Store one completed turn, its specialists' replies, and the conversation row.
+
+    `prompt_labels`: the prompt's labels (default general: a phase-1 turn, or
+    one whose rewrite used no context).
+    """
     _check_oid(oid)
     if not valid_id(conversation_id) or not valid_id(turn_id):
         raise ConversationStoreError("Invalid conversation or turn ID")
@@ -291,6 +343,7 @@ async def record_turn(
             "prompt": _clip(prompt),
             "answer": _clip(answer),
             **_labels_fields(answer_labels),
+            **{f"prompt_{k}": v for k, v in _labels_fields(prompt_labels or Labels(USER)).items()},
         }
     )
     for reply in replies:
@@ -383,7 +436,11 @@ async def get_conversation(
 
 
 async def _delete_one(oid: str, conversation_id: str) -> None:
-    for prefix in (_turn_prefix(conversation_id), _reply_prefix(conversation_id)):
+    for prefix in (
+        _turn_prefix(conversation_id),
+        _reply_prefix(conversation_id),
+        _summary_prefix(conversation_id),
+    ):
         for e in await _query(oid, prefix):
             await _delete(oid, str(e["RowKey"]))
     await _delete(oid, _conv_key(conversation_id))
@@ -426,3 +483,82 @@ async def purge_expired(now: float | None = None) -> int:
             await _delete_one(str(e["PartitionKey"]), conv.conversation_id)
             count += 1
     return count
+
+
+# --- Context (phase 2) -------------------------------------------------------
+
+
+async def conversation_pieces(oid: str, conversation_id: str) -> list[Piece]:
+    """The prompts and agent replies of the caller's conversation, oldest first.
+
+    Combined answers are not pieces: they blend agents (plan 1.1).
+    """
+    _check_oid(oid)
+    if not valid_id(conversation_id):
+        return []
+    pieces: list[Piece] = []
+    for e in await _query(oid, _turn_prefix(conversation_id)):
+        pieces.append(
+            Piece(
+                kind="prompt",
+                conversation_id=conversation_id,
+                turn_id=str(e.get("turn_id", "")),
+                accepted_at=float(e.get("accepted_at", 0.0)),
+                text=str(e.get("prompt", "")),
+                # Phase-1 turns have no prompt labels: their prompts used no context.
+                labels=_labels_of(e, "prompt_") if e.get("prompt_sensitivity") else Labels(USER),
+            )
+        )
+    for e in await _query(oid, _reply_prefix(conversation_id)):
+        pieces.append(
+            Piece(
+                kind="reply",
+                conversation_id=conversation_id,
+                turn_id=str(e.get("turn_id", "")),
+                accepted_at=float(e.get("accepted_at", 0.0)),
+                text=str(e.get("content", "")),
+                question=str(e.get("question", "")),
+                labels=_labels_of(e),
+            )
+        )
+    order = {"prompt": 0, "reply": 1}
+    pieces.sort(key=lambda p: (p.accepted_at, order[p.kind], p.labels.source_agent))
+    return pieces
+
+
+async def put_summary(
+    oid: str, conversation_id: str, agent: str, text: str, labels: Labels, updated_at: float
+) -> None:
+    """Store the summary of `agent`'s replies in one conversation (its labels only)."""
+    _check_oid(oid)
+    if not valid_id(conversation_id) or not valid_id(agent):
+        raise ConversationStoreError("Invalid conversation or agent")
+    await _put(
+        {
+            "PartitionKey": oid,
+            "RowKey": _summary_prefix(conversation_id) + agent,
+            "conversation_id": conversation_id,
+            "updated_at": float(updated_at),
+            "summary": _clip(text),
+            **_labels_fields(labels),
+        }
+    )
+
+
+async def recent_summaries(oid: str, *, since: float, exclude: str = "") -> list[Piece]:
+    """Summaries of the caller's conversations updated since `since`, newest first."""
+    _check_oid(oid)
+    pieces = [
+        Piece(
+            kind="summary",
+            conversation_id=str(e.get("conversation_id", "")),
+            turn_id="",
+            accepted_at=float(e.get("updated_at", 0.0)),
+            text=str(e.get("summary", "")),
+            labels=_labels_of(e),
+        )
+        for e in await _query(oid, "s|")
+    ]
+    pieces = [p for p in pieces if p.accepted_at >= since and p.conversation_id != exclude]
+    pieces.sort(key=lambda p: p.accepted_at, reverse=True)
+    return pieces

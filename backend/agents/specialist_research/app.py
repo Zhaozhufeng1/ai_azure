@@ -64,6 +64,10 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
             # Already an MCP token (the supervisor did the OBO exchange).
             mcp = McpClient(settings.mcp_server_url, bearer_token=mcp_token)
             result = await mcp.call_tool("web_search", {"query": prompt, "count": 5})
+            if result.get("blocked"):
+                # The outbound check stopped the query (plan L4): say so, no search.
+                span.set_attribute("processing.blocked", True)
+                return {"content": str(result.get("error", "")), "document_groups": []}
             snippets = _web_context(result)
 
             # The specialist's own managed identity (Agent app role) for APIM.

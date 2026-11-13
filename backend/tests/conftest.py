@@ -50,6 +50,11 @@ def _reset_globals() -> Any:
     _history_mod._memory.clear()
     _labels_mod.reset_cache()
 
+    # The outbound check's cached restricted-term list
+    import mcp_server.tools.outbound_check as _outbound_mod
+
+    _outbound_mod.reset_cache()
+
     yield
 
 

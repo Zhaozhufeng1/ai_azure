@@ -1,7 +1,9 @@
 # Plan: conversation history, context and memory
 
-Status (2026-11-12): **phase 1 implemented** on `dev_zz1` (not yet deployed);
-phases 2 and 3 are plans. Decisions H1-H6 and P1-P2 approved as recommended.
+Status (2026-11-12): **phase 1 committed** on `dev_zz1` (`70cf015`), **phase 2
+implemented** on `dev_zz1` (layers L1-L6 below, without the weekly report);
+neither is deployed yet. Phase 3 is a plan. Decisions H1-H6, P1-P2 approved as
+recommended; S1 as recommended; P3-P5 as recommended (see 3, "As built").
 
 ## 0. Overview
 
@@ -230,6 +232,30 @@ plans.
 |---|---|---|
 | S1 | Budgets | 2,000 tokens current conversation + 1,000 other conversations (settings) |
 | S2 | Context across conversations | **Decided: yes, the last 10 days**, as per-agent summaries |
+
+### As built (2026-11-12)
+
+Where the implementation is more specific than, or differs from, the plan above:
+
+| Topic | As built |
+|---|---|
+| What a specialist receives | **Only its own question** (its rewrite), not the context itself. The context is used to write the question; the aggregation gets its context in full. Smaller payloads, and nothing extra crosses Service Bus |
+| Rewrites | One per destination, skipped without context. A target whose allowed pieces are the aggregation's (and is internal) reuses the aggregation's rewrite. The router sees the aggregation's rewrite. A failed rewrite uses the message as is |
+| Prompt labels | A prompt carries its **turn's labels** (the aggregation context it drew on and the replies it got), stored on the turn row. A prompt that is not `general` goes to the aggregation only (it may mix agent groups); each agent still sees its own earlier questions, stored with its replies |
+| Reply labels | The reply's own labels plus the labels of the question it was given (taint) |
+| Combined answer labels | Union of the replies and of the aggregation's context |
+| Summaries | `s\|<conversation>\|<agent>`, refreshed after the task is marked completed (not on the answer's path). Up to 1,500 characters: the agent's own questions and replies verbatim (already moderated); longer: summarized by the chat model, moderated, unsafe ones not kept. Deleted with their conversation |
+| Short-term window | A conversation whose last turn is older than 10 days gives no context, even when the user continues it (it is long-term: phase 3) |
+| Registry (P2) | `local.agent_label_policy` now has `group`, `accepts`, `egress` too. A missing agent or field fails closed (accepts only its own group, external) |
+| L4 term list (P3) | Key Vault secret named by `outbound_terms_secret`, **not managed by Terraform** (the CI apply identity has no secrets role, and a managed secret would put the list in state). HR creates it with `az keyvault secret set`; setting the variable grants MCP read on it and enables it. JSON list of strings, whole words, any case, cached 5 minutes. Unreadable with nothing cached: every web query blocked |
+| L4 patterns | Email, phone, US SSN, IBAN, amounts of 1,000 or more (`$85,000`, `120000 EUR`, `95k USD`). Years and small prices pass |
+| L4 message (P4), override (P5) | As recommended; no override |
+| L5 | Sentinel rule "IGM: Query to the web blocked" on `outbound_blocked` and `context_withheld`. The weekly sampled report waits for phase 3 |
+| Frontend | No change |
+| Group overage | Not handled yet: a user in more than 200 groups gets no `groups` claim, so the rule sees no groups and withholds every grouped piece (fails closed). Graph lookup is a follow-up (section 6) |
+
+Tests: `backend/tests/test_short_term_context.py` (52), including every L6 case
+of section 5 except the memory path (phase 3).
 
 ---
 

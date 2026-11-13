@@ -28,6 +28,7 @@ variable "servicebus_fully_qualified_namespace" { type = string }
 variable "servicebus_topic_name" { type = string }
 variable "delegation_policy" { type = string }
 variable "key_vault_secret_policy" { type = string }
+variable "outbound_terms_secret" { type = string }
 variable "task_token_keys" { type = string }
 variable "vnet_id" { type = string }
 variable "subnet_container_apps_id" { type = string }
@@ -389,6 +390,11 @@ resource "azurerm_container_app" "mcp" {
       env {
         name  = "KEY_VAULT_SECRET_POLICY"
         value = var.key_vault_secret_policy
+      }
+      env {
+        # Outbound check on web_search: the restricted-term list's secret.
+        name  = "OUTBOUND_TERMS_SECRET"
+        value = var.outbound_terms_secret
       }
       env {
         # Kill switch identity (agent_id "mcp").

@@ -10,6 +10,9 @@ and replaced if its model or Bing connection no longer match the settings.
 
 Each search runs in a new thread that is deleted afterwards, so user prompts
 are not kept in the project. Auth is the MCP managed identity (no key).
+
+Every query goes through the outbound check first (outbound_check.py, plan
+layer L4): a blocked query is never sent to Bing.
 """
 
 from __future__ import annotations
@@ -29,6 +32,9 @@ from azure.ai.agents.models import (
 from azure.identity.aio import DefaultAzureCredential
 from igm_kill_switch import enforce
 from igm_shared.config import get_settings
+from igm_shared.telemetry import security_event
+
+from . import outbound_check
 
 logger = logging.getLogger(__name__)
 
@@ -127,13 +133,26 @@ async def _search(client: AgentsClient, query: str) -> dict[str, Any]:
     return {"answer": answer, "sources": sources}
 
 
-async def run(arguments: dict[str, Any]) -> dict[str, Any]:
+async def run(arguments: dict[str, Any], caller_oid: str = "") -> dict[str, Any]:
     s = get_settings()
     if not (s.foundry_project_endpoint and s.bing_connection_id):
         raise WebSearchError(
             "web search is not configured (FOUNDRY_PROJECT_ENDPOINT, BING_CONNECTION_ID)"
         )
-    query = arguments["query"]
+    query = str(arguments["query"])
+    # L4: nothing that looks internal leaves the tenant. The event carries the
+    # rule, never the query (it may hold the very data being stopped).
+    verdict = await outbound_check.check(query)
+    if not verdict.allowed:
+        security_event(
+            "outbound_blocked",
+            f"Web search query blocked ({verdict.rule})",
+            caller_oid=caller_oid,
+            tool="web_search",
+            rule=verdict.rule,
+            query_length=len(query),
+        )
+        return {"error": outbound_check.BLOCKED_MESSAGE, "blocked": True}
     # Kill switch: the model the web search agent runs on.
     await enforce("mcp.web_search", model=s.web_search_agent_model)
 

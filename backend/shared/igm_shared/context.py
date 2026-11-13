@@ -1,0 +1,252 @@
+"""Short-term context per destination (plan phase 2: docs/plans/conversation-history-and-memory.md).
+
+The supervisor builds a separate context for each destination (each specialist
+it calls, and its own aggregation) from labelled pieces of the caller's own
+history only, each piece passing the rule (labels.may_receive):
+
+  current conversation   the user's prompts and the agent replies, newest
+                         first, within CONTEXT_CURRENT_TOKENS
+  other conversations    per-(conversation, agent) summaries of the user's
+                         conversations updated in the last SHORT_TERM_DAYS,
+                         within CONTEXT_OTHER_TOKENS
+
+Combined answers are never context: they blend agents.
+
+Each destination gets its own standalone rewrite of the new message, written
+from its context only. The rewrite carries the union of the labels of the
+pieces it used (taint) and is checked against the destination before use. A
+destination with external egress gets a generic rewrite: no names, codenames,
+figures or internal plans.
+
+After each turn, the summary of each answering agent's replies in that
+conversation is refreshed (`update_summaries`), from that agent's replies
+only, so a summary has exactly that agent's labels.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import conversation_store
+from .config import get_settings
+from .content_safety import moderate_text
+from .conversation_store import Piece
+from .labels import (
+    USER,
+    Destination,
+    Labels,
+    combine,
+    destination,
+    may_receive,
+    may_send,
+)
+
+logger = logging.getLogger(__name__)
+
+DAY = 86_400
+CHARS_PER_TOKEN = 4
+# A summary that fits this is the agent's own text, kept verbatim (no LLM call).
+VERBATIM_SUMMARY_CHARS = 1_500
+SUMMARY_CHARS = 1_200
+
+REWRITE_SYSTEM = (
+    "Rewrite the user's latest message as one standalone question, using the "
+    'conversation context only to resolve references ("it", "and for '
+    'part-timers?"). Do not answer it. Do not add facts the user did not ask '
+    "about. If the message is already standalone, return it unchanged. Reply "
+    "with the question only."
+)
+# L3: a query for an agent that leaves the tenant (e.g. Bing) must be generic.
+EXTERNAL_REWRITE_RULES = (
+    " The question will be sent to a public web search engine: make it a "
+    "generic query. Never include names of people, project or product "
+    "codenames, figures (salaries, amounts, dates of internal events), or "
+    "internal plans, even if they appear in the context or the message."
+)
+SUMMARY_SYSTEM = (
+    "Summarize the assistant's answers in this conversation in at most 150 "
+    "words, keeping the facts the user may refer to later. Write the summary "
+    "only."
+)
+
+
+@dataclass
+class Loaded:
+    """The caller's pieces for one turn (read once, assembled per destination)."""
+
+    current: list[Piece] = field(default_factory=list)
+    others: list[Piece] = field(default_factory=list)
+
+
+@dataclass
+class Context:
+    destination: str
+    text: str = ""
+    labels: Labels = field(default_factory=lambda: Labels(USER))
+    keys: frozenset[str] = frozenset()
+
+    @property
+    def empty(self) -> bool:
+        return not self.text
+
+
+async def load(oid: str, conversation_id: str, now: float | None = None) -> Loaded:
+    """The caller's current conversation and recent summaries. Never raises."""
+    if not oid:
+        return Loaded()
+    now = time.time() if now is None else now
+    since = now - get_settings().short_term_days * DAY
+    try:
+        current = (
+            await conversation_store.conversation_pieces(oid, conversation_id)
+            if conversation_id
+            else []
+        )
+        others = await conversation_store.recent_summaries(
+            oid, since=since, exclude=conversation_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Context unavailable, answering without it: %s", exc)
+        return Loaded()
+    # A conversation older than the short-term window is long-term (phase 3).
+    if current and max(p.accepted_at for p in current) < since:
+        current = []
+    return Loaded(current=current, others=others)
+
+
+def _render(piece: Piece) -> str:
+    if piece.kind == "prompt":
+        return f"User: {piece.text}"
+    if piece.kind == "reply":
+        asked = f" (asked: {piece.question})" if piece.question else ""
+        return f"{piece.labels.source_agent} assistant{asked}: {piece.text}"
+    return f"- {piece.labels.source_agent} assistant: {piece.text}"
+
+
+def _fit(pieces: list[Piece], budget_chars: int) -> list[tuple[Piece, str]]:
+    """The newest pieces (given newest first) that fit the budget."""
+    kept: list[tuple[Piece, str]] = []
+    used = 0
+    for piece in pieces:
+        line = _render(piece)
+        if used + len(line) > budget_chars:
+            break
+        kept.append((piece, line))
+        used += len(line) + 1
+    return kept
+
+
+def assemble(dest_name: str, loaded: Loaded, caller_groups: list[str]) -> Context:
+    """The context `dest_name` may receive: only pieces passing the rule, in budget."""
+    s = get_settings()
+    dest = destination(dest_name)
+    allowed = [p for p in loaded.current if may_receive(p.labels, dest, caller_groups)]
+    current = _fit(list(reversed(allowed)), s.context_current_tokens * CHARS_PER_TOKEN)
+    current.reverse()  # oldest first, as read
+    others = _fit(
+        [p for p in loaded.others if may_receive(p.labels, dest, caller_groups)],
+        s.context_other_tokens * CHARS_PER_TOKEN,
+    )
+    parts: list[str] = []
+    if current:
+        parts.append("Current conversation:\n" + "\n".join(line for _, line in current))
+    if others:
+        parts.append(
+            "The user's other recent conversations (summaries):\n"
+            + "\n".join(line for _, line in others)
+        )
+    used = [p for p, _ in current + others]
+    return Context(
+        destination=dest_name,
+        text="\n\n".join(parts),
+        labels=combine(USER, [p.labels for p in used]),
+        keys=frozenset(p.key for p in used),
+    )
+
+
+async def rewrite(prompt: str, ctx: Context, dest: Destination, llm: Any) -> tuple[str, Labels]:
+    """The standalone question for `dest`, and its labels (taint of its context).
+
+    Without context, or if the rewrite fails or would exceed what `dest` may
+    receive, the user's own message is used unchanged (general).
+    """
+    if ctx.empty:
+        return prompt, Labels(USER)
+    if not may_send(ctx.labels, dest):
+        # Cannot happen when ctx was assembled for dest; never send it anyway.
+        logger.error("Context for %s exceeds its maximum; not used", dest.name)
+        return prompt, Labels(USER)
+    system = REWRITE_SYSTEM + (EXTERNAL_REWRITE_RULES if dest.external else "")
+    try:
+        question = await llm.chat(
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": f"{ctx.text}\n\nLatest message: {prompt}"},
+            ]
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Rewrite for %s failed, using the message as is: %s", dest.name, exc)
+        return prompt, Labels(USER)
+    question = " ".join(str(question or "").split())
+    if not question:
+        return prompt, Labels(USER)
+    return question, ctx.labels
+
+
+def _summary_source(replies: list[Piece]) -> str:
+    return "\n".join((f"Q: {r.question}\n" if r.question else "") + f"A: {r.text}" for r in replies)
+
+
+async def update_summaries(
+    oid: str,
+    conversation_id: str,
+    agents: list[str],
+    llm: Any = None,
+    now: float | None = None,
+) -> None:
+    """Refresh the summary of each agent's replies in the conversation. Never raises.
+
+    `llm` defaults to the app's own AoaiClient, created only when a summary
+    is too long to keep verbatim.
+    """
+    if not oid or not conversation_store.valid_id(conversation_id) or not agents:
+        return
+    now = time.time() if now is None else now
+    try:
+        pieces = await conversation_store.conversation_pieces(oid, conversation_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Summaries not updated: %s", exc)
+        return
+    for agent in sorted(set(agents)):
+        replies = [p for p in pieces if p.kind == "reply" and p.labels.source_agent == agent]
+        if not replies:
+            continue
+        # One agent's replies only: the summary has exactly their labels.
+        labels = combine(agent, [r.labels for r in replies])
+        source = _summary_source(replies)
+        try:
+            if len(source) <= VERBATIM_SUMMARY_CHARS:
+                text = source  # already moderated, reply by reply
+            else:
+                if llm is None:
+                    from .aoai_client import AoaiClient
+
+                    llm = AoaiClient(managed_identity=True)
+                text = await llm.chat(
+                    [
+                        {"role": "system", "content": SUMMARY_SYSTEM},
+                        {"role": "user", "content": source[-20_000:]},
+                    ]
+                )
+                text = str(text or "").strip()[:SUMMARY_CHARS]
+                if not text or not (await moderate_text(text)).approved:
+                    logger.warning("Summary of %s not kept (empty or moderated)", agent)
+                    continue
+            await conversation_store.put_summary(
+                oid, conversation_id, agent, text, labels, updated_at=now
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Summary of %s not updated: %s", agent, exc)
