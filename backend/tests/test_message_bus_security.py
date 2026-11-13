@@ -259,6 +259,37 @@ class TestOrchestratorDelegationPolicy:
         assert result["results"] == {"hr": "HR answer"}
         assert result["errors"]["research"].startswith("Not authorized")
         assert result["denied"] == ["research"]
+        # HR did not report its documents: unknown, labelled at its maximum.
+        assert result["document_groups"] == {"hr": None}
+
+    @pytest.mark.asyncio
+    async def test_reply_document_groups_are_collected(self) -> None:
+        _set_policy('{"hr": []}')
+
+        publisher_client = AsyncMock()
+        publisher_client.get_topic_sender = MagicMock(return_value=AsyncMock())
+        reply = TaskMessage(
+            task_id="reply-1",
+            session_id="s",
+            source="hr",
+            target="supervisor",
+            message_type="reply",
+            payload={"content": "HR answer", "document_groups": ["grp-a", "public"]},
+        )
+        reply_msg = MagicMock()
+        reply_msg.body = json.dumps(reply.to_dict())
+        receiver = sb_receiver("s")
+        receiver.receive_messages.side_effect = [[reply_msg], []]
+
+        with patch(
+            "igm_shared.message_bus._get_servicebus_client",
+            side_effect=[publisher_client, sb_consumer_client(receiver)],
+        ):
+            result = await WorkflowOrchestrator().fan_out(
+                prompt="hi", targets=["hr"], bearer_token=_dev_token()
+            )
+
+        assert result["document_groups"] == {"hr": ["grp-a", "public"]}
 
     @pytest.mark.asyncio
     async def test_all_targets_denied_publishes_nothing(self) -> None:

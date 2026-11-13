@@ -6,20 +6,33 @@ import {
   useMsal,
 } from "@azure/msal-react";
 import { loginRequest } from "./authConfig";
-import { Conversation, Message, useChatApi } from "./api";
+import {
+  ConversationSummary,
+  HistoryWindow,
+  Message,
+  removeLegacyHistory,
+  useChatApi,
+} from "./api";
 
 export function App() {
-  const { instance } = useMsal();
+  const { instance, accounts } = useMsal();
+  // Shown in the top bar: the display name, else the sign-in name (UPN).
+  const account = accounts[0];
+  const userName = account?.name || account?.username || "";
   const {
     accountKey,
     sendMessage,
-    getConversations,
-    saveConversation,
+    listConversations,
+    getConversation,
     deleteConversation,
     clearConversations,
   } = useChatApi();
 
-  const [conversations, setConversations] = useState<Conversation[]>([]);
+  // History lives on the server, per user (any browser or device): the
+  // sidebar shows the last 30 days, "Older conversations" 30-90 days.
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [historyWindow, setHistoryWindow] = useState<HistoryWindow>("recent");
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -27,12 +40,27 @@ export function App() {
   const [showSidebar, setShowSidebar] = useState(true);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  // Load the signed-in user's conversations, again whenever the user changes,
-  // and drop whatever the previous user had open.
+  async function refreshHistory(window: HistoryWindow = historyWindow) {
+    if (!accountKey) {
+      setConversations([]);
+      return;
+    }
+    try {
+      setConversations(await listConversations(window));
+      setHistoryError(null);
+    } catch {
+      setHistoryError("History is unavailable right now.");
+    }
+  }
+
+  // Load the signed-in user's history, again whenever the user changes, and
+  // drop whatever the previous user had open.
   useEffect(() => {
-    setConversations(getConversations());
+    removeLegacyHistory();
+    setHistoryWindow("recent");
     setActiveConvId(null);
     setMessages([]);
+    refreshHistory("recent");
   }, [accountKey]);
 
   // Scroll to bottom on new messages
@@ -63,29 +91,18 @@ export function App() {
         content: answer,
         id: crypto.randomUUID(),
       };
-      const finalMessages = [...updatedMessages, assistantMsg];
-      setMessages(finalMessages);
-
-      // Save to conversation history
-      const convId = activeConvId || conversationId;
-      const title = prompt.length > 60 ? prompt.slice(0, 60) + "…" : prompt;
-      const conv: Conversation = {
-        id: convId,
-        title,
-        messages: finalMessages,
-        updatedAt: new Date().toISOString(),
-      };
-      saveConversation(conv);
-      setActiveConvId(convId);
-      setConversations(getConversations());
+      setMessages([...updatedMessages, assistantMsg]);
+      // The server has saved the turn: show it at the top of the recent list.
+      setActiveConvId(activeConvId || conversationId);
+      setHistoryWindow("recent");
+      await refreshHistory("recent");
     } catch (err) {
       const errorMsg: Message = {
         role: "assistant",
         content: `**Error:** ${(err as Error).message}`,
         id: crypto.randomUUID(),
       };
-      const finalMessages = [...updatedMessages, errorMsg];
-      setMessages(finalMessages);
+      setMessages([...updatedMessages, errorMsg]);
     } finally {
       setBusy(false);
     }
@@ -96,38 +113,73 @@ export function App() {
     setMessages([]);
   }
 
-  function selectConversation(id: string) {
-    const conv = conversations.find((c) => c.id === id);
-    if (conv) {
+  async function selectConversation(id: string) {
+    try {
+      const conv = await getConversation(id);
+      if (!conv) {
+        setHistoryError("That conversation is no longer available.");
+        await refreshHistory();
+        return;
+      }
       setActiveConvId(id);
       setMessages(conv.messages);
+      setHistoryError(null);
+    } catch {
+      setHistoryError("Could not open that conversation.");
     }
   }
 
-  function handleDelete(id: string) {
-    deleteConversation(id);
-    setConversations(getConversations());
-    if (activeConvId === id) {
+  async function handleDelete(id: string) {
+    try {
+      await deleteConversation(id);
+      if (activeConvId === id) {
+        setActiveConvId(null);
+        setMessages([]);
+      }
+      await refreshHistory();
+    } catch {
+      setHistoryError("Could not delete that conversation.");
+    }
+  }
+
+  // "Clear": the conversations shown in the sidebar (last 30 days).
+  async function handleClear() {
+    try {
+      await clearConversations("recent");
       setActiveConvId(null);
       setMessages([]);
+      await refreshHistory();
+    } catch {
+      setHistoryError("Could not clear the history.");
     }
   }
 
-  // Signing out removes this user's history from the tab, so the next person
-  // to use the browser cannot read it from storage either.
+  // "Forget everything": all 90 days of history.
+  async function handleForgetEverything() {
+    if (!window.confirm("Delete all your conversations, including older ones? This cannot be undone.")) {
+      return;
+    }
+    try {
+      await clearConversations("all");
+      setActiveConvId(null);
+      setMessages([]);
+      setHistoryWindow("recent");
+      await refreshHistory("recent");
+    } catch {
+      setHistoryError("Could not delete your history.");
+    }
+  }
+
+  async function showWindow(window: HistoryWindow) {
+    setHistoryWindow(window);
+    await refreshHistory(window);
+  }
+
   function signOut() {
-    clearConversations();
     setConversations([]);
     setActiveConvId(null);
     setMessages([]);
     instance.logoutRedirect();
-  }
-
-  function handleClear() {
-    clearConversations();
-    setConversations([]);
-    setActiveConvId(null);
-    setMessages([]);
   }
 
   return (
@@ -139,6 +191,11 @@ export function App() {
         <h1>IGM Pilot</h1>
         <div className="header-actions">
           <AuthenticatedTemplate>
+            {userName && (
+              <span className="user-name" title={account?.username}>
+                {userName}
+              </span>
+            )}
             <button className="btn-secondary" onClick={newConversation}>
               + New Chat
             </button>
@@ -157,15 +214,22 @@ export function App() {
           <AuthenticatedTemplate>
             <aside className="sidebar">
               <div className="sidebar-header">
-                <h2>History</h2>
-                {conversations.length > 0 && (
-                  <button className="btn-link" onClick={handleClear} title="Clear all conversations">
+                <h2>{historyWindow === "recent" ? "History" : "Older conversations"}</h2>
+                {historyWindow === "recent" && conversations.length > 0 && (
+                  <button
+                    className="btn-link"
+                    onClick={handleClear}
+                    title="Delete the conversations shown here (last 30 days)"
+                  >
                     Clear
                   </button>
                 )}
               </div>
+              {historyError && <p className="sidebar-error">{historyError}</p>}
               {conversations.length === 0 ? (
-                <p className="sidebar-empty">No conversations yet</p>
+                <p className="sidebar-empty">
+                  {historyWindow === "recent" ? "No conversations yet" : "No older conversations"}
+                </p>
               ) : (
                 <ul className="conversation-list">
                   {conversations.map((conv) => (
@@ -189,10 +253,34 @@ export function App() {
                   ))}
                 </ul>
               )}
+              <div className="sidebar-footer">
+                {historyWindow === "recent" ? (
+                  <button className="btn-link" onClick={() => showWindow("older")}>
+                    Older conversations (30–90 days)
+                  </button>
+                ) : (
+                  <button className="btn-link" onClick={() => showWindow("recent")}>
+                    ← Back to recent
+                  </button>
+                )}
+                <button
+                  className="btn-link btn-danger"
+                  onClick={handleForgetEverything}
+                  title="Delete all your conversations (90 days). An audit record is kept."
+                >
+                  Forget everything
+                </button>
+                <p className="sidebar-note">
+                  Kept for 90 days. Deleting removes it from your history; an audit record is kept.
+                </p>
+              </div>
             </aside>
           </AuthenticatedTemplate>
         )}
 
+        {/* The chat and its composer share one column, next to the sidebar:
+            the composer spans the chat only, not the sidebar. */}
+        <div className="chat-column">
         <AuthenticatedTemplate>
           <main className="chat">
             {messages.length === 0 ? (
@@ -282,21 +370,22 @@ export function App() {
             </div>
         </main>
         </UnauthenticatedTemplate>
-      </div>
 
-      <AuthenticatedTemplate>
-        <form className="composer" onSubmit={onSend}>
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask an HR or research question…"
-            disabled={busy}
-          />
-          <button type="submit" disabled={busy || !input.trim()}>
-            Send
-          </button>
-        </form>
-      </AuthenticatedTemplate>
+        <AuthenticatedTemplate>
+          <form className="composer" onSubmit={onSend}>
+            <input
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Ask an HR or research question…"
+              disabled={busy}
+            />
+            <button type="submit" disabled={busy || !input.trim()}>
+              Send
+            </button>
+          </form>
+        </AuthenticatedTemplate>
+        </div>
+      </div>
     </div>
   );
 }

@@ -2,21 +2,40 @@ import { useMsal } from "@azure/msal-react";
 import { apiBaseUrl, loginRequest } from "./authConfig";
 
 export type Message = { role: "user" | "assistant"; content: string; id: string };
-export type Conversation = { id: string; title: string; messages: Message[]; updatedAt: string };
+/** A conversation in the sidebar (GET /conversations). Times are epoch seconds. */
+export type ConversationSummary = { id: string; title: string; updatedAt: number };
+/** A conversation with its messages (GET /conversations/{id}). */
+export type Conversation = ConversationSummary & { messages: Message[] };
 
-// History is kept in this tab's sessionStorage, one entry per signed-in user:
-// "igm-conversations:<account id>". A user only ever reads their own key, so
-// signing in as someone else in the same tab shows that user's history only.
-const CONVERSATIONS_PREFIX = "igm-conversations:";
-// The old key, shared by every user of the tab. Removed on first use.
-const LEGACY_CONVERSATIONS_KEY = "igm-conversations";
+/** recent = the sidebar (last 30 days); older = 30-90 days. */
+export type HistoryWindow = "recent" | "older";
+/** recent = "Clear" (the sidebar's); all = "Forget everything". */
+export type ClearScope = "recent" | "all";
 
-/** Storage key of an account's history; null when nobody is signed in. */
-export function conversationsKey(
-  account: { homeAccountId?: string; username?: string } | undefined
-): string | null {
-  const id = account?.homeAccountId || account?.username;
-  return id ? CONVERSATIONS_PREFIX + id : null;
+type TurnResponse = { turnId: string; acceptedAt: number; prompt: string; answer: string };
+
+// The old browser-only history (per tab); no longer used, removed on load.
+const LEGACY_PREFIX = "igm-conversations";
+
+/** Remove the per-tab history left by earlier versions. */
+export function removeLegacyHistory() {
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (key === LEGACY_PREFIX || key.startsWith(LEGACY_PREFIX + ":")) {
+        sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // storage unavailable: nothing to remove
+  }
+}
+
+/** A stored conversation's turns as chat messages. */
+export function turnsToMessages(turns: TurnResponse[]): Message[] {
+  return turns.flatMap((t) => [
+    { role: "user" as const, content: t.prompt, id: `${t.turnId}-q` },
+    { role: "assistant" as const, content: t.answer, id: `${t.turnId}-a` },
+  ]);
 }
 
 /** A2A task as returned by POST (202) and GET /a2a/tasks/{id}. */
@@ -61,28 +80,11 @@ function finish(task: TaskResponse, conversationId: string): { answer: string; c
   return { answer: task.content, conversationId };
 }
 
-/** Load one user's conversations from session storage. */
-function loadConversations(key: string | null): Conversation[] {
-  if (!key) return [];
-  try {
-    sessionStorage.removeItem(LEGACY_CONVERSATIONS_KEY);
-    const raw = sessionStorage.getItem(key);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Save one user's conversations to session storage. */
-function saveConversations(key: string | null, convs: Conversation[]) {
-  if (!key) return;
-  sessionStorage.setItem(key, JSON.stringify(convs));
-}
-
 /** Acquire an access token and call the supervisor agent through APIM. */
 export function useChatApi() {
   const { instance, accounts } = useMsal();
-  const storageKey = conversationsKey(accounts[0]);
+  // Changes when a different user signs in: the sidebar reloads then.
+  const accountKey = accounts[0]?.homeAccountId || accounts[0]?.username || null;
 
   async function getToken(): Promise<string> {
     const account = accounts[0];
@@ -153,40 +155,60 @@ export function useChatApi() {
     throw new Error("The request took too long to complete. Please try again.");
   }
 
-  /** Get the signed-in user's conversations. */
-  function getConversations(): Conversation[] {
-    return loadConversations(storageKey);
-  }
-
-  /** Save a conversation to the signed-in user's history. */
-  function saveConversation(conv: Conversation) {
-    const convs = loadConversations(storageKey);
-    const idx = convs.findIndex((c) => c.id === conv.id);
-    if (idx >= 0) {
-      convs[idx] = conv;
-    } else {
-      convs.unshift(conv);
+  /** An authorized request to the supervisor's /conversations routes. */
+  async function historyRequest(path: string, init: RequestInit = {}): Promise<Response> {
+    const token = await getToken();
+    const res = await fetch(`${apiBaseUrl}/conversations${path}`, {
+      ...init,
+      headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok && res.status !== 404) {
+      throw new Error(await errorDetail(res));
     }
-    saveConversations(storageKey, convs);
+    return res;
   }
 
-  /** Delete a conversation of the signed-in user. */
-  function deleteConversation(id: string) {
-    const convs = loadConversations(storageKey).filter((c) => c.id !== id);
-    saveConversations(storageKey, convs);
+  /** The signed-in user's conversations in a window, newest first. */
+  async function listConversations(window: HistoryWindow = "recent"): Promise<ConversationSummary[]> {
+    const res = await historyRequest(`?window=${window}`);
+    const data = await res.json();
+    return (data.conversations || []).map((c: ConversationSummary) => ({
+      id: c.id,
+      title: c.title,
+      updatedAt: c.updatedAt,
+    }));
   }
 
-  /** Clear the signed-in user's conversations (other users' are untouched). */
-  function clearConversations() {
-    if (storageKey) sessionStorage.removeItem(storageKey);
+  /** One of the user's conversations with its messages; null if not found. */
+  async function getConversation(id: string): Promise<Conversation | null> {
+    const res = await historyRequest(`/${encodeURIComponent(id)}`);
+    if (res.status === 404) return null;
+    const data = await res.json();
+    return {
+      id: data.id,
+      title: data.title,
+      updatedAt: data.updatedAt,
+      messages: turnsToMessages(data.turns || []),
+    };
+  }
+
+  /** Delete one of the user's conversations (and everything stored with it). */
+  async function deleteConversation(id: string): Promise<void> {
+    await historyRequest(`/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  /** "Clear" (recent) or "Forget everything" (all). Returns how many were deleted. */
+  async function clearConversations(scope: ClearScope): Promise<number> {
+    const res = await historyRequest(`?scope=${scope}`, { method: "DELETE" });
+    const data = await res.json();
+    return Number(data.deleted || 0);
   }
 
   return {
-    // Changes when a different user signs in: reload the history then.
-    accountKey: storageKey,
+    accountKey,
     sendMessage,
-    getConversations,
-    saveConversation,
+    listConversations,
+    getConversation,
     deleteConversation,
     clearConversations,
     getToken,

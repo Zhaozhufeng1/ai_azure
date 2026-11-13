@@ -46,7 +46,7 @@ Resources are deployed into an **existing resource group** where the operator is
 | `bootstrap/state-storage.sh` | Creates the remote state storage (once per state account), outside this configuration. See [Apply](#apply) |
 | `env/members.tfvars.example` | Template for `env/<stage>/members.tfvars` (gitignored; was `infra/terraform.tfvars.example`): `operator_ids`, `document_group_members`, `agent_user_group_members`, `env_group_members`, `ingestion_user_ids` |
 | `../scripts/tf-script.sh` | Convenience wrapper (moved from `infra/` to `scripts/`): `terraform apply -auto-approve` (optionally after `terraform init`) for one stage (`TF_STAGE`, default `dev`), in the background, logging to `infra/tf-apply.log` (overwritten on every run, not committed). See [tf-script.sh](#tf-scriptsh) |
-| `modules/core` | Log Analytics, App Insights, Key Vault, Storage (docs, frontend, task state; keyless, `azapi`), the `supervisortasks` table, ACR, Content Safety |
+| `modules/core` | Log Analytics, App Insights, Key Vault, Storage (docs, frontend, task state; keyless, `azapi`), the `supervisortasks` and `conversations` tables (with table read/write/delete logs), ACR, Content Safety |
 | `modules/search` | Azure AI Search |
 | `modules/ai` | Azure OpenAI account and model deployments |
 | `modules/web_search` | Web search for the MCP `web_search` tool: Foundry account + project, agent model deployment, Grounding with Bing Search resource and project connection, custom least-privilege role for the MCP identity (`azapi`) |
@@ -291,7 +291,7 @@ Terraform resolves cross-references per resource, so the two-way module links do
 | Key Vault | `azurerm_key_vault.kv` | `kv-<prefix>` | Standard, **RBAC authorization** (no access policies). Holds the task-token keys (one per agent) and any secrets for the MCP `key_vault` tool. Reached through APIM `/keyvault` | `network` (PE), `identity` (RBAC, keys), root (`/keyvault` facade backend), `monitoring` |
 | Storage (docs) | `azapi_resource.docs` + container `azapi_resource.hrdocs` (`hr-docs`, `publicAccess = None`) | `st<prefix>docs` | Keyless (see below). HR documents for ingestion and the `storage_docs` tool (through APIM `/blob`) | `network` (PE), `identity` (RBAC), root (`/blob` facade backend), `monitoring` |
 | Storage (frontend) | `azapi_resource.frontend` + `terraform_data.frontend_static_website` | `st<prefix>web` | Keyless. **Static website** (`index.html` for index and 404, so SPA routes work), set by the `terraform_data` step (below) | `waf` (origin), `identity` (redirect URI), `infra/access` (deploy roles), `monitoring` |
-| Storage (task state) | `azapi_resource.state` + table `azapi_resource.supervisor_tasks` (`supervisortasks`) | `st<prefix>state` | Keyless. State of asynchronous user requests: POST `/a2a/tasks` records the task, the supervisor's inbox worker writes the answer, GET reads it. Reached through APIM `/tables`. No private endpoint, no diagnostic setting | `identity` (supervisor table role), root (`/tables` facade backend) |
+| Storage (task state, history) | `azapi_resource.state` + tables `azapi_resource.supervisor_tasks` (`supervisortasks`) and `azapi_resource.conversations` (`conversations`), diagnostic setting `state_tables` (`StorageRead`/`Write`/`Delete` to Log Analytics) | `st<prefix>state` | Keyless. `supervisortasks`: state of asynchronous user requests (POST `/a2a/tasks` records the task, the inbox worker writes the answer, GET reads it). `conversations`: each user's history, one partition per user (Entra object ID), written by the inbox worker, read and deleted through the supervisor's owner-only `/conversations`, purged after 90 days. Reached through APIM `/tables`. No private endpoint | `identity` (supervisor table roles), root (`/tables` facade backend) |
 | Container Registry | `azurerm_container_registry.acr` | `cr<prefix>` | **Premium** (private endpoint support), admin user disabled. Repositories: `agents/supervisor`, `agents/hr`, `agents/research`, `mcp-server`, `audit/turn-curator` | `network` (PE), `identity` (AcrPull), `audit_envelope` (curator AcrPull, login server), `monitoring` |
 | Content Safety | `azurerm_cognitive_account.content_safety` | `cs-<prefix>` | `ContentSafety`, **F0** (one free account per subscription). `custom_subdomain_name = cs-<prefix>`: required for Entra (managed identity) auth and gives endpoint `https://cs-<prefix>.cognitiveservices.azure.com/`. Reached through APIM `/content-safety` | root (`/content-safety` facade backend), `identity` (RBAC), `monitoring` |
 
@@ -478,6 +478,8 @@ Images come from `supervisor_image`, `research_image`, `hr_image`, `mcp_image` (
 | `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE` / `SERVICE_BUS_TOPIC_NAME` | From `messaging` | Async messaging |
 | `SUPERVISOR_INBOX_SUBSCRIPTION` | `supervisor-inbox` (from `messaging`) | Subscription the supervisor's inbox worker receives user requests from |
 | `TASK_STORE_ENDPOINT` / `TASK_STORE_TABLE` | `<APIM gateway>/tables` / `supervisortasks` | Task state table (supervisor), through APIM `/tables`. Empty endpoint = in-process store (local dev, tests) |
+| `CONVERSATION_STORE_TABLE` | `conversations` | Conversation history (supervisor), same endpoint |
+| `DOCUMENT_GROUP_SENSITIVITY` / `AGENT_LABEL_POLICY` | from `document_groups[*].sensitivity` / `local.agent_label_policy` | Labels on stored history pieces (`igm_shared/labels.py`) |
 | `APP_INSIGHTS_CONNECTION_STRING` | From `core` | Traces, logs, metrics export (direct, not through APIM) |
 | `KEY_VAULT_URL` | `<APIM gateway>/keyvault` | Key Vault through APIM (the agents read no secrets; task-token keys come from `TASK_TOKEN_KEYS`) |
 | `CONTENT_SAFETY_ENDPOINT` | `<APIM gateway>/content-safety` | Moderation with managed identity, through APIM |
@@ -532,6 +534,7 @@ The GitHub OIDC identities (formerly `github.tf` in this module) and every assig
 | Agent MIs (×3) | Azure Service Bus Data Receiver | Own subscription only | `agent_servicebus_receive` |
 | Supervisor MI | Azure Service Bus Data Receiver | `supervisor-inbox` subscription | `supervisor_inbox_receive` |
 | Supervisor MI | Storage Table Data Contributor | Table `supervisortasks` only (`st<prefix>state`) | `supervisor_task_table` |
+| Supervisor MI | Storage Table Data Contributor | Table `conversations` only (`st<prefix>state`) | `supervisor_conversation_table` |
 | Agent MIs (×3) | Cognitive Services User | Content Safety | `agent_content_safety` |
 | Agent MIs (×3) | AcrPull | ACR | `agent_acr` |
 | Agent MIs (×3) | `Agent` app role (Entra) | Agents app (APIM `/openai`) | `agent_role` |

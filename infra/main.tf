@@ -13,6 +13,13 @@ locals {
   delegation_policy = var.delegation_policy != "" ? var.delegation_policy : jsonencode({
     for agent, group_id in module.identity.agent_user_group_ids : agent => [group_id]
   })
+  # Labels on stored conversation pieces (igm_shared/labels.py): each agent's
+  # default sensitivity, and the maximum used when it does not report its
+  # documents (fail closed). Reviewed here with the delegation policy.
+  agent_label_policy = jsonencode({
+    hr       = { default = "confidential", max = "restricted" }
+    research = { default = "general", max = "general" }
+  })
   agents = {
     supervisor = { port = 8080 }
     research   = { port = 8080 }
@@ -124,6 +131,9 @@ module "container_apps" {
   mcp_server_url                = "${module.apim.gateway_url}/mcp"
   task_store_endpoint           = "${module.apim.gateway_url}/tables"
   task_store_table              = module.core.task_table_name
+  conversation_store_table      = module.core.conversation_table_name
+  document_group_sensitivity    = module.identity.document_group_sensitivity
+  agent_label_policy            = local.agent_label_policy
   supervisor_inbox_subscription = module.messaging.servicebus_supervisor_inbox_name
   tags                          = var.tags
 }
@@ -238,6 +248,7 @@ module "identity" {
   servicebus_supervisor_inbox_id = module.messaging.servicebus_supervisor_inbox_id
   state_storage_id               = module.core.state_storage_id
   task_table_name                = module.core.task_table_name
+  conversation_table_name        = module.core.conversation_table_name
   apim_gateway_url               = module.apim.gateway_url
   apim_principal_id              = module.apim.apim_principal_id
   frontend_redirect_uris         = var.frontend_redirect_uris
@@ -313,6 +324,7 @@ module "audit_envelope" {
   name_prefix                  = local.name_prefix
   location                     = var.location
   resource_group_name          = data.azurerm_resource_group.rg.name
+  subscription_id              = var.subscription_id
   tags                         = var.tags
   log_analytics_id             = module.core.log_analytics_id
   log_analytics_workspace_guid = module.core.log_analytics_workspace_guid

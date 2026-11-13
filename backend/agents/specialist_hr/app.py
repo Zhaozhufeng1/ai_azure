@@ -64,7 +64,17 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
                 {"query": prompt, "top": 5},
                 caller_groups=caller_groups,
             )
-            passages = "\n\n".join(doc.get("content", "") for doc in result.get("results", []))
+            docs = result.get("results", [])
+            passages = "\n\n".join(doc.get("content", "") for doc in docs)
+            # The ACL groups of the passages this answer is built from, as the
+            # search tool reported them: the supervisor labels the reply with
+            # them (igm_shared.labels). A document without group_ids counts as
+            # unknown, so the reply is labelled at HR's maximum (fail closed).
+            document_groups: list[str] | None = sorted(
+                {g for doc in docs for g in (doc.get("group_ids") or [])}
+            )
+            if any("group_ids" not in doc for doc in docs):
+                document_groups = None
 
             # The specialist's own managed identity (Agent app role) for APIM.
             llm = AoaiClient(managed_identity=True)
@@ -76,7 +86,7 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
             )
 
             span.set_attribute("processing.success", True)
-            return {"content": content}
+            return {"content": content, "document_groups": document_groups}
 
         except Exception as exc:
             span.set_attribute("processing.error", str(exc))

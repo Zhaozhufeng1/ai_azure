@@ -28,6 +28,10 @@ terraform {
 variable "name_prefix" { type = string }
 variable "location" { type = string }
 variable "resource_group_name" { type = string }
+# Given, not looked up: a data source in this module is read late whenever the
+# container apps change (depends_on), which made these IDs unknown and replaced
+# the diagnostic settings on every apply.
+variable "subscription_id" { type = string }
 variable "tags" { type = map(string) }
 variable "log_analytics_id" { type = string }
 variable "log_analytics_workspace_guid" { type = string }
@@ -77,8 +81,6 @@ variable "envelope_total_retention_days" {
   type        = number
   default     = 365
 }
-
-data "azurerm_client_config" "current" {}
 
 locals {
   table  = "IgmTurnEnvelope_CL"
@@ -131,7 +133,7 @@ locals {
 
   container_app_ids = {
     for app in var.container_apps : app => join("/", [
-      "/subscriptions/${data.azurerm_client_config.current.subscription_id}",
+      "/subscriptions/${var.subscription_id}",
       "resourceGroups/${var.resource_group_name}",
       "providers/Microsoft.App/containerApps/ca-${var.name_prefix}-${app}",
     ])

@@ -76,6 +76,10 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
             "title": d.get("title"),
             "content": d.get("content"),
             "score": d.get("@search.score"),
+            # The document's ACL groups: the supervisor labels answers built
+            # from it (igm_shared.labels), so restricted content is not reused
+            # where it must not go.
+            "group_ids": list(d.get("group_ids") or []),
         }
         for d in data.get("value", [])
     ]

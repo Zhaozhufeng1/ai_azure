@@ -91,7 +91,9 @@ Service Bus tests use SDK-shaped mocks from `tests/sb_mocks.py` (synchronous `ge
 | # | Test | File | Tests | Status |
 |---|------|------|-------|--------|
 | 5.1–5.3, 5.6 | App renders, chat input, send message, Markdown rendering | `src/__tests__/App.test.tsx` | 16 | ✅ |
-| 5.4 | API client: conversation history (7) and `sendMessage` submit and poll (4: polls until completed, failed task as an error, rejected POST such as a content-safety 400, gives up after the polling timeout) | `src/__tests__/api.test.ts` | 11 | ✅ |
+| 5.4 | API client: server-side conversation history (10: list recent and older with the bearer token, open, 404, delete, Clear and Forget everything scopes, errors, old per-tab history removed) and `sendMessage` submit and poll (4: polls until completed, failed task as an error, rejected POST such as a content-safety 400, gives up after the polling timeout) | `src/__tests__/api.test.ts` | 14 | ✅ |
+| 5.7 | Sidebar history (7): recent window on sign-in, refresh after an answer, open from the server, older conversations, Clear (recent only), Forget everything (confirm), history errors leave the chat usable | `src/__tests__/App.test.tsx` | 7 | ✅ |
+| 5.8 | Backend history (26): labels (research general, HR default, group sensitivity, fail closed, union), store (isolation by user, same conversation ID from two users, windows, newest first, delete cascades, Clear vs Forget everything, purge across users, invalid IDs, caps), routes end to end with the inbox worker (listed and readable, replies stored separately with labels, other users get nothing, delete and clear, validation, failed turn not saved, unmoderated reply dropped, history failure does not fail the answer, 503) | `backend/tests/test_conversation_history.py` | 26 | ✅ |
 | 5.5 | Auth config | `src/__tests__/authConfig.test.ts` | 3 | ✅ |
 
 ## Phase 6: End-to-End Smoke Tests

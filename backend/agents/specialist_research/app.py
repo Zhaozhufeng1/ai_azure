@@ -76,7 +76,8 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
             )
 
             span.set_attribute("processing.success", True)
-            return {"content": content}
+            # Web results only: no internal documents (labelled "general").
+            return {"content": content, "document_groups": []}
 
         except Exception as exc:
             span.set_attribute("processing.error", str(exc))

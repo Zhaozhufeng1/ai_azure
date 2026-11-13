@@ -112,6 +112,34 @@ resource "azapi_resource" "supervisor_tasks" {
   parent_id = "${azapi_resource.state.id}/tableServices/default"
 }
 
+# Conversation history per user (igm_shared/conversation_store.py): written by
+# the supervisor's inbox worker, read and deleted through the supervisor's
+# owner-only /conversations routes. One partition per user (Entra object ID).
+resource "azapi_resource" "conversations" {
+  type      = "Microsoft.Storage/storageAccounts/tableServices/tables@2023-01-01"
+  name      = "conversations"
+  parent_id = "${azapi_resource.state.id}/tableServices/default"
+}
+
+# Who read, wrote or deleted what in the state tables (task state and
+# conversation history), including administrators: Log Analytics
+# (StorageTableLogs). Logs only; no metrics.
+resource "azurerm_monitor_diagnostic_setting" "state_tables" {
+  name                       = "ds-${var.name_prefix}-state-tables"
+  target_resource_id         = "${azapi_resource.state.id}/tableServices/default"
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.law.id
+
+  enabled_log {
+    category = "StorageRead"
+  }
+  enabled_log {
+    category = "StorageWrite"
+  }
+  enabled_log {
+    category = "StorageDelete"
+  }
+}
+
 # Container Registry for agent/MCP/frontend images.
 resource "azurerm_container_registry" "acr" {
   name                = "cr${var.name_prefix}"
@@ -186,6 +214,7 @@ output "storage_docs_primary_blob_endpoint" { value = azapi_resource.docs.output
 output "state_storage_id" { value = azapi_resource.state.id }
 output "state_table_endpoint" { value = azapi_resource.state.output.properties.primaryEndpoints.table }
 output "task_table_name" { value = azapi_resource.supervisor_tasks.name }
+output "conversation_table_name" { value = azapi_resource.conversations.name }
 output "acr_id" { value = azurerm_container_registry.acr.id }
 output "acr_login_server" { value = azurerm_container_registry.acr.login_server }
 output "frontend_storage_id" { value = azapi_resource.frontend.id }

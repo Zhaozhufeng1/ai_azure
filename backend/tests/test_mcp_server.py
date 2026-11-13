@@ -475,7 +475,15 @@ class TestAiSearchAclFilter:
 
         response = MagicMock(status_code=200)
         response.json.return_value = {
-            "value": [{"id": "d1", "title": "T", "content": "C", "@search.score": 1.5}]
+            "value": [
+                {
+                    "id": "d1",
+                    "title": "T",
+                    "content": "C",
+                    "@search.score": 1.5,
+                    "group_ids": ["grp-a"],
+                }
+            ]
         }
         response.raise_for_status = MagicMock()
         client = AsyncMock()
@@ -492,7 +500,12 @@ class TestAiSearchAclFilter:
         headers = client.post.call_args.kwargs["headers"]
         assert headers["Authorization"] == "Bearer mi-token"
         assert "Ocp-Apim-Subscription-Key" not in headers
-        assert result == {"results": [{"id": "d1", "title": "T", "content": "C", "score": 1.5}]}
+        # Each result keeps its ACL groups: the supervisor labels answers with them.
+        assert result == {
+            "results": [
+                {"id": "d1", "title": "T", "content": "C", "score": 1.5, "group_ids": ["grp-a"]}
+            ]
+        }
 
 
 class TestStorageDocsTool:
