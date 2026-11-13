@@ -18,42 +18,55 @@ locals {
   # Foundry project endpoint: https://<account>.services.ai.azure.com/api/projects/<project>
   foundry_host = regex("^https://[^/]+", module.web_search.project_endpoint)
 
+  # Accepted token audiences per Azure backend. A managed identity token's aud
+  # is either the resource URL or that resource's first-party app ID: Key Vault
+  # tokens carry the app ID (cfa8b339-...), so validate-jwt with the URL alone
+  # rejected every wrapkey call (IDX10214, 401). The IDs are Microsoft's
+  # well-known first-party app IDs, the same in every tenant.
+  azure_audiences = {
+    cognitive = ["https://cognitiveservices.azure.com", "https://cognitiveservices.azure.com/", "7d312290-28c8-473c-a0ed-8e53749b6d6d"]
+    vault     = ["https://vault.azure.net", "https://vault.azure.net/", "cfa8b339-82a2-471a-a3c9-0fc0be7a4093"]
+    storage   = ["https://storage.azure.com", "https://storage.azure.com/", "e406a681-f3d4-42a8-90b6-c2b029497af1"]
+    search    = ["https://search.azure.com", "https://search.azure.com/", "880da380-985e-4198-81b9-e05b1cc53158"]
+    ai        = ["https://ai.azure.com", "https://ai.azure.com/", "18a66f5f-dbdf-4c17-9dd7-1634712a9cbe"]
+  }
+
   outbound_apis = {
     content-safety = {
       display  = "Content Safety (outbound)"
       backend  = trimsuffix(module.core.content_safety_endpoint, "/")
-      audience = ["https://cognitiveservices.azure.com", "https://cognitiveservices.azure.com/"]
+      audience = local.azure_audiences.cognitive
       callers  = concat(values(local.agent_client_ids), [local.mcp_client_id])
     }
     keyvault = {
       display  = "Key Vault (outbound)"
       backend  = trimsuffix(module.core.key_vault_url, "/")
-      audience = ["https://vault.azure.net", "https://vault.azure.net/"]
+      audience = local.azure_audiences.vault
       # Agents: task token keys. MCP: the secrets in KEY_VAULT_SECRET_POLICY.
       callers = concat(values(local.agent_client_ids), [local.mcp_client_id])
     }
     tables = {
       display  = "Task state tables (outbound)"
       backend  = trimsuffix(module.core.state_table_endpoint, "/")
-      audience = ["https://storage.azure.com", "https://storage.azure.com/"]
+      audience = local.azure_audiences.storage
       callers  = [local.agent_client_ids["supervisor"]]
     }
     blob = {
       display  = "HR documents blob (outbound)"
       backend  = trimsuffix(module.core.storage_docs_primary_blob_endpoint, "/")
-      audience = ["https://storage.azure.com", "https://storage.azure.com/"]
+      audience = local.azure_audiences.storage
       callers  = [local.mcp_client_id]
     }
     search = {
       display  = "AI Search (outbound)"
       backend  = trimsuffix(module.search.search_endpoint, "/")
-      audience = ["https://search.azure.com", "https://search.azure.com/"]
+      audience = local.azure_audiences.search
       callers  = [local.mcp_client_id]
     }
     foundry = {
       display  = "Foundry web search agent (outbound)"
       backend  = local.foundry_host
-      audience = ["https://ai.azure.com", "https://ai.azure.com/"]
+      audience = local.azure_audiences.ai
       callers  = [local.mcp_client_id]
     }
     mcp = {
