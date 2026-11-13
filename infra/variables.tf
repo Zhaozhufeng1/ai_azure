@@ -146,16 +146,20 @@ variable "document_groups" {
   type = map(object({
     display_name = string
     description  = string
+    # general | confidential | restricted (labels on stored answers).
+    sensitivity = optional(string, "confidential")
   }))
   description = "Entra groups for HR document ACLs. Keys are the group names in backend/ingestion/sample_docs/manifest.json. Grants document access only (no Azure RBAC)."
   default = {
     "hr-admins" = {
       display_name = "igm-pilot-hr-admins"
       description  = "Read access to all HR documents, including confidential ones (compensation bands, termination process)"
+      sensitivity  = "restricted"
     }
     "people-managers" = {
       display_name = "igm-pilot-people-managers"
       description  = "Read access to manager HR documents (termination process)"
+      sensitivity  = "confidential"
     }
   }
 }

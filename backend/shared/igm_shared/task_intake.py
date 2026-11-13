@@ -30,7 +30,7 @@ from typing import Any
 
 from igm_kill_switch import KillSwitchEngaged
 
-from . import task_store
+from . import conversation_store, labels, task_store
 from .auth import CallerContext, verify_token
 from .config import get_settings
 from .content_safety import format_categories, moderate_text
@@ -181,7 +181,8 @@ class InboxWorker(AgentWorker):
                 severity=moderation.severity.name,
             )
             return {"content": CENSORED_ANSWER, "outcome": "censored_output"}
-        return {"content": content, "outcome": "completed"}
+        replies = await _moderated_replies(task, result.get("agent_replies") or [])
+        return {"content": content, "outcome": "completed", "agent_replies": replies}
 
     async def _reply(self, task: TaskMessage, session_id: str, payload: dict[str, Any]) -> None:
         """Store the result and close the turn (instead of a reply message)."""
@@ -194,6 +195,19 @@ class InboxWorker(AgentWorker):
         else:
             changes = {"status": task_store.COMPLETED, "content": str(payload.get("content", ""))}
 
+        accepted_at = float(task.payload.get("accepted_at") or time.time())
+        bound_conversation, bound_turn = current_turn()
+        # History first: once the browser sees "completed", the turn is already
+        # in the conversation list it refreshes.
+        if outcome in ("completed", "censored_output"):
+            await _record_history(
+                task,
+                payload,
+                conversation_id=str(task.payload.get("conversation_id") or bound_conversation),
+                turn_id=str(task.payload.get("turn_id") or bound_turn),
+                accepted_at=accepted_at,
+            )
+
         record = await task_store.update(task.task_id, **changes)
         if record is None:
             # Accepted but never recorded (should not happen): keep the result anyway.
@@ -202,8 +216,6 @@ class InboxWorker(AgentWorker):
             )
             await task_store.save(record)
 
-        accepted_at = float(task.payload.get("accepted_at") or time.time())
-        bound_conversation, bound_turn = current_turn()
         record_turn_completed(
             str(task.payload.get("conversation_id") or bound_conversation),
             str(task.payload.get("turn_id") or bound_turn),
@@ -224,3 +236,63 @@ class InboxWorker(AgentWorker):
                 "answer_redacted": redact(str(payload.get("content") or payload.get("error", ""))),
             },
         )
+
+
+async def _moderated_replies(task: TaskMessage, replies: list[Any]) -> list[dict[str, Any]]:
+    """The specialists' own replies that pass Content Safety (others are dropped).
+
+    Each reply is stored for later reuse as context, so it is moderated on its
+    own, not only as part of the combined answer.
+    """
+    kept: list[dict[str, Any]] = []
+    for reply in replies:
+        if not isinstance(reply, dict) or not reply.get("agent"):
+            continue
+        moderation = await moderate_text(str(reply.get("content", "")))
+        if moderation.approved:
+            kept.append(reply)
+        else:
+            logger.warning(
+                "Reply of %s to task %s not kept in history (Content Safety)",
+                reply.get("agent"),
+                task.task_id,
+            )
+    return kept
+
+
+async def _record_history(
+    task: TaskMessage,
+    payload: dict[str, Any],
+    *,
+    conversation_id: str,
+    turn_id: str,
+    accepted_at: float,
+) -> None:
+    """Add the turn to the caller's conversation history. Never raises."""
+    if not conversation_store.valid_id(conversation_id) or not task.caller_oid:
+        logger.info("Task %s not added to history (no conversation)", task.task_id)
+        return
+    replies = [
+        conversation_store.AgentReply(
+            agent=str(r["agent"]),
+            question=str(r.get("question", "")),
+            content=str(r.get("content", "")),
+            labels=labels.label_reply(str(r["agent"]), r.get("document_groups")),
+        )
+        for r in payload.get("agent_replies") or []
+    ]
+    # The combined answer is built from every reply: it carries their union.
+    answer_labels = labels.combine("supervisor", [r.labels for r in replies])
+    try:
+        await conversation_store.record_turn(
+            oid=task.caller_oid,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            accepted_at=accepted_at,
+            prompt=str(task.payload.get("prompt", "")),
+            answer=str(payload.get("content", "")),
+            answer_labels=answer_labels,
+            replies=replies,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Task %s not added to history: %s", task.task_id, exc)

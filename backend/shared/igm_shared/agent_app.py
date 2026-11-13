@@ -11,6 +11,16 @@ asynchronously (accept_tasks=True, see task_intake.py):
                         queue the task on Service Bus -> 202 + task ID
   GET  /a2a/tasks/{id}  the task's status and, once done, its answer (owner only)
 
+and serves the caller's conversation history (conversation_store.py), owner
+only, across browsers and devices:
+
+  GET    /conversations?window=recent|older   the sidebar (last 30 days) or
+                                              "Older conversations" (30-90)
+  GET    /conversations/{id}                  one conversation's turns
+  DELETE /conversations/{id}                  delete it, and all stored with it
+  DELETE /conversations?scope=recent|all      "Clear" (the sidebar's) or
+                                              "Forget everything"
+
 Each accepted request is a conversation turn (igm_shared.turn_context): its ID
 is returned in the X-Turn-Id response header, and the inbox worker logs the
 turn's completion.
@@ -23,10 +33,10 @@ import os
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from igm_kill_switch import enforce_http, this_agent
 
-from . import task_store
+from . import conversation_store, task_store
 from .a2a import A2ATaskRequest, A2ATaskResponse, AgentCard
 from .auth import CallerContext, require_gateway, validate_token
 from .config import get_settings
@@ -218,5 +228,74 @@ def create_agent_app(
             return A2ATaskResponse(task_id=task_id, status=record.status)
         content = record.error if record.status == task_store.FAILED else record.content
         return A2ATaskResponse(task_id=task_id, status=record.status, content=content)
+
+    # --- Conversation history: the caller's own only (oid from the token) ---
+
+    def _history_unavailable(exc: Exception) -> HTTPException:
+        logger.error("Conversation history unavailable: %s", exc)
+        return HTTPException(status_code=503, detail="History is unavailable. Please try again.")
+
+    @app.get("/conversations")
+    async def list_conversations(
+        window: str = Query(conversation_store.RECENT, pattern="^(recent|older)$"),
+        _gateway: None = Depends(require_gateway),
+        caller: CallerContext = Depends(validate_token),
+    ) -> dict:
+        try:
+            convs = await conversation_store.list_conversations(caller.oid, window)
+        except conversation_store.ConversationStoreError as exc:
+            raise _history_unavailable(exc) from exc
+        return {"conversations": [c.to_api() for c in convs]}
+
+    @app.get("/conversations/{conversation_id}")
+    async def get_conversation(
+        conversation_id: str,
+        _gateway: None = Depends(require_gateway),
+        caller: CallerContext = Depends(validate_token),
+    ) -> dict:
+        try:
+            found = await conversation_store.get_conversation(caller.oid, conversation_id)
+        except conversation_store.ConversationStoreError as exc:
+            raise _history_unavailable(exc) from exc
+        # Someone else's conversation is reported as missing, not forbidden.
+        if found is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        conv, turns = found
+        return {**conv.to_api(), "turns": turns}
+
+    @app.delete("/conversations/{conversation_id}", status_code=204)
+    async def delete_conversation(
+        conversation_id: str,
+        _gateway: None = Depends(require_gateway),
+        caller: CallerContext = Depends(validate_token),
+    ) -> Response:
+        try:
+            deleted = await conversation_store.delete_conversation(caller.oid, conversation_id)
+        except conversation_store.ConversationStoreError as exc:
+            raise _history_unavailable(exc) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        logger.info(
+            "Conversation deleted",
+            extra={"event_category": "conversation", "caller_oid": caller.oid},
+        )
+        return Response(status_code=204)
+
+    @app.delete("/conversations")
+    async def delete_conversations(
+        scope: str = Query(..., pattern="^(recent|all)$"),
+        _gateway: None = Depends(require_gateway),
+        caller: CallerContext = Depends(validate_token),
+    ) -> dict:
+        try:
+            count = await conversation_store.delete_conversations(caller.oid, scope)
+        except conversation_store.ConversationStoreError as exc:
+            raise _history_unavailable(exc) from exc
+        logger.info(
+            "Conversations deleted (%s)",
+            scope,
+            extra={"event_category": "conversation", "caller_oid": caller.oid, "count": count},
+        )
+        return {"deleted": count}
 
     return app

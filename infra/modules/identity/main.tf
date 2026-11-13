@@ -20,6 +20,7 @@ variable "servicebus_supervisor_inbox_id" { type = string }
 # Storage account and table holding asynchronous task state.
 variable "state_storage_id" { type = string }
 variable "task_table_name" { type = string }
+variable "conversation_table_name" { type = string }
 variable "apim_gateway_url" { type = string }
 variable "apim_principal_id" { type = string }
 variable "frontend_redirect_uris" { type = list(string) }
@@ -343,6 +344,14 @@ resource "azurerm_role_assignment" "supervisor_inbox_receive" {
 # Supervisor -> the task state table only (submitted / working / completed).
 resource "azurerm_role_assignment" "supervisor_task_table" {
   scope                = "${var.state_storage_id}/tableServices/default/tables/${var.task_table_name}"
+  role_definition_name = "Storage Table Data Contributor"
+  principal_id         = var.agent_principal_ids["supervisor"]
+}
+
+# Supervisor -> the conversation history table only (write turns, owner-only
+# reads and deletes, the daily purge).
+resource "azurerm_role_assignment" "supervisor_conversation_table" {
+  scope                = "${var.state_storage_id}/tableServices/default/tables/${var.conversation_table_name}"
   role_definition_name = "Storage Table Data Contributor"
   principal_id         = var.agent_principal_ids["supervisor"]
 }

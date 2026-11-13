@@ -588,7 +588,10 @@ class WorkflowOrchestrator:
         Returns a dict with 'results' (name -> content), 'errors' (name -> error)
         and 'denied' (the targets refused by the delegation policy, also in
         'errors'), so the supervisor can tell the user they lack access instead
-        of reporting a failure. Every error is also logged.
+        of reporting a failure. Every error is also logged. 'document_groups'
+        (name -> the ACL groups the reply was built from, None if the
+        specialist did not report them) feeds the reply's labels
+        (igm_shared.labels).
         """
         outcome = await self._fan_out(
             prompt, targets, caller_oid, caller_groups, bearer_token, mcp_token
@@ -635,6 +638,7 @@ class WorkflowOrchestrator:
             # Enforce the delegation policy before anything is published.
             results: dict[str, Any] = {}
             errors: dict[str, Any] = {}
+            document_groups: dict[str, list[str] | None] = {}
             allowed: list[str] = []
             for target in targets:
                 try:
@@ -735,6 +739,10 @@ class WorkflowOrchestrator:
                                 errors[source] = task.payload["error"]
                             else:
                                 results[source] = task.payload.get("content", "")
+                                groups = task.payload.get("document_groups")
+                                document_groups[source] = (
+                                    [str(g) for g in groups] if isinstance(groups, list) else None
+                                )
                             expected.discard(source)
 
                         await consumer.complete_message(sb_msg, session)
@@ -758,6 +766,7 @@ class WorkflowOrchestrator:
             return {
                 "results": results,
                 "errors": errors,
+                "document_groups": document_groups,
                 "session_id": session_id,
             }
 

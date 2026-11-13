@@ -23,6 +23,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from igm_shared import conversation_store
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
@@ -104,17 +105,34 @@ async def handle_inbox_task(task: TaskMessage) -> dict:
     The task's caller fields and MCP token were set by the worker from the
     verified token, not taken from the message body.
     """
-    content = await answer(
+    content, replies = await answer_with_replies(
         str(task.payload.get("prompt", "")),
         caller_oid=task.caller_oid,
         caller_groups=task.caller_groups,
         mcp_token=task.mcp_token,
     )
-    return {"content": content}
+    # Each specialist's own reply, for the conversation history (labelled and
+    # stored separately by the inbox worker, never blended).
+    return {"content": content, "agent_replies": replies}
 
 
 async def answer(prompt: str, *, caller_oid: str, caller_groups: list[str], mcp_token: str) -> str:
     """Route the prompt, fan out to the specialists, and aggregate their answers."""
+    content, _ = await answer_with_replies(
+        prompt, caller_oid=caller_oid, caller_groups=caller_groups, mcp_token=mcp_token
+    )
+    return content
+
+
+async def answer_with_replies(
+    prompt: str, *, caller_oid: str, caller_groups: list[str], mcp_token: str
+) -> tuple[str, list[dict]]:
+    """The final answer, and each specialist's reply with its document groups.
+
+    A reply is {"agent", "question", "content", "document_groups"}; document
+    groups are None when the specialist did not report them (labelled at its
+    maximum sensitivity).
+    """
 
     with tracer.start_as_current_span("supervisor.route") as span:
         span.set_attribute("prompt.length", len(prompt))
@@ -134,14 +152,24 @@ async def answer(prompt: str, *, caller_oid: str, caller_groups: list[str], mcp_
     results = outcome["results"]
     errors = outcome["errors"]
     denied = outcome.get("denied", [])
+    reported = outcome.get("document_groups") or {}
+    replies = [
+        {
+            "agent": name,
+            "question": prompt,
+            "content": str(content),
+            "document_groups": reported.get(name),
+        }
+        for name, content in results.items()
+    ]
 
     if not results:
         if denied:
             reply = _no_access_message(denied)
             if set(errors) - set(denied):
                 reply += " " + GENERIC_FAILURE
-            return reply
-        return GENERIC_FAILURE
+            return reply, replies
+        return GENERIC_FAILURE, replies
 
     # Format answers for aggregation. A denial is described plainly rather than
     # with the policy's wording (group names, internal targets).
@@ -176,23 +204,43 @@ async def answer(prompt: str, *, caller_oid: str, caller_groups: list[str], mcp_
                 },
             ]
         )
-        return final
+        return final, replies
     except Exception as exc:
         # If aggregation fails, return the raw answers
         add_span_attributes({"aggregation.error": str(exc)})
-        return "Here are the results from the specialists:\n\n" + "\n".join(answers)
+        return "Here are the results from the specialists:\n\n" + "\n".join(answers), replies
+
+
+PURGE_FIRST_DELAY_SECONDS = 300
+PURGE_INTERVAL_SECONDS = 24 * 3600
+
+
+async def purge_history_daily() -> None:
+    """Delete conversations past their retention, once a day. Idempotent, so
+    every replica may run it."""
+    await asyncio.sleep(PURGE_FIRST_DELAY_SECONDS)
+    while True:
+        try:
+            count = await conversation_store.purge_expired()
+            logger.info("Conversation history purge: %d deleted", count)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Conversation history purge failed: %s", exc)
+        await asyncio.sleep(PURGE_INTERVAL_SECONDS)
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
-    """Start the inbox worker that answers the requests accepted by POST /a2a/tasks."""
+    """Start the inbox worker that answers the requests accepted by POST /a2a/tasks,
+    and the daily purge of expired conversation history."""
     worker = InboxWorker(handle_inbox_task, agent="supervisor")
     task = asyncio.create_task(worker.start())
+    purge = asyncio.create_task(purge_history_daily())
     try:
         yield
     finally:
         await worker.stop()
         task.cancel()
+        purge.cancel()
 
 
 app = create_agent_app(CARD, _lifespan, accept_tasks=True)

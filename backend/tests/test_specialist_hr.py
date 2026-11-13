@@ -96,6 +96,23 @@ class TestSpecialistHRA2ATasks:
             resp = client.post("/a2a/tasks", json={"message": {"content": "hi"}})
         assert resp.status_code in (404, 405)
 
+    def test_bus_task_reports_the_document_groups_used(self) -> None:
+        self._mock_mcp.call_tool.return_value = {
+            "results": [
+                {"id": "1", "content": "Bands...", "group_ids": ["grp-hr-admins"]},
+                {"id": "2", "content": "PTO...", "group_ids": ["public"]},
+                {"id": "3", "content": "More...", "group_ids": ["grp-hr-admins", "grp-mgr"]},
+            ]
+        }
+        self._mock_aoai.chat.return_value = "Answer"
+
+        result = self._run("Compensation bands?")
+
+        assert result == {
+            "content": "Answer",
+            "document_groups": ["grp-hr-admins", "grp-mgr", "public"],
+        }
+
     def test_bus_task_returns_hr_answer(self) -> None:
         self._mock_mcp.call_tool.return_value = {
             "results": [
@@ -106,7 +123,9 @@ class TestSpecialistHRA2ATasks:
 
         result = self._run("What is the PTO policy?")
 
-        assert result == {"content": "PTO policy allows 20 days per year."}
+        # The search result has no group_ids: unknown, so labelled at HR's
+        # maximum by the supervisor (fail closed).
+        assert result == {"content": "PTO policy allows 20 days per year.", "document_groups": None}
         # The MCP token from the sealed task, and the verified groups for ACL trimming.
         assert self._mcp_cls.call_args.kwargs["bearer_token"] == "mcp-token"
         self._mock_mcp.call_tool.assert_called_once_with(

@@ -36,6 +36,9 @@ variable "kill_switch_state_url" { type = string }
 variable "mcp_server_url" { type = string }
 variable "task_store_endpoint" { type = string }
 variable "task_store_table" { type = string }
+variable "conversation_store_table" { type = string }
+variable "document_group_sensitivity" { type = string }
+variable "agent_label_policy" { type = string }
 variable "supervisor_inbox_subscription" { type = string }
 variable "tags" { type = map(string) }
 
@@ -236,6 +239,19 @@ resource "azurerm_container_app" "agent" {
         value = var.task_store_table
       }
       env {
+        # Conversation history (supervisor), same endpoint as the task store.
+        name  = "CONVERSATION_STORE_TABLE"
+        value = var.conversation_store_table
+      }
+      env {
+        name  = "DOCUMENT_GROUP_SENSITIVITY"
+        value = var.document_group_sensitivity
+      }
+      env {
+        name  = "AGENT_LABEL_POLICY"
+        value = var.agent_label_policy
+      }
+      env {
         # Only the supervisor is internet-reachable; it must also receive APIM's
         # managed identity token so a user token alone cannot bypass APIM.
         name  = "REQUIRE_GATEWAY_TOKEN"
@@ -274,6 +290,13 @@ resource "azurerm_container_app" "agent" {
       latest_revision = true
       percentage      = 100
     }
+  }
+
+  # deploy.yml rolls each app to the commit's image (agents/<app>:<sha>);
+  # Terraform keeps :latest only for the first deploy. Without this, every plan
+  # after a deploy would roll the apps back to :latest.
+  lifecycle {
+    ignore_changes = [template[0].container[0].image]
   }
 }
 
@@ -396,6 +419,13 @@ resource "azurerm_container_app" "mcp" {
       latest_revision = true
       percentage      = 100
     }
+  }
+
+  # deploy.yml rolls each app to the commit's image (agents/<app>:<sha>);
+  # Terraform keeps :latest only for the first deploy. Without this, every plan
+  # after a deploy would roll the apps back to :latest.
+  lifecycle {
+    ignore_changes = [template[0].container[0].image]
   }
 }
 

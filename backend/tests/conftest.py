@@ -43,6 +43,13 @@ def _reset_globals() -> Any:
 
     _store_mod._memory.clear()
 
+    # In-process conversation history, and the cached label configuration
+    import igm_shared.conversation_store as _history_mod
+    import igm_shared.labels as _labels_mod
+
+    _history_mod._memory.clear()
+    _labels_mod.reset_cache()
+
     yield
 
 

@@ -137,6 +137,32 @@ class Settings(BaseModel):
         default_factory=lambda: int(_env("TASK_RESULT_TIMEOUT_SECONDS", "600"))
     )
 
+    # Conversation history (conversation_store.py): a table next to the task
+    # store's, same endpoint. Empty endpoint = in-process store (tests).
+    conversation_store_table: str = Field(
+        default_factory=lambda: _env("CONVERSATION_STORE_TABLE", "conversations")
+    )
+    # Shown in the sidebar (days since the last turn).
+    history_sidebar_days: int = Field(
+        default_factory=lambda: int(_env("HISTORY_SIDEBAR_DAYS", "30"))
+    )
+    # Kept (sidebar + "Older conversations"); purged after this.
+    history_retention_days: int = Field(
+        default_factory=lambda: int(_env("HISTORY_RETENTION_DAYS", "90"))
+    )
+
+    # Labels on stored pieces (labels.py): JSON maps set by Terraform.
+    document_group_sensitivity: str = Field(
+        default_factory=lambda: _env("DOCUMENT_GROUP_SENSITIVITY", "{}")
+    )
+    agent_label_policy: str = Field(
+        default_factory=lambda: _env(
+            "AGENT_LABEL_POLICY",
+            '{"hr": {"default": "confidential", "max": "restricted"},'
+            ' "research": {"default": "general", "max": "general"}}',
+        )
+    )
+
     # Delegation policy: JSON map of specialist -> Entra group object IDs allowed
     # to have work delegated to it. An empty list allows any authenticated caller;
     # a specialist missing from the map is denied. See delegation.py.

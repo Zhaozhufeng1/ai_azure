@@ -15,6 +15,9 @@ variable "document_groups" {
   type = map(object({
     display_name = string
     description  = string
+    # general | confidential | restricted: labels answers built from the
+    # group's documents (igm_shared/labels.py).
+    sensitivity = optional(string, "confidential")
   }))
 }
 
@@ -29,6 +32,11 @@ resource "azuread_group" "documents" {
   prevent_duplicate_names = true
   # Explicit owners; members are managed by infra/access.
   owners = var.entra_owner_ids
+}
+
+# Group object ID -> sensitivity, for the supervisor (DOCUMENT_GROUP_SENSITIVITY).
+output "document_group_sensitivity" {
+  value = jsonencode({ for k, g in azuread_group.documents : g.object_id => var.document_groups[k].sensitivity })
 }
 
 output "document_group_ids" {

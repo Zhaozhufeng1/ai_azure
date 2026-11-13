@@ -35,22 +35,34 @@ vi.mock("../authConfig", () => ({
 
 // Mock the API module
 const mockSendMessage = vi.fn();
+const history = vi.hoisted(() => ({
+  listConversations: vi.fn(),
+  getConversation: vi.fn(),
+  deleteConversation: vi.fn(),
+  clearConversations: vi.fn(),
+}));
 vi.mock("../api", () => ({
+  removeLegacyHistory: vi.fn(),
   useChatApi: () => ({
-    accountKey: "igm-conversations:test",
+    accountKey: "oid-test",
     sendMessage: mockSendMessage,
-    getConversations: () => [],
-    saveConversation: vi.fn(),
-    deleteConversation: vi.fn(),
-    clearConversations: vi.fn(),
+    ...history,
   }),
 }));
+
+function resetHistory() {
+  history.listConversations.mockReset().mockResolvedValue([]);
+  history.getConversation.mockReset().mockResolvedValue(null);
+  history.deleteConversation.mockReset().mockResolvedValue(undefined);
+  history.clearConversations.mockReset().mockResolvedValue(0);
+}
 
 // ── Tests ───────────────────────────────────────────────────────────
 
 describe("App — 5.1 App renders", () => {
   beforeEach(() => {
     sessionStorage.clear();
+    resetHistory();
     vi.clearAllMocks();
   });
 
@@ -82,11 +94,30 @@ describe("App — 5.1 App renders", () => {
     expect(screen.getByText("+ New Chat")).toBeInTheDocument();
     expect(screen.getByText("Sign out")).toBeInTheDocument();
   });
+
+  it("shows the signed-in user's name in the top bar", () => {
+    render(<App />);
+    // The mock account has no display name, so the sign-in name is shown.
+    const name = screen.getByText("test@contoso.com");
+    expect(name.closest("header")).not.toBeNull();
+    expect(name).toHaveAttribute("title", "test@contoso.com");
+  });
+
+  it("puts the send box in the chat column, not under the sidebar", () => {
+    const { container } = render(<App />);
+    const composer = container.querySelector("form.composer");
+    const column = container.querySelector(".chat-column");
+    expect(column).not.toBeNull();
+    expect(column?.contains(composer)).toBe(true);
+    // The sidebar is the column's sibling, so the composer never spans it.
+    expect(container.querySelector(".sidebar")?.contains(composer)).toBe(false);
+  });
 });
 
 describe("App — 5.2 Chat input", () => {
   beforeEach(() => {
     sessionStorage.clear();
+    resetHistory();
     vi.clearAllMocks();
   });
 
@@ -129,6 +160,7 @@ describe("App — 5.2 Chat input", () => {
 describe("App — 5.3 Send message", () => {
   beforeEach(() => {
     sessionStorage.clear();
+    resetHistory();
     vi.clearAllMocks();
   });
 
@@ -193,6 +225,7 @@ describe("App — 5.3 Send message", () => {
 describe("App — 5.6 Markdown rendering", () => {
   beforeEach(() => {
     sessionStorage.clear();
+    resetHistory();
     vi.clearAllMocks();
   });
 
@@ -273,5 +306,96 @@ describe("App — 5.6 Markdown rendering", () => {
       expect(screen.getByText("Item 2")).toBeInTheDocument();
       expect(screen.getByText("Item 3")).toBeInTheDocument();
     });
+  });
+});
+describe("App — server-side history in the sidebar", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetHistory();
+  });
+
+  it("loads the recent window on sign-in", async () => {
+    history.listConversations.mockResolvedValue([
+      { id: "c1", title: "What is PTO?", updatedAt: 1 },
+    ]);
+    render(<App />);
+
+    expect(await screen.findByText("What is PTO?")).toBeInTheDocument();
+    expect(history.listConversations).toHaveBeenCalledWith("recent");
+  });
+
+  it("refreshes the sidebar after an answer", async () => {
+    mockSendMessage.mockResolvedValue({ answer: "20 days.", conversationId: "c-new" });
+    render(<App />);
+    await waitFor(() => expect(history.listConversations).toHaveBeenCalledTimes(1));
+    history.listConversations.mockResolvedValue([{ id: "c-new", title: "PTO?", updatedAt: 2 }]);
+
+    await userEvent.type(screen.getByPlaceholderText(/Ask an HR/), "PTO?");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText("20 days.")).toBeInTheDocument();
+    expect(await screen.findByText("PTO?", { selector: ".conv-title" })).toBeInTheDocument();
+    expect(history.listConversations).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens a conversation from the server", async () => {
+    history.listConversations.mockResolvedValue([{ id: "c1", title: "Old chat", updatedAt: 1 }]);
+    history.getConversation.mockResolvedValue({
+      id: "c1",
+      title: "Old chat",
+      updatedAt: 1,
+      messages: [
+        { role: "user", content: "Earlier question", id: "t1-q" },
+        { role: "assistant", content: "Earlier answer", id: "t1-a" },
+      ],
+    });
+    render(<App />);
+
+    await userEvent.click(await screen.findByText("Old chat"));
+
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+    expect(history.getConversation).toHaveBeenCalledWith("c1");
+  });
+
+  it("shows older conversations (30-90 days) on request", async () => {
+    render(<App />);
+    history.listConversations.mockResolvedValue([{ id: "c9", title: "From last month", updatedAt: 1 }]);
+
+    await userEvent.click(await screen.findByText(/Older conversations \(30–90 days\)/));
+
+    expect(await screen.findByText("From last month")).toBeInTheDocument();
+    expect(history.listConversations).toHaveBeenLastCalledWith("older");
+    expect(screen.getByRole("heading", { name: "Older conversations" })).toBeInTheDocument();
+  });
+
+  it("Clear deletes only the recent window", async () => {
+    history.listConversations.mockResolvedValue([{ id: "c1", title: "Chat", updatedAt: 1 }]);
+    render(<App />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Clear" }));
+
+    expect(history.clearConversations).toHaveBeenCalledWith("recent");
+  });
+
+  it("Forget everything asks first, then deletes all", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    render(<App />);
+
+    confirm.mockReturnValueOnce(false);
+    await userEvent.click(await screen.findByRole("button", { name: "Forget everything" }));
+    expect(history.clearConversations).not.toHaveBeenCalled();
+
+    confirm.mockReturnValueOnce(true);
+    await userEvent.click(screen.getByRole("button", { name: "Forget everything" }));
+    expect(history.clearConversations).toHaveBeenCalledWith("all");
+    confirm.mockRestore();
+  });
+
+  it("shows a message when history is unavailable, and chat still works", async () => {
+    history.listConversations.mockRejectedValue(new Error("down"));
+    render(<App />);
+
+    expect(await screen.findByText("History is unavailable right now.")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Ask an HR/)).toBeEnabled();
   });
 });

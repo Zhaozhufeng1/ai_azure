@@ -161,6 +161,73 @@ class TestSupervisorA2ATasks:
         for call in self._aoai_cls.call_args_list:
             assert call.kwargs == {"managed_identity": True}
 
+    def test_inbox_task_returns_each_specialists_reply(self) -> None:
+        """For the history: each reply separately, with the groups it reported."""
+        import asyncio
+
+        from agents.supervisor.app import handle_inbox_task
+        from igm_shared.message_bus import TaskMessage
+
+        self._mock_aoai.chat.side_effect = ["hr, research", "Combined."]
+        self._mock_orchestrator.fan_out.return_value = {
+            "results": {"hr": "Bands are ...", "research": "Market is ..."},
+            "errors": {},
+            "document_groups": {"hr": ["grp-hr-admins"], "research": []},
+            "session_id": "s",
+        }
+        task = TaskMessage(
+            task_id="t",
+            session_id="s",
+            source="apim",
+            target="supervisor",
+            message_type="request",
+            payload={"prompt": "Bands vs market?"},
+        )
+
+        result = asyncio.run(handle_inbox_task(task))
+
+        assert result["content"] == "Combined."
+        assert result["agent_replies"] == [
+            {
+                "agent": "hr",
+                "question": "Bands vs market?",
+                "content": "Bands are ...",
+                "document_groups": ["grp-hr-admins"],
+            },
+            {
+                "agent": "research",
+                "question": "Bands vs market?",
+                "content": "Market is ...",
+                "document_groups": [],
+            },
+        ]
+
+    def test_unreported_groups_stay_unknown(self) -> None:
+        """A specialist that reported no groups is passed on as None (fail closed)."""
+        import asyncio
+
+        from agents.supervisor.app import handle_inbox_task
+        from igm_shared.message_bus import TaskMessage
+
+        self._mock_aoai.chat.side_effect = ["hr", "Combined."]
+        self._mock_orchestrator.fan_out.return_value = {
+            "results": {"hr": "Answer"},
+            "errors": {},
+            "session_id": "s",
+        }
+        task = TaskMessage(
+            task_id="t",
+            session_id="s",
+            source="apim",
+            target="supervisor",
+            message_type="request",
+            payload={"prompt": "Q"},
+        )
+
+        result = asyncio.run(handle_inbox_task(task))
+
+        assert result["agent_replies"][0]["document_groups"] is None
+
     def test_a2a_tasks_defaults_to_hr_on_routing_failure(self) -> None:
         self._mock_aoai.chat.side_effect = [
             Exception("LLM unavailable"),  # Routing fails

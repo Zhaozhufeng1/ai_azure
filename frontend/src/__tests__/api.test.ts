@@ -1,19 +1,17 @@
 /**
  * Phase 5.4 — Conversation history (api.ts)
  *
- * Tests for the useChatApi hook's conversation persistence layer.
- * We test the storage logic (getConversations, saveConversation,
- * deleteConversation, clearConversations) by mocking the MSAL hooks
- * and sessionStorage.
+ * History is kept on the server, per user (GET/DELETE {apiBaseUrl}/conversations):
+ * these tests check the requests the hook makes (bearer token, window, scope)
+ * and how responses become sidebar items and chat messages. Isolation between
+ * users is enforced by the server (backend/tests/test_conversation_history.py).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { renderHook, act } from "@testing-library/react";
-import { useChatApi, Conversation, conversationsKey } from "../api";
+import { renderHook } from "@testing-library/react";
+import { removeLegacyHistory, turnsToMessages, useChatApi } from "../api";
 
 // ── Mock @azure/msal-react ──────────────────────────────────────────
-// The signed-in account; tests switch it to sign in as someone else.
 const USER_A = { homeAccountId: "oid-a.tid", username: "a@contoso.com" };
-const USER_B = { homeAccountId: "oid-b.tid", username: "b@contoso.com" };
 const msal = vi.hoisted(() => ({ accounts: [] as object[] }));
 
 vi.mock("@azure/msal-react", () => ({
@@ -31,175 +29,137 @@ vi.mock("../authConfig", () => ({
   apiBaseUrl: "/supervisor",
 }));
 
-// ── Helpers ─────────────────────────────────────────────────────────
-
-const KEY_A = "igm-conversations:oid-a.tid";
-
-function seedStorage(convs: Conversation[], key = KEY_A) {
-  sessionStorage.setItem(key, JSON.stringify(convs));
+function json(status: number, body?: unknown): Response {
+  return new Response(body === undefined ? null : JSON.stringify(body), { status });
 }
 
-function readStorage(key = KEY_A): Conversation[] {
-  try {
-    return JSON.parse(sessionStorage.getItem(key) || "[]");
-  } catch {
-    return [];
-  }
-}
-
-const sampleConv: Conversation = {
-  id: "conv-1",
-  title: "What is PTO?",
-  messages: [
-    { role: "user", content: "What is PTO?", id: "m1" },
-    { role: "assistant", content: "PTO stands for Paid Time Off.", id: "m2" },
-  ],
-  updatedAt: "2025-01-01T00:00:00.000Z",
-};
-
-// ── Tests ───────────────────────────────────────────────────────────
-
-describe("useChatApi — conversation storage", () => {
+describe("useChatApi — server-side history", () => {
   beforeEach(() => {
-    sessionStorage.clear();
     msal.accounts.splice(0, msal.accounts.length, USER_A);
   });
 
-  it("getConversations returns empty array when no data", () => {
-    const { result } = renderHook(() => useChatApi());
-    expect(result.current.getConversations()).toEqual([]);
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
-  it("saveConversation persists a new conversation", () => {
+  it("exposes the signed-in account, to reload the sidebar on a user change", () => {
     const { result } = renderHook(() => useChatApi());
-
-    act(() => {
-      result.current.saveConversation(sampleConv);
-    });
-
-    const stored = readStorage();
-    expect(stored).toHaveLength(1);
-    expect(stored[0].id).toBe("conv-1");
-    expect(stored[0].title).toBe("What is PTO?");
+    expect(result.current.accountKey).toBe("oid-a.tid");
   });
 
-  it("saveConversation updates an existing conversation", () => {
-    seedStorage([sampleConv]);
+  it("lists the recent window with the user's token", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      json(200, {
+        conversations: [{ id: "c1", title: "What is PTO?", updatedAt: 1700000000, turnCount: 2 }],
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
     const { result } = renderHook(() => useChatApi());
 
-    const updated: Conversation = {
-      ...sampleConv,
-      title: "Updated title",
-      messages: [
-        ...sampleConv.messages,
-        { role: "assistant", content: "More info", id: "m3" },
-      ],
-    };
+    const convs = await result.current.listConversations();
 
-    act(() => {
-      result.current.saveConversation(updated);
-    });
-
-    const stored = readStorage();
-    expect(stored).toHaveLength(1);
-    expect(stored[0].title).toBe("Updated title");
-    expect(stored[0].messages).toHaveLength(3);
+    expect(convs).toEqual([{ id: "c1", title: "What is PTO?", updatedAt: 1700000000 }]);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/supervisor/conversations?window=recent");
+    expect(init.headers.Authorization).toBe("Bearer mock-token");
   });
 
-  it("getConversations returns stored conversations", () => {
-    seedStorage([sampleConv]);
-    const { result } = renderHook(() => useChatApi());
-    const convs = result.current.getConversations();
-    expect(convs).toHaveLength(1);
-    expect(convs[0].id).toBe("conv-1");
-  });
-
-  it("deleteConversation removes a conversation by id", () => {
-    seedStorage([sampleConv, { ...sampleConv, id: "conv-2", title: "Second" }]);
+  it("lists older conversations", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, { conversations: [] }));
+    vi.stubGlobal("fetch", fetchMock);
     const { result } = renderHook(() => useChatApi());
 
-    act(() => {
-      result.current.deleteConversation("conv-1");
-    });
+    await result.current.listConversations("older");
 
-    const stored = readStorage();
-    expect(stored).toHaveLength(1);
-    expect(stored[0].id).toBe("conv-2");
+    expect(fetchMock.mock.calls[0][0]).toBe("/supervisor/conversations?window=older");
   });
 
-  it("clearConversations removes all data", () => {
-    seedStorage([sampleConv]);
+  it("opens a conversation as chat messages", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        json(200, {
+          id: "c1",
+          title: "T",
+          updatedAt: 1,
+          turns: [{ turnId: "t1", acceptedAt: 1, prompt: "Q1", answer: "A1" }],
+        })
+      )
+    );
     const { result } = renderHook(() => useChatApi());
 
-    act(() => {
-      result.current.clearConversations();
-    });
+    const conv = await result.current.getConversation("c1");
 
-    expect(readStorage()).toEqual([]);
-    expect(result.current.getConversations()).toEqual([]);
+    expect(conv?.messages).toEqual([
+      { role: "user", content: "Q1", id: "t1-q" },
+      { role: "assistant", content: "A1", id: "t1-a" },
+    ]);
   });
 
-  it("handles corrupt sessionStorage gracefully", () => {
-    sessionStorage.setItem(KEY_A, "not-json");
-    const { result } = renderHook(() => useChatApi());
-    expect(result.current.getConversations()).toEqual([]);
-  });
-});
-
-describe("useChatApi — history is per user", () => {
-  beforeEach(() => {
-    sessionStorage.clear();
-    msal.accounts.splice(0, msal.accounts.length, USER_A);
-  });
-
-  it("keys the history by the account", () => {
-    expect(conversationsKey(USER_A)).toBe(KEY_A);
-    expect(conversationsKey(undefined)).toBeNull();
-    const { result } = renderHook(() => useChatApi());
-    expect(result.current.accountKey).toBe(KEY_A);
-  });
-
-  it("another user in the same tab does not see the first user's history", () => {
-    const { result: a } = renderHook(() => useChatApi());
-    act(() => a.current.saveConversation(sampleConv));
-
-    msal.accounts.splice(0, msal.accounts.length, USER_B);
-    const { result: b } = renderHook(() => useChatApi());
-    expect(b.current.getConversations()).toEqual([]);
-
-    act(() => b.current.saveConversation({ ...sampleConv, id: "conv-b", title: "B's" }));
-    expect(b.current.getConversations().map((c) => c.id)).toEqual(["conv-b"]);
-    // A's history is unchanged.
-    expect(readStorage(KEY_A).map((c) => c.id)).toEqual(["conv-1"]);
-  });
-
-  it("clearConversations clears only the signed-in user's history", () => {
-    seedStorage([sampleConv], KEY_A);
-    seedStorage([{ ...sampleConv, id: "conv-b" }], "igm-conversations:oid-b.tid");
-    msal.accounts.splice(0, msal.accounts.length, USER_B);
+  it("returns null for a conversation that is not the user's (404)", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(404, { detail: "Conversation not found" })));
     const { result } = renderHook(() => useChatApi());
 
-    act(() => result.current.clearConversations());
-
-    expect(sessionStorage.getItem("igm-conversations:oid-b.tid")).toBeNull();
-    expect(readStorage(KEY_A)).toHaveLength(1);
+    expect(await result.current.getConversation("someone-elses")).toBeNull();
   });
 
-  it("removes the old history shared by every user", () => {
-    sessionStorage.setItem("igm-conversations", JSON.stringify([sampleConv]));
+  it("deletes one conversation", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(204));
+    vi.stubGlobal("fetch", fetchMock);
     const { result } = renderHook(() => useChatApi());
-    expect(result.current.getConversations()).toEqual([]);
+
+    await result.current.deleteConversation("c 1");
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/supervisor/conversations/c%201");
+    expect(init.method).toBe("DELETE");
+  });
+
+  it("Clear deletes the recent window; Forget everything deletes all", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json(200, { deleted: 2 }))
+      .mockResolvedValueOnce(json(200, { deleted: 5 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useChatApi());
+
+    expect(await result.current.clearConversations("recent")).toBe(2);
+    expect(await result.current.clearConversations("all")).toBe(5);
+    expect(fetchMock.mock.calls[0][0]).toBe("/supervisor/conversations?scope=recent");
+    expect(fetchMock.mock.calls[1][0]).toBe("/supervisor/conversations?scope=all");
+  });
+
+  it("raises the server's message when history is unavailable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(json(503, { detail: "History is unavailable. Please try again." }))
+    );
+    const { result } = renderHook(() => useChatApi());
+
+    await expect(result.current.listConversations()).rejects.toThrow("History is unavailable");
+  });
+
+  it("turnsToMessages keeps the turn order", () => {
+    const msgs = turnsToMessages([
+      { turnId: "a", acceptedAt: 1, prompt: "1", answer: "2" },
+      { turnId: "b", acceptedAt: 2, prompt: "3", answer: "4" },
+    ]);
+    expect(msgs.map((m) => m.content)).toEqual(["1", "2", "3", "4"]);
+  });
+
+  it("removes the old per-tab history from the browser", () => {
+    sessionStorage.setItem("igm-conversations", "[]");
+    sessionStorage.setItem("igm-conversations:oid-a.tid", "[]");
+    sessionStorage.setItem("msal.token", "keep");
+
+    removeLegacyHistory();
+
     expect(sessionStorage.getItem("igm-conversations")).toBeNull();
-  });
-
-  it("shows and stores nothing when nobody is signed in", () => {
-    msal.accounts.splice(0, msal.accounts.length);
-    const { result } = renderHook(() => useChatApi());
-    act(() => result.current.saveConversation(sampleConv));
-    expect(result.current.getConversations()).toEqual([]);
-    expect(sessionStorage.length).toBe(0);
+    expect(sessionStorage.getItem("igm-conversations:oid-a.tid")).toBeNull();
+    expect(sessionStorage.getItem("msal.token")).toBe("keep");
   });
 });
+
 // ── Asynchronous requests: POST 202, then poll GET /a2a/tasks/{id} ──
 
 function jsonResponse(status: number, body: unknown, retryAfter?: string): Response {
