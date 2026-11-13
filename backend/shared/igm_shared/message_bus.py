@@ -578,8 +578,12 @@ class WorkflowOrchestrator:
         caller_groups: list[str] | None = None,
         bearer_token: str = "",
         mcp_token: str = "",
+        prompts: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Fan out a task to multiple specialists and collect results.
+
+        `prompts` (target -> question) gives a specialist its own question (its
+        rewrite from the context it may receive); others get `prompt`.
 
         Pass either the user's `bearer_token` (exchanged here for an MCP token)
         or an `mcp_token` already obtained by OBO (the inbox worker's case: the
@@ -594,7 +598,7 @@ class WorkflowOrchestrator:
         (igm_shared.labels).
         """
         outcome = await self._fan_out(
-            prompt, targets, caller_oid, caller_groups, bearer_token, mcp_token
+            prompt, targets, caller_oid, caller_groups, bearer_token, mcp_token, prompts
         )
         outcome["denied"] = sorted(
             t for t, e in outcome["errors"].items() if str(e).startswith(DELEGATION_DENIED_PREFIX)
@@ -620,6 +624,7 @@ class WorkflowOrchestrator:
         caller_groups: list[str] | None,
         bearer_token: str,
         mcp_token: str = "",
+        prompts: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         # If Service Bus is not configured, return empty results
         has_fqns = self._settings.servicebus_fully_qualified_namespace
@@ -694,7 +699,10 @@ class WorkflowOrchestrator:
                         source="supervisor",
                         target=target,
                         message_type="request",
-                        payload={"prompt": prompt, "mcp_token": sealed[target]},
+                        payload={
+                            "prompt": (prompts or {}).get(target) or prompt,
+                            "mcp_token": sealed[target],
+                        },
                         caller_oid=caller_oid,
                         caller_groups=caller_groups or [],
                         parent_task_id=parent_task_id,

@@ -9,6 +9,7 @@ variable "mcp_image" { type = string }
 variable "apim_base_url" { type = string }
 variable "search_endpoint" { type = string }
 variable "search_index_name" { type = string }
+variable "memory_index_name" { type = string }
 variable "chat_deployment" { type = string }
 variable "embedding_deployment" { type = string }
 variable "aoai_api_version" { type = string }
@@ -28,6 +29,7 @@ variable "servicebus_fully_qualified_namespace" { type = string }
 variable "servicebus_topic_name" { type = string }
 variable "delegation_policy" { type = string }
 variable "key_vault_secret_policy" { type = string }
+variable "outbound_terms_secret" { type = string }
 variable "task_token_keys" { type = string }
 variable "vnet_id" { type = string }
 variable "subnet_container_apps_id" { type = string }
@@ -252,6 +254,16 @@ resource "azurerm_container_app" "agent" {
         value = var.agent_label_policy
       }
       env {
+        # Long-term memory (supervisor): the memory index, through the APIM
+        # /search facade. Empty for the specialists (they search through MCP).
+        name  = "SEARCH_ENDPOINT"
+        value = each.key == "supervisor" ? var.search_endpoint : ""
+      }
+      env {
+        name  = "MEMORY_INDEX_NAME"
+        value = var.memory_index_name
+      }
+      env {
         # Only the supervisor is internet-reachable; it must also receive APIM's
         # managed identity token so a user token alone cannot bypass APIM.
         name  = "REQUIRE_GATEWAY_TOKEN"
@@ -389,6 +401,11 @@ resource "azurerm_container_app" "mcp" {
       env {
         name  = "KEY_VAULT_SECRET_POLICY"
         value = var.key_vault_secret_policy
+      }
+      env {
+        # Outbound check on web_search: the restricted-term list's secret.
+        name  = "OUTBOUND_TERMS_SECRET"
+        value = var.outbound_terms_secret
       }
       env {
         # Kill switch identity (agent_id "mcp").

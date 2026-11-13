@@ -23,6 +23,7 @@ only this agent's identity can unwrap it (see task_token.py).
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import uuid
@@ -30,7 +31,7 @@ from typing import Any
 
 from igm_kill_switch import KillSwitchEngaged
 
-from . import conversation_store, labels, task_store
+from . import context, conversation_store, labels, task_store
 from .auth import CallerContext, verify_token
 from .config import get_settings
 from .content_safety import format_categories, moderate_text
@@ -182,7 +183,13 @@ class InboxWorker(AgentWorker):
             )
             return {"content": CENSORED_ANSWER, "outcome": "censored_output"}
         replies = await _moderated_replies(task, result.get("agent_replies") or [])
-        return {"content": content, "outcome": "completed", "agent_replies": replies}
+        return {
+            "content": content,
+            "outcome": "completed",
+            "agent_replies": replies,
+            "context_labels": result.get("context_labels"),
+            "memories": [str(m) for m in result.get("memories") or []][:10],
+        }
 
     async def _reply(self, task: TaskMessage, session_id: str, payload: dict[str, Any]) -> None:
         """Store the result and close the turn (instead of a reply message)."""
@@ -193,7 +200,11 @@ class InboxWorker(AgentWorker):
             user_error = KILLED_MESSAGE if outcome == "killed" else GENERIC_FAILURE
             changes = {"status": task_store.FAILED, "error": user_error}
         else:
-            changes = {"status": task_store.COMPLETED, "content": str(payload.get("content", ""))}
+            changes = {
+                "status": task_store.COMPLETED,
+                "content": str(payload.get("content", "")),
+                "memories": json.dumps(payload.get("memories") or []),
+            }
 
         accepted_at = float(task.payload.get("accepted_at") or time.time())
         bound_conversation, bound_turn = current_turn()
@@ -215,6 +226,16 @@ class InboxWorker(AgentWorker):
                 task_id=task.task_id, caller_oid=task.caller_oid, **changes
             )
             await task_store.save(record)
+
+        # Refresh the per-agent summaries of this conversation (context for
+        # the user's other conversations). After "completed": not on the
+        # answer's path. Never raises.
+        if outcome == "completed" and payload.get("agent_replies"):
+            await context.update_summaries(
+                task.caller_oid,
+                str(task.payload.get("conversation_id") or bound_conversation),
+                [str(r.get("agent")) for r in payload["agent_replies"] if r.get("agent")],
+            )
 
         record_turn_completed(
             str(task.payload.get("conversation_id") or bound_conversation),
@@ -272,17 +293,28 @@ async def _record_history(
     if not conversation_store.valid_id(conversation_id) or not task.caller_oid:
         logger.info("Task %s not added to history (no conversation)", task.task_id)
         return
+    context_labels = _labels_from(payload.get("context_labels"), labels.USER)
     replies = [
         conversation_store.AgentReply(
             agent=str(r["agent"]),
             question=str(r.get("question", "")),
             content=str(r.get("content", "")),
-            labels=labels.label_reply(str(r["agent"]), r.get("document_groups")),
+            # The reply's own labels, and those of the context its question
+            # was rewritten from (taint).
+            labels=labels.combine(
+                str(r["agent"]),
+                [
+                    labels.label_reply(str(r["agent"]), r.get("document_groups")),
+                    _labels_from(r.get("question_labels"), str(r["agent"])),
+                ],
+            ),
         )
         for r in payload.get("agent_replies") or []
     ]
-    # The combined answer is built from every reply: it carries their union.
-    answer_labels = labels.combine("supervisor", [r.labels for r in replies])
+    # The combined answer is built from every reply and the aggregation's
+    # context: it carries their union. So does the prompt (the turn's labels).
+    answer_labels = labels.combine("supervisor", [r.labels for r in replies] + [context_labels])
+    prompt_labels = labels.combine(labels.USER, [answer_labels])
     try:
         await conversation_store.record_turn(
             oid=task.caller_oid,
@@ -293,6 +325,21 @@ async def _record_history(
             answer=str(payload.get("content", "")),
             answer_labels=answer_labels,
             replies=replies,
+            prompt_labels=prompt_labels,
+            memories=[str(m) for m in payload.get("memories") or []],
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Task %s not added to history: %s", task.task_id, exc)
+
+
+def _labels_from(value: Any, source_agent: str) -> labels.Labels:
+    """Labels sent by the handler (a dict); general when absent, restricted when garbled."""
+    if value is None:
+        return labels.Labels(source_agent)
+    if not isinstance(value, dict) or not isinstance(value.get("document_groups", []), list):
+        return labels.Labels(source_agent, sensitivity=labels.RESTRICTED)
+    return labels.Labels(
+        source_agent=source_agent,
+        document_groups=tuple(str(g) for g in value.get("document_groups") or []),
+        sensitivity=labels.highest([str(value.get("sensitivity") or labels.RESTRICTED)]),
+    )

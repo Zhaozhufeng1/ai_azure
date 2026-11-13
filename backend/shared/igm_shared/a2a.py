@@ -50,6 +50,8 @@ class A2ATaskResponse(BaseModel):
     task_id: str
     status: str = "completed"
     content: str = ""
+    # The memory items of older conversations the answer drew on (opt-in).
+    memories: list[str] = []
 
 
 class A2AClient:

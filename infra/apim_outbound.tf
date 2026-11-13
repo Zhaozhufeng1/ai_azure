@@ -61,7 +61,8 @@ locals {
       display  = "AI Search (outbound)"
       backend  = trimsuffix(module.search.search_endpoint, "/")
       audience = local.azure_audiences.search
-      callers  = [local.mcp_client_id]
+      # MCP: the documents index. Supervisor: the long-term memory index.
+      callers = [local.mcp_client_id, local.agent_client_ids["supervisor"]]
     }
     foundry = {
       display  = "Foundry web search agent (outbound)"

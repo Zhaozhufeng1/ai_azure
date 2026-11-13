@@ -106,7 +106,7 @@ async def call_tool(
         if call.name == "ai_search":
             result = await ai_search.run(call.arguments, caller_groups=groups)
         elif call.name == "web_search":
-            result = await web_search.run(call.arguments)
+            result = await web_search.run(call.arguments, caller_oid=caller.oid)
         elif call.name == "key_vault":
             result = await key_vault.run(
                 call.arguments, caller_oid=caller.oid, caller_groups=groups

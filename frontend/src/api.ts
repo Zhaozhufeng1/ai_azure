@@ -1,7 +1,13 @@
 import { useMsal } from "@azure/msal-react";
 import { apiBaseUrl, loginRequest } from "./authConfig";
 
-export type Message = { role: "user" | "assistant"; content: string; id: string };
+export type Message = {
+  role: "user" | "assistant";
+  content: string;
+  id: string;
+  /** Assistant messages: the memories of older conversations the answer drew on. */
+  memories?: string[];
+};
 /** A conversation in the sidebar (GET /conversations). Times are epoch seconds. */
 export type ConversationSummary = { id: string; title: string; updatedAt: number };
 /** A conversation with its messages (GET /conversations/{id}). */
@@ -12,7 +18,13 @@ export type HistoryWindow = "recent" | "older";
 /** recent = "Clear" (the sidebar's); all = "Forget everything". */
 export type ClearScope = "recent" | "all";
 
-type TurnResponse = { turnId: string; acceptedAt: number; prompt: string; answer: string };
+type TurnResponse = {
+  turnId: string;
+  acceptedAt: number;
+  prompt: string;
+  answer: string;
+  memories?: string[];
+};
 
 // The old browser-only history (per tab); no longer used, removed on load.
 const LEGACY_PREFIX = "igm-conversations";
@@ -34,7 +46,12 @@ export function removeLegacyHistory() {
 export function turnsToMessages(turns: TurnResponse[]): Message[] {
   return turns.flatMap((t) => [
     { role: "user" as const, content: t.prompt, id: `${t.turnId}-q` },
-    { role: "assistant" as const, content: t.answer, id: `${t.turnId}-a` },
+    {
+      role: "assistant" as const,
+      content: t.answer,
+      id: `${t.turnId}-a`,
+      ...(t.memories && t.memories.length ? { memories: t.memories } : {}),
+    },
   ]);
 }
 
@@ -43,7 +60,11 @@ type TaskResponse = {
   task_id: string;
   status: "submitted" | "working" | "completed" | "failed";
   content: string;
+  memories?: string[];
 };
+
+/** The answer to one message. */
+export type Answer = { answer: string; conversationId: string; memories: string[] };
 
 const DEFAULT_POLL_DELAY_MS = 2000;
 const MAX_POLL_DELAY_MS = 5000;
@@ -73,11 +94,11 @@ async function errorDetail(res: Response): Promise<string> {
 }
 
 /** The answer of a finished task; a failed task's message becomes an error. */
-function finish(task: TaskResponse, conversationId: string): { answer: string; conversationId: string } {
+function finish(task: TaskResponse, conversationId: string): Answer {
   if (task.status === "failed") {
     throw new Error(task.content || "The request failed. Please try again.");
   }
-  return { answer: task.content, conversationId };
+  return { answer: task.content, conversationId, memories: task.memories || [] };
 }
 
 /** Acquire an access token and call the supervisor agent through APIM. */
@@ -98,7 +119,7 @@ export function useChatApi() {
   async function sendMessage(
     prompt: string,
     conversationId?: string
-  ): Promise<{ answer: string; conversationId: string }> {
+  ): Promise<Answer> {
     const token = await getToken();
     const taskId = crypto.randomUUID();
     const convId = conversationId || crypto.randomUUID();
@@ -204,9 +225,35 @@ export function useChatApi() {
     return Number(data.deleted || 0);
   }
 
+  /** Long-term memory (opt-in, off by default): is it on for this user? */
+  async function getMemorySetting(): Promise<boolean> {
+    const token = await getToken();
+    const res = await fetch(`${apiBaseUrl}/memory/settings`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw new Error(await errorDetail(res));
+    const data = await res.json();
+    return Boolean(data.enabled);
+  }
+
+  /** Turn memory on or off (off deletes the user's memories). */
+  async function setMemorySetting(enabled: boolean): Promise<boolean> {
+    const token = await getToken();
+    const res = await fetch(`${apiBaseUrl}/memory/settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ enabled }),
+    });
+    if (!res.ok) throw new Error(await errorDetail(res));
+    const data = await res.json();
+    return Boolean(data.enabled);
+  }
+
   return {
     accountKey,
     sendMessage,
+    getMemorySetting,
+    setMemorySetting,
     listConversations,
     getConversation,
     deleteConversation,

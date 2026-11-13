@@ -20,9 +20,21 @@ their document groups and the highest sensitivity (`combine`).
 Configuration (Terraform):
   DOCUMENT_GROUP_SENSITIVITY  JSON: group object ID -> sensitivity. A group
                               missing from the map is "confidential".
-  AGENT_LABEL_POLICY          JSON: agent -> {"default": ..., "max": ...}.
-                              An agent missing from the map is
-                              default "confidential", max "restricted".
+  AGENT_LABEL_POLICY          JSON: agent -> {"default", "max", "group",
+                              "accepts", "egress"} (the agent registry, plan
+                              1.3). An agent missing from the map, or a field
+                              missing from an entry, fails closed: default
+                              "confidential", max "restricted" (labelling its
+                              output), group = its name, accepts only its own
+                              group, egress "external" (receives general
+                              pieces only).
+
+The rule (plan 1.4, `may_receive`): a piece may go to a destination if the
+caller is currently in every group of the piece, the piece's source group is
+accepted by the destination (or the piece is general), and the piece's
+sensitivity is within the destination's maximum (external egress: general
+only). The piece's owner is checked by the store: only the caller's partition
+is ever read.
 """
 
 from __future__ import annotations
@@ -45,6 +57,18 @@ LEVELS = (GENERAL, CONFIDENTIAL, RESTRICTED)
 
 # The ACL value of documents every signed-in user may read (ingestion).
 PUBLIC_GROUP = "public"
+
+INTERNAL = "internal"
+EXTERNAL = "external"
+
+# The supervisor's aggregation: inside the tenant, answers this user only, so
+# it may use every piece the user can currently see (plan 1.4).
+AGGREGATION = "supervisor"
+# The user's own prompts. A prompt carries the labels of its turn (the
+# context its rewrite drew on and the replies it got), which may mix agent
+# groups: so a prompt that is not general goes to the aggregation only. Each
+# agent still sees the questions it was asked (on its own reply pieces).
+USER = "user"
 
 _UNKNOWN_AGENT = {"default": CONFIDENTIAL, "max": RESTRICTED}
 
@@ -115,6 +139,62 @@ def agent_policy(agent: str) -> dict[str, str]:
         "default": str(entry.get("default", _UNKNOWN_AGENT["default"])),
         "max": str(entry.get("max", _UNKNOWN_AGENT["max"])),
     }
+
+
+@dataclass(frozen=True)
+class Destination:
+    """Where context may be sent: an agent's registry attributes (plan 1.3)."""
+
+    name: str
+    group: str
+    accepts: tuple[str, ...]
+    egress: str
+    max_sensitivity: str
+
+    @property
+    def external(self) -> bool:
+        return self.egress != INTERNAL
+
+
+def destination(agent: str) -> Destination:
+    """The registry entry of `agent` as a destination (fail closed when unknown)."""
+    if agent == AGGREGATION:
+        return Destination(AGGREGATION, AGGREGATION, ("*",), INTERNAL, RESTRICTED)
+    entry = _agent_policy().get(agent, {})
+    accepts = entry.get("accepts")
+    group = str(entry.get("group") or agent)
+    return Destination(
+        name=agent,
+        group=group,
+        accepts=tuple(str(a) for a in accepts) if isinstance(accepts, list) else (group,),
+        egress=INTERNAL if entry.get("egress") == INTERNAL else EXTERNAL,
+        max_sensitivity=str(entry.get("max", _UNKNOWN_AGENT["max"])),
+    )
+
+
+def group_of(agent: str) -> str:
+    """The agent group of a piece's source agent."""
+    if agent in (AGGREGATION, USER):
+        return agent
+    return destination(agent).group
+
+
+def may_send(piece: Labels, dest: Destination) -> bool:
+    """`piece`'s sensitivity is within what `dest` may receive."""
+    ceiling = GENERAL if dest.external else dest.max_sensitivity
+    return _level(piece.sensitivity) <= _level(ceiling) and piece.sensitivity in LEVELS
+
+
+def may_receive(piece: Labels, dest: Destination, caller_groups: Iterable[str]) -> bool:
+    """The rule (plan 1.4): may `piece`, the caller's own, go to `dest` now?"""
+    current = set(caller_groups or [])
+    if not set(piece.document_groups) <= current:
+        return False  # access checked now, not when the piece was saved
+    if not may_send(piece, dest):
+        return False
+    if piece.sensitivity == GENERAL:
+        return True
+    return "*" in dest.accepts or group_of(piece.source_agent) in dest.accepts
 
 
 def label_reply(agent: str, document_groups: Iterable[str] | None) -> Labels:

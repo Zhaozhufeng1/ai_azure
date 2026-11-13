@@ -7,6 +7,7 @@ variable "mcp_principal_id" { type = string }
 variable "openai_account_id" { type = string }
 variable "search_service_id" { type = string }
 variable "search_index_name" { type = string }
+variable "memory_index_name" { type = string }
 variable "key_vault_id" { type = string }
 # Secrets named in KEY_VAULT_SECRET_POLICY: the only ones MCP may read.
 variable "key_vault_secret_names" { type = list(string) }
@@ -353,6 +354,15 @@ resource "azurerm_role_assignment" "supervisor_task_table" {
 resource "azurerm_role_assignment" "supervisor_conversation_table" {
   scope                = "${var.state_storage_id}/tableServices/default/tables/${var.conversation_table_name}"
   role_definition_name = "Storage Table Data Contributor"
+  principal_id         = var.agent_principal_ids["supervisor"]
+}
+
+# Supervisor -> the long-term memory index only (write items, filtered
+# retrieval, deletes). The index is created by ingestion (`ingest.py
+# --create-index`); the role is scoped to its name, not the service.
+resource "azurerm_role_assignment" "supervisor_memory_index" {
+  scope                = "${var.search_service_id}/indexes/${var.memory_index_name}"
+  role_definition_name = "Search Index Data Contributor"
   principal_id         = var.agent_principal_ids["supervisor"]
 }
 

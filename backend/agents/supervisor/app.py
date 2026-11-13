@@ -4,6 +4,9 @@
   /a2a/tasks queues it on Service Bus and returns 202; GET /a2a/tasks/{id}
   returns the answer (igm_shared.agent_app, task_intake).
 - Its inbox worker takes the queued request off the supervisor-inbox subscription.
+- Builds short-term context per destination from the caller's own labelled
+  history (igm_shared.context): each specialist, and the aggregation, gets
+  its own standalone rewrite of the message, from the pieces it may receive.
 - Uses the LLM to decide which specialist(s) to delegate to.
 - Fans out tasks to specialists via Azure Service Bus (async, decoupled).
 - Collects replies asynchronously using session-based correlation.
@@ -23,14 +26,16 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from igm_shared import conversation_store
+from igm_shared import context, conversation_store, memory_builder
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
 from igm_shared.config import get_settings
+from igm_shared.labels import AGGREGATION, USER, Labels, destination, may_send
 from igm_shared.message_bus import TaskMessage, WorkflowOrchestrator
 from igm_shared.task_intake import InboxWorker
-from igm_shared.telemetry import add_span_attributes, get_tracer
+from igm_shared.telemetry import add_span_attributes, get_tracer, security_event
+from igm_shared.turn_context import current_turn
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -105,15 +110,24 @@ async def handle_inbox_task(task: TaskMessage) -> dict:
     The task's caller fields and MCP token were set by the worker from the
     verified token, not taken from the message body.
     """
-    content, replies = await answer_with_replies(
+    conversation_id = str(task.payload.get("conversation_id") or current_turn()[0])
+    content, replies, context_labels, memories = await answer_with_memory(
         str(task.payload.get("prompt", "")),
         caller_oid=task.caller_oid,
         caller_groups=task.caller_groups,
         mcp_token=task.mcp_token,
+        conversation_id=conversation_id,
     )
     # Each specialist's own reply, for the conversation history (labelled and
-    # stored separately by the inbox worker, never blended).
-    return {"content": content, "agent_replies": replies}
+    # stored separately by the inbox worker, never blended), and the labels of
+    # the context the answer drew on (taint), and the memory items it used
+    # (shown to the user).
+    return {
+        "content": content,
+        "agent_replies": replies,
+        "context_labels": context_labels.to_dict(),
+        "memories": memories,
+    }
 
 
 async def answer(prompt: str, *, caller_oid: str, caller_groups: list[str], mcp_token: str) -> str:
@@ -127,17 +141,98 @@ async def answer(prompt: str, *, caller_oid: str, caller_groups: list[str], mcp_
 async def answer_with_replies(
     prompt: str, *, caller_oid: str, caller_groups: list[str], mcp_token: str
 ) -> tuple[str, list[dict]]:
-    """The final answer, and each specialist's reply with its document groups.
+    """The answer without conversation context, and each specialist's reply."""
+    content, replies, _ = await answer_with_context(
+        prompt, caller_oid=caller_oid, caller_groups=caller_groups, mcp_token=mcp_token
+    )
+    return content, replies
 
-    A reply is {"agent", "question", "content", "document_groups"}; document
-    groups are None when the specialist did not report them (labelled at its
-    maximum sensitivity).
+
+async def _questions(
+    prompt: str,
+    targets: list[str],
+    loaded: context.Loaded,
+    caller_groups: list[str],
+    aggregation: context.Context,
+    aggregation_question: tuple[str, Labels],
+    llm: AoaiClient,
+) -> dict[str, tuple[str, Labels]]:
+    """Each target's own question, rewritten from the context it may receive."""
+    questions: dict[str, tuple[str, Labels]] = {}
+    for target in targets:
+        dest = destination(target)
+        ctx = context.assemble(target, loaded, caller_groups)
+        if ctx.empty:
+            question = (prompt, Labels(USER))
+        elif ctx.keys == aggregation.keys and not dest.external:
+            question = aggregation_question  # same pieces: same rewrite
+        else:
+            question = await context.rewrite(prompt, ctx, dest, llm)
+        # Taint check before anything is published (plan L2).
+        if not may_send(question[1], dest):
+            security_event(
+                "context_withheld",
+                f"Rewrite for '{target}' exceeded its maximum sensitivity",
+                target=target,
+                sensitivity=question[1].sensitivity,
+            )
+            question = (prompt, Labels(USER))
+        questions[target] = question
+    return questions
+
+
+async def answer_with_context(
+    prompt: str,
+    *,
+    caller_oid: str,
+    caller_groups: list[str],
+    mcp_token: str,
+    conversation_id: str = "",
+) -> tuple[str, list[dict], Labels]:
+    """The final answer, each specialist's reply, and the labels of the context used."""
+    content, replies, used, _ = await answer_with_memory(
+        prompt,
+        caller_oid=caller_oid,
+        caller_groups=caller_groups,
+        mcp_token=mcp_token,
+        conversation_id=conversation_id,
+    )
+    return content, replies, used
+
+
+async def answer_with_memory(
+    prompt: str,
+    *,
+    caller_oid: str,
+    caller_groups: list[str],
+    mcp_token: str,
+    conversation_id: str = "",
+) -> tuple[str, list[dict], Labels, list[str]]:
+    """The final answer, each specialist's reply, the labels of the context used,
+    and the memory items the answer drew on.
+
+    A reply is {"agent", "question", "question_labels", "content",
+    "document_groups"}; document groups are None when the specialist did not
+    report them (labelled at its maximum sensitivity).
     """
+    llm = AoaiClient(managed_identity=True)
+    loaded = await context.load(
+        caller_oid, conversation_id, query=prompt, caller_groups=caller_groups, llm=llm
+    )
+    aggregation = context.assemble(AGGREGATION, loaded, caller_groups)
+    aggregation_question = await context.rewrite(prompt, aggregation, destination(AGGREGATION), llm)
+    standalone = aggregation_question[0]
 
     with tracer.start_as_current_span("supervisor.route") as span:
         span.set_attribute("prompt.length", len(prompt))
-        targets = await _route(prompt)
+        span.set_attribute("context.pieces", len(aggregation.keys))
+        # The router is internal: it sees the aggregation's rewrite.
+        targets = await _route(standalone)
         span.set_attribute("targets", ",".join(targets))
+
+    questions = await _questions(
+        prompt, targets, loaded, caller_groups, aggregation, aggregation_question, llm
+    )
 
     # Fan out to specialists via the async message bus
     orchestrator = WorkflowOrchestrator()
@@ -147,6 +242,7 @@ async def answer_with_replies(
         caller_oid=caller_oid,
         caller_groups=caller_groups,
         mcp_token=mcp_token,
+        prompts={t: q for t, (q, _) in questions.items()},
     )
 
     results = outcome["results"]
@@ -156,20 +252,23 @@ async def answer_with_replies(
     replies = [
         {
             "agent": name,
-            "question": prompt,
+            "question": questions.get(name, (prompt, Labels(USER)))[0],
+            "question_labels": questions.get(name, (prompt, Labels(USER)))[1].to_dict(),
             "content": str(content),
             "document_groups": reported.get(name),
         }
         for name, content in results.items()
     ]
+    used = aggregation.labels
+    memories = aggregation.memories
 
     if not results:
         if denied:
             reply = _no_access_message(denied)
             if set(errors) - set(denied):
                 reply += " " + GENERIC_FAILURE
-            return reply, replies
-        return GENERIC_FAILURE, replies
+            return reply, replies, used, memories
+        return GENERIC_FAILURE, replies, used, memories
 
     # Format answers for aggregation. A denial is described plainly rather than
     # with the policy's wording (group names, internal targets).
@@ -186,52 +285,68 @@ async def answer_with_replies(
             for name, err in errors.items()
         )
 
-    # Aggregate with the LLM for a single coherent answer.
-    llm = AoaiClient(managed_identity=True)
+    # Aggregate with the LLM for a single coherent answer, with every piece of
+    # context the user can currently see.
+    background = f"Conversation context:\n{aggregation.text}\n\n" if aggregation.text else ""
+    question = prompt if standalone == prompt else f"{prompt}\n(Standalone: {standalone})"
     try:
         final = await llm.chat(
             [
                 {
                     "role": "system",
                     "content": "Synthesize the specialist answers into one helpful response. "
-                    "If any specialist encountered an error, note it briefly.",
+                    "If any specialist encountered an error, note it briefly. "
+                    "Background from older conversations may be out of date: if it "
+                    "conflicts with the current conversation or the answers, follow "
+                    "those.",
                 },
                 {
                     "role": "user",
                     "content": (
-                        f"Question: {prompt}\n\nAnswers:\n" + "\n".join(answers) + error_context
+                        f"{background}Question: {question}\n\nAnswers:\n"
+                        + "\n".join(answers)
+                        + error_context
                     ),
                 },
             ]
         )
-        return final, replies
+        return final, replies, used, memories
     except Exception as exc:
         # If aggregation fails, return the raw answers
         add_span_attributes({"aggregation.error": str(exc)})
-        return "Here are the results from the specialists:\n\n" + "\n".join(answers), replies
+        raw = "Here are the results from the specialists:\n\n" + "\n".join(answers)
+        return raw, replies, used, memories
 
 
 PURGE_FIRST_DELAY_SECONDS = 300
 PURGE_INTERVAL_SECONDS = 24 * 3600
 
 
+async def history_maintenance() -> None:
+    """Once a day: delete conversations past their retention, then build the
+    long-term memory of those that turned 10 days old and delete memory items
+    whose conversation is gone. Idempotent, so every replica may run it."""
+    count = await conversation_store.purge_expired()
+    logger.info("Conversation history purge: %d deleted", count)
+    stats = await memory_builder.build_memories()
+    logger.info("Memory build: %s", stats)
+
+
 async def purge_history_daily() -> None:
-    """Delete conversations past their retention, once a day. Idempotent, so
-    every replica may run it."""
+    """Run history_maintenance once a day (first after a few minutes)."""
     await asyncio.sleep(PURGE_FIRST_DELAY_SECONDS)
     while True:
         try:
-            count = await conversation_store.purge_expired()
-            logger.info("Conversation history purge: %d deleted", count)
+            await history_maintenance()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Conversation history purge failed: %s", exc)
+            logger.warning("Conversation history maintenance failed: %s", exc)
         await asyncio.sleep(PURGE_INTERVAL_SECONDS)
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
     """Start the inbox worker that answers the requests accepted by POST /a2a/tasks,
-    and the daily purge of expired conversation history."""
+    and the daily history maintenance (purge, long-term memory)."""
     worker = InboxWorker(handle_inbox_task, agent="supervisor")
     task = asyncio.create_task(worker.start())
     purge = asyncio.create_task(purge_history_daily())

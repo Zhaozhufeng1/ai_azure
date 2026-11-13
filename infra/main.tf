@@ -13,13 +13,21 @@ locals {
   delegation_policy = var.delegation_policy != "" ? var.delegation_policy : jsonencode({
     for agent, group_id in module.identity.agent_user_group_ids : agent => [group_id]
   })
-  # Labels on stored conversation pieces (igm_shared/labels.py): each agent's
-  # default sensitivity, and the maximum used when it does not report its
-  # documents (fail closed). Reviewed here with the delegation policy.
+  # The agent registry (igm_shared/labels.py; plan 1.3), reviewed here with
+  # the delegation policy:
+  #   default / max  sensitivity of its output; max also when it does not
+  #                  report its documents (fail closed), and the most it may
+  #                  receive as context
+  #   group          its agent group; accepts: the groups whose non-general
+  #                  pieces it may receive
+  #   egress         external = data leaves the tenant (Bing): general only
+  # An agent missing here fails closed.
   agent_label_policy = jsonencode({
-    hr       = { default = "confidential", max = "restricted" }
-    research = { default = "general", max = "general" }
+    hr       = { default = "confidential", max = "restricted", group = "hr", accepts = ["hr"], egress = "internal" }
+    research = { default = "general", max = "general", group = "research", accepts = ["research"], egress = "external" }
   })
+  # Long-term memory index (created by ingestion with the documents index).
+  memory_index_name = "user-memory"
   agents = {
     supervisor = { port = 8080 }
     research   = { port = 8080 }
@@ -103,6 +111,7 @@ module "container_apps" {
   # Outbound HTTP goes through APIM facades (apim_outbound.tf), not the services.
   search_endpoint                      = "${module.apim.gateway_url}/search"
   search_index_name                    = var.search_index_name
+  memory_index_name                    = local.memory_index_name
   chat_deployment                      = var.aoai_chat_model
   embedding_deployment                 = var.aoai_embedding_model
   aoai_api_version                     = var.aoai_api_version
@@ -122,6 +131,7 @@ module "container_apps" {
   servicebus_topic_name                = module.messaging.servicebus_topic_name
   delegation_policy                    = local.delegation_policy
   key_vault_secret_policy              = var.key_vault_secret_policy
+  outbound_terms_secret                = var.outbound_terms_secret
   task_token_keys = jsonencode({
     for agent, key in module.identity.task_token_key_names : agent => "${module.apim.gateway_url}/keyvault/keys/${key}"
   })
@@ -228,18 +238,23 @@ module "web_search" {
 }
 
 module "identity" {
-  source                         = "./modules/identity"
-  name_prefix                    = local.name_prefix
-  location                       = var.location
-  resource_group_name            = data.azurerm_resource_group.rg.name
-  tags                           = var.tags
-  agent_principal_ids            = module.container_apps.agent_identity_ids
-  mcp_principal_id               = module.container_apps.mcp_identity_principal_id
-  openai_account_id              = module.ai.openai_account_id
-  search_service_id              = module.search.search_service_id
-  search_index_name              = var.search_index_name
-  key_vault_id                   = module.core.key_vault_id
-  key_vault_secret_names         = keys(jsondecode(var.key_vault_secret_policy))
+  source              = "./modules/identity"
+  name_prefix         = local.name_prefix
+  location            = var.location
+  resource_group_name = data.azurerm_resource_group.rg.name
+  tags                = var.tags
+  agent_principal_ids = module.container_apps.agent_identity_ids
+  mcp_principal_id    = module.container_apps.mcp_identity_principal_id
+  openai_account_id   = module.ai.openai_account_id
+  search_service_id   = module.search.search_service_id
+  search_index_name   = var.search_index_name
+  memory_index_name   = local.memory_index_name
+  key_vault_id        = module.core.key_vault_id
+  # The key_vault tool's secrets, and the outbound check's term list.
+  key_vault_secret_names = concat(
+    keys(jsondecode(var.key_vault_secret_policy)),
+    var.outbound_terms_secret != "" ? [var.outbound_terms_secret] : [],
+  )
   storage_docs_id                = module.core.storage_docs_id
   frontend_storage_id            = module.core.frontend_storage_id
   acr_id                         = module.core.acr_id

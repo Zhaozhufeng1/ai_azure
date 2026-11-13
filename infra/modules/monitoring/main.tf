@@ -683,6 +683,20 @@ locals {
         | where Denials >= 5
       KQL
     }
+    outbound_blocked = {
+      display_name = "IGM: Query to the web blocked"
+      description  = "The outbound check stopped a web search query that held a restricted term, personal data or an amount: internal content nearly left the tenant. Review the user's recent turns."
+      severity     = "Medium"
+      frequency    = "PT15M"
+      period       = "PT1H"
+      tactics      = ["Exfiltration"]
+      query        = <<-KQL
+        ${local.kql_security_events}
+        | where EventType in ("outbound_blocked", "context_withheld")
+        | summarize Blocks = count(), Rules = make_set(tostring(Properties.rule), 5), ClientIp = take_any(ClientIp) by CallerOid
+        | where Blocks >= 1
+      KQL
+    }
     harmful_content = {
       display_name = "IGM: Repeated harmful content from a user"
       description  = "Content Safety blocked several prompts or tool inputs from the same user: possible abuse or jailbreak attempts."

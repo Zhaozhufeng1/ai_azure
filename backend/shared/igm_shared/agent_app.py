@@ -28,6 +28,7 @@ turn's completion.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -35,8 +36,9 @@ from contextlib import contextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from igm_kill_switch import enforce_http, this_agent
+from pydantic import BaseModel
 
-from . import conversation_store, task_store
+from . import conversation_store, memory_store, task_store
 from .a2a import A2ATaskRequest, A2ATaskResponse, AgentCard
 from .auth import CallerContext, require_gateway, validate_token
 from .config import get_settings
@@ -74,6 +76,18 @@ def _turn_id_on_errors(turn: Turn) -> Iterator[None]:
     except HTTPException as exc:
         exc.headers = {**(exc.headers or {}), TURN_ID_HEADER: turn.turn_id}
         raise
+
+
+class MemorySetting(BaseModel):
+    enabled: bool
+
+
+def _memories_of(record: task_store.TaskRecord) -> list[str]:
+    try:
+        value = json.loads(record.memories or "[]")
+    except json.JSONDecodeError:
+        return []
+    return [str(m) for m in value] if isinstance(value, list) else []
 
 
 def create_agent_app(
@@ -226,8 +240,14 @@ def create_agent_app(
         if record.status in task_store.PENDING_STATES:
             http_response.headers["Retry-After"] = POLL_AFTER_SECONDS
             return A2ATaskResponse(task_id=task_id, status=record.status)
-        content = record.error if record.status == task_store.FAILED else record.content
-        return A2ATaskResponse(task_id=task_id, status=record.status, content=content)
+        if record.status == task_store.FAILED:
+            return A2ATaskResponse(task_id=task_id, status=record.status, content=record.error)
+        return A2ATaskResponse(
+            task_id=task_id,
+            status=record.status,
+            content=record.content,
+            memories=_memories_of(record),
+        )
 
     # --- Conversation history: the caller's own only (oid from the token) ---
 
@@ -270,8 +290,12 @@ def create_agent_app(
         caller: CallerContext = Depends(validate_token),
     ) -> Response:
         try:
+            if await conversation_store.get_conversation(caller.oid, conversation_id) is None:
+                raise HTTPException(status_code=404, detail="Conversation not found")
+            # Memory first (M4): if it cannot be deleted, nothing is.
+            await memory_store.delete_conversation(caller.oid, conversation_id)
             deleted = await conversation_store.delete_conversation(caller.oid, conversation_id)
-        except conversation_store.ConversationStoreError as exc:
+        except (conversation_store.ConversationStoreError, memory_store.MemoryStoreError) as exc:
             raise _history_unavailable(exc) from exc
         if not deleted:
             raise HTTPException(status_code=404, detail="Conversation not found")
@@ -288,8 +312,17 @@ def create_agent_app(
         caller: CallerContext = Depends(validate_token),
     ) -> dict:
         try:
+            # Memory first (M4). "all" (Forget everything) removes every memory
+            # item; "recent" those of the conversations it deletes.
+            if scope == conversation_store.ALL:
+                await memory_store.delete_user(caller.oid)
+            else:
+                for conv in await conversation_store.list_conversations(
+                    caller.oid, conversation_store.RECENT
+                ):
+                    await memory_store.delete_conversation(caller.oid, conv.conversation_id)
             count = await conversation_store.delete_conversations(caller.oid, scope)
-        except conversation_store.ConversationStoreError as exc:
+        except (conversation_store.ConversationStoreError, memory_store.MemoryStoreError) as exc:
             raise _history_unavailable(exc) from exc
         logger.info(
             "Conversations deleted (%s)",
@@ -297,5 +330,38 @@ def create_agent_app(
             extra={"event_category": "conversation", "caller_oid": caller.oid, "count": count},
         )
         return {"deleted": count}
+
+    # --- Long-term memory: opt-in per user (off by default) ---
+
+    @app.get("/memory/settings")
+    async def get_memory_setting(
+        _gateway: None = Depends(require_gateway),
+        caller: CallerContext = Depends(validate_token),
+    ) -> dict:
+        try:
+            return {"enabled": await conversation_store.memory_enabled(caller.oid)}
+        except conversation_store.ConversationStoreError as exc:
+            raise _history_unavailable(exc) from exc
+
+    @app.put("/memory/settings")
+    async def put_memory_setting(
+        setting: MemorySetting,
+        _gateway: None = Depends(require_gateway),
+        caller: CallerContext = Depends(validate_token),
+    ) -> dict:
+        deleted = 0
+        try:
+            if not setting.enabled:
+                # Turning memory off forgets it: nothing is kept for later.
+                deleted = await memory_store.delete_user(caller.oid)
+            await conversation_store.set_memory_enabled(caller.oid, setting.enabled)
+        except (conversation_store.ConversationStoreError, memory_store.MemoryStoreError) as exc:
+            raise _history_unavailable(exc) from exc
+        logger.info(
+            "Memory %s",
+            "enabled" if setting.enabled else "disabled",
+            extra={"event_category": "conversation", "caller_oid": caller.oid},
+        )
+        return {"enabled": setting.enabled, "deleted": deleted}
 
     return app

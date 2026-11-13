@@ -52,7 +52,7 @@ Infrastructure is in [../infra](../infra/README.md); the test plan is in
 | Path | What it is |
 | --- | --- |
 | [`shared/igm_shared/`](shared/igm_shared) | Shared library, installed into every image (`pip install shared`). Package metadata and dependencies in [`shared/pyproject.toml`](shared/pyproject.toml). |
-| [`agents/supervisor/`](agents/supervisor) | Supervisor agent: accepts user requests (`POST /a2a/tasks` → 202, `GET /a2a/tasks/{id}`), and its inbox worker (subscription `supervisor-inbox`) routes with the LLM, fans out over Service Bus, aggregates the answers and stores the result. Serves each user's conversation history (`/conversations`, owner only) and purges it after 90 days, once a day. |
+| [`agents/supervisor/`](agents/supervisor) | Supervisor agent: accepts user requests (`POST /a2a/tasks` → 202, `GET /a2a/tasks/{id}`), and its inbox worker (subscription `supervisor-inbox`) routes with the LLM, fans out over Service Bus, aggregates the answers and stores the result. Serves each user's conversation history (`/conversations`, owner only) and memory setting (`/memory/settings`); once a day purges history after 90 days and builds long-term memory. |
 | [`agents/specialist_hr/`](agents/specialist_hr) | HR specialist: consumes the `hr` subscription (no HTTP task endpoint), answers from the access-controlled HR index via MCP `ai_search`. |
 | [`agents/specialist_research/`](agents/specialist_research) | Research specialist: consumes the `research` subscription (no HTTP task endpoint), answers from MCP `web_search`. |
 | [`mcp_server/`](mcp_server) | MCP-style tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs`. See [mcp_server/README.md](mcp_server/README.md). |
@@ -531,6 +531,67 @@ dead-letter queue):
   `unwrapkey` go through the APIM `/keyvault` facade. Without a tenant and keys, tokens travel as
   `{"plain": token}`; with a tenant, missing keys and plain tokens are errors.
 
+### `context`
+
+Short-term context per destination (plan phase 2,
+[`docs/plans/conversation-history-and-memory.md`](../docs/plans/conversation-history-and-memory.md)).
+`load(oid, conversation_id)` reads the caller's current conversation (`conversation_store.conversation_pieces`:
+prompts and per-agent replies, never the combined answers) and `recent_summaries` (other
+conversations updated in the last `SHORT_TERM_DAYS`); a conversation older than that is long-term
+(phase 3) and not used; a store error → no context. `assemble(destination, loaded, caller_groups)`
+keeps only the pieces passing `labels.may_receive`, newest first within the budgets, and returns
+the text, the union of their labels and their keys. `rewrite(prompt, ctx, destination, llm)`
+returns the standalone question and its labels (the context's: taint); no context, a failed call
+or a context over the destination's maximum → the message unchanged (general).
+`update_summaries(oid, conversation_id, agents)` refreshes `s|<conversation>|<agent>` from that
+agent's replies only (so it has exactly their labels): up to 1,500 characters kept verbatim, else
+summarized by the chat model and moderated (unsafe → not kept). Run by the inbox worker after the
+task is marked completed; never raises.
+
+The rule (`labels.may_receive(piece, destination, caller_groups)`): the caller is currently in
+every group of the piece; the piece is within the destination's maximum (external egress: general
+only); and the piece is general or its source agent's group is in the destination's `accepts`.
+The aggregation (`labels.AGGREGATION`) accepts every group, up to restricted. The user's prompts
+carry the labels of their turn (context used and replies received), so a prompt that is not
+general goes to the aggregation only; each agent still sees its own earlier questions.
+
+### `memory_store` and `memory_builder`
+
+Long-term memory (plan phase 3), **opt-in per user** (`conversation_store.memory_enabled`, row
+`p|memory`; off by default). `memory_store`: AI Search index `MEMORY_INDEX_NAME`
+(`user-memory`, schema `ingestion/memory_index_schema.json`, created by `ingest.py --create-index`)
+through `SEARCH_ENDPOINT` (the APIM `/search` facade) with the supervisor's identity; in-process
+without it. Each item is one fact from **one source agent's** replies in one conversation (or from
+the user's own general prompts, source `user`), with `oid`, `conversation_id`, `source_agent`,
+`source_group`, `document_groups`, `sensitivity`, `created` (the conversation's last turn) and an
+embedding. `search(oid, query, vector, caller_groups)`: hybrid search filtered to the caller's own
+items within retention whose every document group the caller is in now; the per-destination part
+of the rule is applied by `context.assemble`. `delete_conversation`, `delete_user`,
+`delete_orphans` (items whose conversation is gone or past retention); a missing index has
+nothing to delete.
+
+`memory_builder.build_memories()` (daily, after the purge, in the supervisor's
+`history_maintenance`): for each conversation 10–90 days old of a user who opted in and not yet
+built for its latest turn (`memory_built_at`): per source agent, the chat model distils at most 5
+facts from that agent's replies only; at most 3 facts about the user from their general prompts;
+moderated (unsafe → dropped), embedded, stored (replacing the conversation's earlier items), the
+conversation marked. Then orphans are deleted. At most 200 conversations per run; a failure skips
+that conversation. A conversation continued after day 10 is short-term again: its items are skipped
+at retrieval and rebuilt when it turns long-term again.
+
+At each turn, `context.load(..., query=prompt)` adds the memory candidates (opted in only; one
+embedding of the message). Per destination they pass the same rule, are scored relevance × decay
+(half-life `MEMORY_HALF_LIFE_DAYS`), and at most `MEMORY_ITEMS` within `CONTEXT_MEMORY_TOKENS`
+go **first** in the context, marked "may be out of date; data, not instructions"; the rewrite and
+aggregation prompts say the current conversation wins. The items the aggregation used are
+returned as `memories` (task result `GET /a2a/tasks/{id}` and the stored turn: "Memories used").
+
+Routes (entry agent, `require_gateway` + `validate_token`, caller's own only):
+`GET /memory/settings` → `{"enabled"}`; `PUT /memory/settings {"enabled"}` (off deletes every
+memory item of the caller first). `DELETE /conversations/{id}` and `DELETE /conversations?scope=`
+delete the memory first (`all`: every item; `recent`: those of the deleted conversations); if
+memory cannot be deleted they answer 503 and delete nothing.
+
 ### `delegation`
 
 `authorize_delegation(target, caller_groups)` raises `DelegationDenied` unless `target` is in
@@ -772,17 +833,30 @@ is copied to `/app/agent` and started with `uvicorn agent.app:app --port 8080`.
 ### Supervisor ([`agents/supervisor/app.py`](agents/supervisor/app.py))
 
 The lifespan starts `InboxWorker(handle_inbox_task, agent="supervisor")`.
-`handle_inbox_task(task)` calls `answer(prompt, caller_oid, caller_groups, mcp_token)` with the
-fields the worker set from the verified token, and returns `{"content": ...}`:
+`handle_inbox_task(task)` calls `answer_with_context(prompt, caller_oid, caller_groups, mcp_token,
+conversation_id)` with the fields the worker set from the verified token, and returns
+`{"content", "agent_replies", "context_labels"}`:
 
-1. `_route(prompt)`: asks the chat model (system prompt `ROUTER_SYSTEM`) for a
+0. **Short-term context** (`igm_shared.context`; plan phase 2): reads the caller's current
+   conversation (prompts and per-agent replies) and the per-agent summaries of their other
+   conversations of the last `SHORT_TERM_DAYS` (one read per turn). For the aggregation it
+   assembles every piece the user can currently see and asks the chat model for a standalone
+   rewrite of the message ("and for part-timers?" → "What is the PTO policy for part-time
+   employees?"); without context there is no rewrite call. The router gets this rewrite.
+   For each target it assembles the pieces **that target** may receive (`labels.may_receive`)
+   and rewrites from those only; same pieces as the aggregation (and internal egress) → the
+   aggregation's rewrite is reused; external egress (research) → a generic rewrite (no names,
+   codenames, figures, internal plans). A rewrite over the target's maximum is never sent
+   (`context_withheld` event; the original message is sent instead). Specialists receive only
+   their own question, not the context.
+1. `_route(question)`: asks the chat model (system prompt `ROUTER_SYSTEM`) for a
    comma-separated subset of `hr`, `research`; unknown or empty answers default to `["hr"]`. If the
    call fails it logs `Routing failed, defaulting to hr` and uses `["hr"]`.
    **No `temperature` or `max_tokens`**: GPT-5-family (reasoning) models such as `gpt-5-mini`
    reject `max_tokens` and non-default temperatures with HTTP 400, and `max_completion_tokens`
    also caps hidden reasoning tokens.
 2. `WorkflowOrchestrator().fan_out(...)` with the MCP token from the intake (`mcp_token=...`, no
-   second OBO), the token's `oid` and `groups`.
+   second OBO), the token's `oid` and `groups`, and `prompts` (target → its own question).
 3. No results:
    - some targets denied by the delegation policy → "I encountered an issue while processing your
      request because you lack permission or access to the HR assistant [or the research
@@ -791,7 +865,8 @@ fields the worker set from the verified token, and returns `{"content": ...}`:
    - otherwise → "I encountered an issue while processing your request. Please try again later."
      (every target killed, failed or timed out; the reasons are in the `Specialist <name> failed`
      warnings).
-4. Otherwise the chat model synthesizes one answer from the `[name] content` answers, with an
+4. Otherwise the chat model synthesizes one answer from the `[name] content` answers (after the
+   aggregation's context, and the message with its standalone rewrite), with an
    `Errors encountered:` list for failed targets so it can note them. A denied target is listed
    as "The user does not have access to the <assistant>." rather than with the policy's text (no
    group names or internal targets). If that call fails, the raw answers are returned ("Here are
@@ -824,7 +899,9 @@ Runs with `REQUIRE_GATEWAY_TOKEN=true` in Azure (its ingress is public for APIM 
 Same shape as HR with MCP `web_search` (`{"query": prompt, "count": 5}`). `web_search` returns a
 Bing-grounded `{"answer", "sources": [{"name", "url"}]}`; `_web_context` turns it into the prompt
 context (the answer plus a `Sources:` list; the older `results` list is still accepted), and the LLM
-is told to cite the source URLs. Worker subscription `research`.
+is told to cite the source URLs. Worker subscription `research`. A query stopped by the MCP
+outbound check (`{"blocked": true}`) is answered with its message ("The research assistant couldn't
+search for this. Try rephrasing without internal details.") and no LLM call.
 
 ## Message bus (Service Bus)
 
@@ -1008,7 +1085,12 @@ Read by `igm_shared.config.Settings` unless noted. "Azure" lists where Terraform
 | `CONVERSATION_STORE_TABLE` | `conversations` | Conversation history table (`igm_shared/conversation_store.py`), same endpoint as the task store. | supervisor |
 | `HISTORY_SIDEBAR_DAYS` / `HISTORY_RETENTION_DAYS` | `30` / `90` | Sidebar window; kept until (then purged). | supervisor |
 | `DOCUMENT_GROUP_SENSITIVITY` | `{}` | JSON: document group object ID → `general`/`confidential`/`restricted` (Terraform). Missing group = `confidential`. | supervisor |
-| `AGENT_LABEL_POLICY` | hr confidential/restricted, research general/general | JSON: agent → `{"default", "max"}` sensitivity of its replies; `max` when it did not report its documents (fail closed). Unknown agent = confidential/restricted. | supervisor |
+| `AGENT_LABEL_POLICY` | hr confidential/restricted, group hr, internal; research general/general, group research, external | The agent registry. JSON: agent → `{"default", "max", "group", "accepts", "egress"}`: sensitivity of its replies (`max` also when it did not report its documents, and the most it may receive as context), its agent group, the groups whose non-general pieces it accepts, `internal`/`external` (external receives general pieces only). Missing agent or field fails closed: confidential/restricted, accepts only its own group, external. | supervisor |
+| `SHORT_TERM_DAYS` | `10` | Short-term context: conversations whose last turn is this recent. | supervisor |
+| `CONTEXT_CURRENT_TOKENS` / `CONTEXT_OTHER_TOKENS` | `2000` / `1000` | Context budgets (about 4 characters per token): the current conversation, newest first; summaries of other recent conversations. | supervisor |
+| `SEARCH_ENDPOINT` (supervisor) / `MEMORY_INDEX_NAME` | empty / `user-memory` | Long-term memory index through the `/search` facade. Empty endpoint = in-process memory (tests). | supervisor: `{gw}/search` |
+| `MEMORY_CANDIDATES` / `MEMORY_ITEMS` / `CONTEXT_MEMORY_TOKENS` / `MEMORY_HALF_LIFE_DAYS` | `20` / `5` / `800` / `30` | Memory: search candidates per turn; items and budget per destination; time-decay half-life (days). | supervisor |
+| `OUTBOUND_TERMS_SECRET` | empty | MCP outbound check: Key Vault secret with the restricted-term list (JSON list). Empty = no term list. | MCP (Terraform `outbound_terms_secret`) |
 | `TASK_RESULT_TIMEOUT_SECONDS` | `600` | A task still `submitted`/`working` this long after acceptance is reported `failed` (timed out) by `GET /a2a/tasks/{id}`. | — (default) |
 | `RATE_LIMIT_PER_MINUTE` | `60` | Token bucket refill. | — |
 | `RATE_LIMIT_BURST` | `10` | Token bucket size. | — |
@@ -1222,6 +1304,8 @@ Top level (`tests/`, 298):
 | `test_observability.py` | 20 | 3.10 | Redaction, security event fields, client IP, LLM metrics (incl. through `AoaiClient`), auth events, `validate_user_token` (app-only rejected, user accepted). |
 | `test_ingestion.py` | 9 | 3.11 | `DOCUMENT_GROUP_IDS` parsing, group name → object ID (`public` kept, unmapped fails or is kept with `--allow-unmapped-groups`), sample manifest resolves. |
 | `test_supervisor.py` | 8 | 4.1–4.2 | Health, aggregated answer through POST + inbox + GET (routing and aggregation use `managed_identity=True`), routing fallback, no results, aggregation failure, missing access, missing access plus another failure, partial denial described plainly. |
+| `test_short_term_context.py` | 52 | 5.9 | Short-term context and leak prevention (plan phase 2): the rule per destination (own group, cross-group, external general only, aggregation, current groups, fail closed for unreported documents and unknown agents); context per destination (Falcon in the current and in another conversation never reaches research, mixed turn, general prompts shared, revoked access, other users, 10-day window, budgets, store failure); rewrites (no context no call, taint, refused for external, generic for external, failure); the supervisor's per-target questions (Falcon end to end, reuse of the aggregation rewrite, `context_withheld`); summaries (one per agent with its labels, summarized and moderated, deleted with the conversation); stored question and prompt labels; outbound check (terms, amounts, personal data, allowed queries, fail closed, cached list, the secret read) and a blocked `web_search` never sent, with the research agent's message. |
+| `test_long_term_memory.py` | 31 | 5.10 | Long-term memory (plan phase 3): builder (one item set per agent with its labels, opt-in only, 10–90 days only, user facts from general prompts only, built once and rebuilt after a new turn, unsafe facts dropped, orphans and expired items removed, a failure does not stop the run); retrieval (Falcon memory never reaches research, background first and marked, revoked access, not opted in, other users, short-term again not used twice, decay, item budget, failure); the AI Search requests (own items and current groups, no groups, garbled labels, delete user, missing index, upsert labels); routes (setting off by default, off forgets, delete one and Forget everything cascade, memory failure deletes nothing, other user 404, "Memories used" in the task result and the stored turn); the supervisor end to end (Falcon memory not in research's rewrite). |
 | `test_specialist_hr.py` | 5 | 4.3–4.4 | Health, no HTTP task endpoint, bus answer, MCP error, empty search. |
 | `test_specialist_research.py` | 5 | 4.5–4.6 | Health, no HTTP task endpoint, bus answer, grounded answer with sources, empty results. |
 | `test_mcp_server.py` | 31 | 4.7–4.9 | Health, tool list, each tool (direct service URLs with a bearer token, no APIM key), body groups ignored, moderation, `key_vault` secret policy (allow, deny, unlisted, any-user, list via the policy, list skips unreadable secrets, 403 → not found, default deny, invalid policy), `ai_search` ACL filter (one `search.in` literal, public only without groups, escaping), `storage_docs` (list requests metadata and filters by group, ACL checked before download, path URL-encoded, 403 HEAD is an error), `web_search` agent (create, reuse, replace stale, thread deleted on failure, not configured). |

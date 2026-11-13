@@ -7,7 +7,8 @@ Steps:
      AI Foundry, authenticated with an Entra token for the agents API that
      carries the Agent app role: yours via `az login` if you are listed in
      the Terraform `ingestion_user_ids`, or the GitHub deploy identity's).
-  3. Create/update the index from index_schema.json.
+  3. Create/update the index from index_schema.json, and the (empty)
+     long-term memory index from memory_index_schema.json.
   4. Upload documents with their security-trimming `group_ids`.
   5. Upload documents to Azure Blob Storage (for MCP server document retrieval).
 
@@ -125,28 +126,38 @@ def _headers() -> dict[str, str]:
     return headers
 
 
-async def create_index() -> None:
-    """Create or update the AI Search index from the schema file."""
+async def _put_index(schema_file: str, name: str) -> None:
     s = get_settings()
-    schema_path = HERE / "index_schema.json"
+    schema_path = HERE / schema_file
     if not schema_path.exists():
         print(f"Error: Schema file not found at {schema_path}")
         sys.exit(1)
 
     schema = json.loads(schema_path.read_text())
-    # Update the index name from settings
-    schema["name"] = s.search_index
+    schema["name"] = name
 
-    url = f"{s.search_endpoint}/indexes/{s.search_index}?api-version={API_VERSION}"
+    url = f"{s.search_endpoint}/indexes/{name}?api-version={API_VERSION}"
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.put(url, json=schema, headers=_headers())
         if resp.status_code == 201:
-            print(f"Index '{s.search_index}' created.")
+            print(f"Index '{name}' created.")
         elif resp.status_code == 204:
-            print(f"Index '{s.search_index}' updated.")
+            print(f"Index '{name}' updated.")
         else:
             print(f"Index operation returned {resp.status_code}: {resp.text}")
             resp.raise_for_status()
+
+
+async def create_index() -> None:
+    """Create or update the documents index and the long-term memory index.
+
+    The memory index (memory_index_schema.json) holds no documents: the
+    supervisor writes users' memory items into it. Created here because a
+    Search index is a data-plane object Terraform cannot create.
+    """
+    s = get_settings()
+    await _put_index("index_schema.json", s.search_index)
+    await _put_index("memory_index_schema.json", s.memory_index_name)
 
 
 async def upload_to_blob_storage(allow_unmapped_groups: bool = False) -> None:

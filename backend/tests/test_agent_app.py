@@ -162,7 +162,12 @@ class TestAsyncTasks:
         assert pending.status_code == 200
         assert pending.json()["status"] == "submitted"
         assert pending.headers["Retry-After"]
-        assert done.json() == {"task_id": task_id, "status": "completed", "content": "Echo: hello"}
+        assert done.json() == {
+            "task_id": task_id,
+            "status": "completed",
+            "content": "Echo: hello",
+            "memories": [],
+        }
 
     def test_worker_sees_the_verified_caller(self, inbox: Any) -> None:
         seen: dict[str, Any] = {}

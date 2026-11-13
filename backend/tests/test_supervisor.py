@@ -191,16 +191,28 @@ class TestSupervisorA2ATasks:
             {
                 "agent": "hr",
                 "question": "Bands vs market?",
+                "question_labels": {
+                    "source_agent": "user",
+                    "document_groups": [],
+                    "sensitivity": "general",
+                },
                 "content": "Bands are ...",
                 "document_groups": ["grp-hr-admins"],
             },
             {
                 "agent": "research",
                 "question": "Bands vs market?",
+                "question_labels": {
+                    "source_agent": "user",
+                    "document_groups": [],
+                    "sensitivity": "general",
+                },
                 "content": "Market is ...",
                 "document_groups": [],
             },
         ]
+        # No conversation: no context, so each specialist got the message as is.
+        assert result["context_labels"]["sensitivity"] == "general"
 
     def test_unreported_groups_stay_unknown(self) -> None:
         """A specialist that reported no groups is passed on as None (fail closed)."""

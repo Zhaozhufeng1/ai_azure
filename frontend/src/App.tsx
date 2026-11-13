@@ -26,6 +26,8 @@ export function App() {
     getConversation,
     deleteConversation,
     clearConversations,
+    getMemorySetting,
+    setMemorySetting,
   } = useChatApi();
 
   // History lives on the server, per user (any browser or device): the
@@ -38,6 +40,8 @@ export function App() {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
+  // Long-term memory of older conversations: opt-in, off by default (null = unknown).
+  const [memoryEnabled, setMemoryEnabled] = useState<boolean | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   async function refreshHistory(window: HistoryWindow = historyWindow) {
@@ -61,6 +65,12 @@ export function App() {
     setActiveConvId(null);
     setMessages([]);
     refreshHistory("recent");
+    setMemoryEnabled(null);
+    if (accountKey) {
+      getMemorySetting()
+        .then(setMemoryEnabled)
+        .catch(() => setMemoryEnabled(null));
+    }
   }, [accountKey]);
 
   // Scroll to bottom on new messages
@@ -84,12 +94,16 @@ export function App() {
     setBusy(true);
 
     try {
-      const { answer, conversationId } = await sendMessage(prompt, activeConvId || undefined);
+      const { answer, conversationId, memories = [] } = await sendMessage(
+        prompt,
+        activeConvId || undefined
+      );
 
       const assistantMsg: Message = {
         role: "assistant",
         content: answer,
         id: crypto.randomUUID(),
+        ...(memories.length ? { memories } : {}),
       };
       setMessages([...updatedMessages, assistantMsg]);
       // The server has saved the turn: show it at the top of the recent list.
@@ -154,9 +168,28 @@ export function App() {
     }
   }
 
-  // "Forget everything": all 90 days of history.
+  async function toggleMemory(enabled: boolean) {
+    if (
+      !enabled &&
+      !window.confirm("Turn memory off? Your memories of older conversations will be deleted.")
+    ) {
+      return;
+    }
+    try {
+      setMemoryEnabled(await setMemorySetting(enabled));
+      setHistoryError(null);
+    } catch {
+      setHistoryError("Could not change the memory setting.");
+    }
+  }
+
+  // "Forget everything": all 90 days of history, and every memory.
   async function handleForgetEverything() {
-    if (!window.confirm("Delete all your conversations, including older ones? This cannot be undone.")) {
+    if (
+      !window.confirm(
+        "Delete all your conversations, including older ones, and all your memories? This cannot be undone."
+      )
+    ) {
       return;
     }
     try {
@@ -266,12 +299,23 @@ export function App() {
                 <button
                   className="btn-link btn-danger"
                   onClick={handleForgetEverything}
-                  title="Delete all your conversations (90 days). An audit record is kept."
+                  title="Delete all your conversations (90 days) and memories. An audit record is kept."
                 >
                   Forget everything
                 </button>
+                {memoryEnabled !== null && (
+                  <label className="memory-toggle">
+                    <input
+                      type="checkbox"
+                      checked={memoryEnabled}
+                      onChange={(e) => toggleMemory(e.target.checked)}
+                    />
+                    Use memories of older conversations (10–90 days)
+                  </label>
+                )}
                 <p className="sidebar-note">
-                  Kept for 90 days. Deleting removes it from your history; an audit record is kept.
+                  Kept for 90 days. Deleting removes it from your history and memories; an audit
+                  record is kept.
                 </p>
               </div>
             </aside>
@@ -342,6 +386,16 @@ export function App() {
                       >
                         {m.content}
                       </ReactMarkdown>
+                      {m.memories && m.memories.length > 0 && (
+                        <details className="memories-used">
+                          <summary>Memories used ({m.memories.length})</summary>
+                          <ul>
+                            {m.memories.map((text, i) => (
+                              <li key={i}>{text}</li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                     </div>
                   ) : (
                     m.content

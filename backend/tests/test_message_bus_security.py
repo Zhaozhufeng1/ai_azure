@@ -222,6 +222,41 @@ class TestWorkerDelegationPolicy:
 
 class TestOrchestratorDelegationPolicy:
     @pytest.mark.asyncio
+    async def test_each_target_gets_its_own_question(self) -> None:
+        _set_policy('{"hr": []}')
+
+        sender = AsyncMock()
+        publisher_client = AsyncMock()
+        publisher_client.get_topic_sender = MagicMock(return_value=sender)
+        reply = TaskMessage(
+            task_id="reply-1",
+            session_id="s",
+            source="hr",
+            target="supervisor",
+            message_type="reply",
+            payload={"content": "HR answer"},
+        )
+        reply_msg = MagicMock()
+        reply_msg.body = json.dumps(reply.to_dict())
+        receiver = sb_receiver("s")
+        receiver.receive_messages.side_effect = [[reply_msg], []]
+        consumer_client = sb_consumer_client(receiver)
+
+        with patch(
+            "igm_shared.message_bus._get_servicebus_client",
+            side_effect=[publisher_client, consumer_client],
+        ):
+            await WorkflowOrchestrator().fan_out(
+                prompt="and part-timers?",
+                targets=["hr"],
+                bearer_token=_dev_token(),
+                prompts={"hr": "What is the PTO policy for part-timers?"},
+            )
+
+        published = json.loads(str(sender.send_messages.call_args[0][0]))
+        assert published["payload"]["prompt"] == "What is the PTO policy for part-timers?"
+
+    @pytest.mark.asyncio
     async def test_denied_target_is_not_published(self) -> None:
         _set_policy('{"hr": []}')  # research not allowed
 

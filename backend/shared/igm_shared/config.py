@@ -151,6 +151,36 @@ class Settings(BaseModel):
         default_factory=lambda: int(_env("HISTORY_RETENTION_DAYS", "90"))
     )
 
+    # Short-term context (context.py): the current conversation, and summaries
+    # of the user's other conversations updated in the last SHORT_TERM_DAYS.
+    # Budgets in tokens (about 4 characters each).
+    short_term_days: int = Field(default_factory=lambda: int(_env("SHORT_TERM_DAYS", "10")))
+    context_current_tokens: int = Field(
+        default_factory=lambda: int(_env("CONTEXT_CURRENT_TOKENS", "2000"))
+    )
+    context_other_tokens: int = Field(
+        default_factory=lambda: int(_env("CONTEXT_OTHER_TOKENS", "1000"))
+    )
+
+    # Long-term memory (memory_store.py, memory_builder.py): AI Search index
+    # through SEARCH_ENDPOINT; candidates per turn, items and token budget per
+    # destination, and the half-life of the time decay. Opt-in per user.
+    memory_index_name: str = Field(default_factory=lambda: _env("MEMORY_INDEX_NAME", "user-memory"))
+    memory_candidates: int = Field(default_factory=lambda: int(_env("MEMORY_CANDIDATES", "20")))
+    memory_items: int = Field(default_factory=lambda: int(_env("MEMORY_ITEMS", "5")))
+    context_memory_tokens: int = Field(
+        default_factory=lambda: int(_env("CONTEXT_MEMORY_TOKENS", "800"))
+    )
+    memory_half_life_days: float = Field(
+        default_factory=lambda: float(_env("MEMORY_HALF_LIFE_DAYS", "30"))
+    )
+
+    # Outbound check before a query leaves the tenant (MCP web_search): the Key
+    # Vault secret holding the restricted-term list (JSON list of strings, owned
+    # by HR, never in git), read with the MCP identity. Empty = no term list
+    # (the personal-data and amount checks still run).
+    outbound_terms_secret: str = Field(default_factory=lambda: _env("OUTBOUND_TERMS_SECRET"))
+
     # Labels on stored pieces (labels.py): JSON maps set by Terraform.
     document_group_sensitivity: str = Field(
         default_factory=lambda: _env("DOCUMENT_GROUP_SENSITIVITY", "{}")
@@ -158,8 +188,10 @@ class Settings(BaseModel):
     agent_label_policy: str = Field(
         default_factory=lambda: _env(
             "AGENT_LABEL_POLICY",
-            '{"hr": {"default": "confidential", "max": "restricted"},'
-            ' "research": {"default": "general", "max": "general"}}',
+            '{"hr": {"default": "confidential", "max": "restricted", "group": "hr",'
+            ' "accepts": ["hr"], "egress": "internal"},'
+            ' "research": {"default": "general", "max": "general", "group": "research",'
+            ' "accepts": ["research"], "egress": "external"}}',
         )
     )
 
