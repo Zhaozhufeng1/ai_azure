@@ -4,6 +4,9 @@ name: CI
 # requests into main:
 #   backend    ruff lint + format check, pytest
 #   frontend   vitest, type-check + build
+#   images     docker build of every backend image (no push); off by default:
+#              runs when repository variable CI_IMAGE_CHECK is "true", or in
+#              a run started by hand with "images" ticked
 #   terraform  fmt, validate
 #   plan       terraform plan against the remote state, read-only identity
 #              (skipped until repository variable TF_PLAN_ENABLED is "true")
@@ -31,10 +34,22 @@ on:
     branches: [dev_zz1]
   pull_request:
     branches: [main]
+  # By hand (Actions > CI > Run workflow), e.g. to check the images once
+  # without turning CI_IMAGE_CHECK on.
+  workflow_dispatch:
+    inputs:
+      images:
+        description: 'Also build every backend image (no push)'
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       skip_plan:
         description: Skip the terraform plan job (the caller plans itself).
+        type: boolean
+        default: false
+      images:
+        description: Also build every backend image, whatever CI_IMAGE_CHECK says.
         type: boolean
         default: false
 
@@ -105,6 +120,48 @@ jobs:
 
       - name: Type-check and build
         run: npm run build
+
+  # Builds every backend image the way deploy.yml and the Makefile do, without
+  # pushing (no registry or Azure sign-in). The tests run in one environment
+  # with every package installed; an image installs only what its Dockerfile
+  # says, so a missing package or file shows up here, before the merge, not as
+  # a failed deploy on main. The curator is built by no workflow, only by make.
+  # Off by default (several minutes per run): on with repository variable
+  # CI_IMAGE_CHECK = "true", or for one run with the "images" input.
+  images:
+    name: Build image (${{ matrix.image.name }})
+    if: ${{ vars.CI_IMAGE_CHECK == 'true' || inputs.images == true }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          # context: backend/ for the services (they copy shared/ and
+          # kill_switch/), the curator's own folder for the curator.
+          - name: supervisor
+            dockerfile: backend/agents/supervisor/Dockerfile
+            context: backend
+          - name: research
+            dockerfile: backend/agents/specialist_research/Dockerfile
+            context: backend
+          - name: hr
+            dockerfile: backend/agents/specialist_hr/Dockerfile
+            context: backend
+          - name: mcp
+            dockerfile: backend/mcp_server/Dockerfile
+            context: backend
+          - name: curator
+            dockerfile: backend/audit_envelope/curator/Dockerfile
+            context: backend/audit_envelope/curator
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (no push)
+        run: |
+          docker build \
+            --file "${{ matrix.image.dockerfile }}" \
+            --tag "ci-check/${{ matrix.image.name }}" \
+            "${{ matrix.image.context }}"
 
   terraform:
     name: Terraform (fmt, validate)
