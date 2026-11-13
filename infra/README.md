@@ -313,9 +313,9 @@ Terraform resolves cross-references per resource, so the two-way module links do
 
 **Outputs:** `search_endpoint`, `search_service_id`, `search_service_name`.
 
-**Connections:** `network` adds a private endpoint; `identity` grants the MCP MI `Search Index Data Reader` on the `search_index_name` index only; the root `/search` facade forwards to it; `container_apps` passes `SEARCH_ENDPOINT` (`<gateway>/search`) and `SEARCH_INDEX_NAME` (`search_index_name`, default `hr-docs`) to MCP; `monitoring` sends `OperationLogs`.
+**Connections:** `network` adds a private endpoint; `identity` grants the MCP MI `Search Index Data Reader` on the `search_index_name` index only, and the supervisor MI `Search Index Data Contributor` on the long-term memory index `user-memory` only (`local.memory_index_name`); the root `/search` facade forwards to it; `container_apps` passes `SEARCH_ENDPOINT` (`<gateway>/search`) and `SEARCH_INDEX_NAME` (`search_index_name`, default `hr-docs`) to MCP, and `SEARCH_ENDPOINT` and `MEMORY_INDEX_NAME` to the supervisor (empty endpoint for the specialists); `monitoring` sends `OperationLogs`.
 
-**Data flow:** MCP → APIM `/search` → AI Search on its public endpoint (MCP managed identity token, forwarded unchanged; no key), filtered on `group_ids` from the caller's token. The facade admits only the MCP identity. The index itself is created by `make ingest` (`backend/ingestion/ingest.py`, which uses the root output `search_endpoint`, i.e. the service directly), not Terraform.
+**Data flow:** MCP → APIM `/search` → AI Search on its public endpoint (MCP managed identity token, forwarded unchanged; no key), filtered on `group_ids` from the caller's token. Supervisor → APIM `/search` → the `user-memory` index (users' long-term memory: written by its daily builder, read at each turn filtered on the caller's object ID and current groups). The facade admits the MCP and supervisor identities. Both indexes are created by `make ingest` or the CD ingest job (`backend/ingestion/ingest.py --all` / `--create-index`, from `index_schema.json` and `memory_index_schema.json`; it uses the root output `search_endpoint`, i.e. the service directly), not Terraform: a Search index is a data-plane object. Create `user-memory` (ingest) **before** the first apply that adds the supervisor's role on it.
 
 ---
 
@@ -535,6 +535,7 @@ The GitHub OIDC identities (formerly `github.tf` in this module) and every assig
 | Supervisor MI | Azure Service Bus Data Receiver | `supervisor-inbox` subscription | `supervisor_inbox_receive` |
 | Supervisor MI | Storage Table Data Contributor | Table `supervisortasks` only (`st<prefix>state`) | `supervisor_task_table` |
 | Supervisor MI | Storage Table Data Contributor | Table `conversations` only (`st<prefix>state`) | `supervisor_conversation_table` |
+| Supervisor MI | Search Index Data Contributor | Index `user-memory` only (long-term memory) | `supervisor_memory_index` |
 | Agent MIs (×3) | Cognitive Services User | Content Safety | `agent_content_safety` |
 | Agent MIs (×3) | AcrPull | ACR | `agent_acr` |
 | Agent MIs (×3) | `Agent` app role (Entra) | Agents app (APIM `/openai`) | `agent_role` |

@@ -40,6 +40,8 @@ const history = vi.hoisted(() => ({
   getConversation: vi.fn(),
   deleteConversation: vi.fn(),
   clearConversations: vi.fn(),
+  getMemorySetting: vi.fn(),
+  setMemorySetting: vi.fn(),
 }));
 vi.mock("../api", () => ({
   removeLegacyHistory: vi.fn(),
@@ -55,6 +57,8 @@ function resetHistory() {
   history.getConversation.mockReset().mockResolvedValue(null);
   history.deleteConversation.mockReset().mockResolvedValue(undefined);
   history.clearConversations.mockReset().mockResolvedValue(0);
+  history.getMemorySetting.mockReset().mockResolvedValue(false);
+  history.setMemorySetting.mockReset().mockImplementation(async (on: boolean) => on);
 }
 
 // ── Tests ───────────────────────────────────────────────────────────
@@ -399,3 +403,71 @@ describe("App — server-side history in the sidebar", () => {
     expect(screen.getByPlaceholderText(/Ask an HR/)).toBeEnabled();
   });
 });
+
+describe("App — long-term memory", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetHistory();
+  });
+
+  it("shows the opt-in setting, off by default, and turns it on", async () => {
+    render(<App />);
+
+    const toggle = await screen.findByLabelText(/Use memories of older conversations/);
+    expect(toggle).not.toBeChecked();
+
+    await userEvent.click(toggle);
+
+    expect(history.setMemorySetting).toHaveBeenCalledWith(true);
+    await waitFor(() => expect(toggle).toBeChecked());
+  });
+
+  it("asks before turning memory off (it deletes the memories)", async () => {
+    history.getMemorySetting.mockResolvedValue(true);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+    render(<App />);
+
+    const toggle = await screen.findByLabelText(/Use memories of older conversations/);
+    await waitFor(() => expect(toggle).toBeChecked());
+    await userEvent.click(toggle);
+
+    expect(confirm).toHaveBeenCalled();
+    expect(history.setMemorySetting).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it("hides the setting when it cannot be read", async () => {
+    history.getMemorySetting.mockRejectedValue(new Error("down"));
+    render(<App />);
+
+    await waitFor(() => expect(history.getMemorySetting).toHaveBeenCalled());
+    expect(screen.queryByLabelText(/Use memories of older conversations/)).not.toBeInTheDocument();
+  });
+
+  it("shows the memories an answer used", async () => {
+    mockSendMessage.mockResolvedValue({
+      answer: "Your team's PTO is 25 days.",
+      conversationId: "c1",
+      memories: ["The user works in Finance"],
+    });
+    render(<App />);
+
+    await userEvent.type(screen.getByPlaceholderText(/Ask an HR/), "My PTO?");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText("Memories used (1)")).toBeInTheDocument();
+    expect(screen.getByText("The user works in Finance")).toBeInTheDocument();
+  });
+
+  it("shows no disclosure when no memory was used", async () => {
+    mockSendMessage.mockResolvedValue({ answer: "20 days.", conversationId: "c1", memories: [] });
+    render(<App />);
+
+    await userEvent.type(screen.getByPlaceholderText(/Ask an HR/), "PTO?");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText("20 days.")).toBeInTheDocument();
+    expect(screen.queryByText(/Memories used/)).not.toBeInTheDocument();
+  });
+});
+

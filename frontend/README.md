@@ -53,7 +53,7 @@ The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks 
 | `index.html` | HTML shell: `<div id="root">`, loads `/src/main.tsx`, title "IGM Pilot Chatbot" |
 | `src/main.tsx` | Entry point: renders `<App />` inside `<MsalProvider instance={msalInstance}>` (React `StrictMode`), imports `styles.css` |
 | `src/authConfig.ts` | MSAL configuration: `msalInstance` (`PublicClientApplication`), `loginRequest` (scopes), `apiScope`, `apiBaseUrl` |
-| `src/api.ts` | `useChatApi()` hook: token acquisition, `POST {apiBaseUrl}/a2a/tasks` with the turn headers (`X-Turn-Id`, `X-Conversation-Id`), polling `GET {apiBaseUrl}/a2a/tasks/{id}` for the answer, error mapping, conversation history from `{apiBaseUrl}/conversations` (list, open, delete, clear); `Message`, `ConversationSummary` and `Conversation` types |
+| `src/api.ts` | `useChatApi()` hook: token acquisition, `POST {apiBaseUrl}/a2a/tasks` with the turn headers (`X-Turn-Id`, `X-Conversation-Id`), polling `GET {apiBaseUrl}/a2a/tasks/{id}` for the answer and the memories it used, error mapping, conversation history from `{apiBaseUrl}/conversations` (list, open, delete, clear), the memory setting (`{apiBaseUrl}/memory/settings`); `Message`, `Answer`, `ConversationSummary` and `Conversation` types |
 | `src/App.tsx` | The whole UI: header (sign in/out, New Chat, sidebar toggle), history sidebar, chat bubbles (Markdown for assistant), welcome screen with suggestion chips, typing indicator, composer |
 | `src/styles.css` | All styling (layout, header, sidebar, bubbles, Markdown, code blocks, suggestion chips, typing indicator) |
 | `src/vite-env.d.ts` | Types for the four `VITE_*` variables on `import.meta.env` |
@@ -86,9 +86,18 @@ The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks 
   (`scope=all`). Deleting removes it from the user's history; the audit envelope keeps its own
   record. Only the signed-in user's conversations are ever returned (the server keys them by the
   token's object ID). Nothing is kept in the browser: the per-tab history of earlier versions
-  (`igm-conversations*` in `sessionStorage`) is removed on load. History is **not** yet sent to
-  the supervisor as context: every request carries only the current prompt (plan:
-  `docs/plans/conversation-history-and-memory.md`, phase 2).
+  (`igm-conversations*` in `sessionStorage`) is removed on load. The supervisor uses the user's
+  own history as context on the server (follow-up questions; plan
+  `docs/plans/conversation-history-and-memory.md`, phases 2 and 3): the browser sends only the
+  new message and the conversation ID.
+- **Memory of older conversations** (opt-in, **off by default**): the checkbox "Use memories of
+  older conversations (10–90 days)" in the sidebar reads and sets `GET`/`PUT
+  {apiBaseUrl}/memory/settings`. On, the supervisor distils facts from conversations once they
+  are 10 days old and may use them as background. Turning it off asks first and **deletes** the
+  user's memories. An answer that drew on memories shows **"Memories used (n)"**, a disclosure
+  listing them (from the task result, and on reopened conversations from the stored turn).
+  **Forget everything** and deleting a conversation also delete the memories built from it.
+  The setting is hidden when it cannot be read.
 - **Errors** appear as an assistant bubble: `**Error:** <message>` (see
   [Error handling](#error-handling)).
 
@@ -439,8 +448,8 @@ npx vitest run                 # or: npm test
 
 | File | Tests | Covers |
 | --- | --- | --- |
-| `src/__tests__/App.test.tsx` | 23 | 5.1 renders (header, welcome screen, suggestion chips, sign-in/new-chat buttons); 5.2 chat input (field, send button enable/disable, chips fill the input); 5.3 send message (user message shown, API error shown, input disabled while busy); 5.6 Markdown (bold, inline code, code blocks, lists); sidebar history (7): loads the recent window, refreshes after an answer, opens a conversation from the server, older conversations, Clear deletes only the recent window, Forget everything asks first, history errors leave the chat usable |
-| `src/__tests__/api.test.ts` | 14 | 5.4 server-side history (10, `fetch` stubbed): account key, list recent and older with the bearer token, open as chat messages, 404 as not found, delete one, Clear (`scope=recent`) and Forget everything (`scope=all`), server error message, turn order, old per-tab history removed. `sendMessage` submit and poll (4, `fetch` stubbed, fake timers): polls until `completed` and returns the answer (POST URL and method, poll URL, bearer token on the poll), a `failed` task becomes an error with its message, a rejected submission (Content Safety 400) shows `detail.message`, gives up after the polling timeout ("took too long") |
+| `src/__tests__/App.test.tsx` | 28 | 5.1 renders (header, welcome screen, suggestion chips, sign-in/new-chat buttons); 5.2 chat input (field, send button enable/disable, chips fill the input); 5.3 send message (user message shown, API error shown, input disabled while busy); 5.6 Markdown (bold, inline code, code blocks, lists); sidebar history (7): loads the recent window, refreshes after an answer, opens a conversation from the server, older conversations, Clear deletes only the recent window, Forget everything asks first, history errors leave the chat usable; memory (5): the opt-in setting off by default and turned on, asks before turning it off, hidden when unreadable, "Memories used" shown, no disclosure without memories |
+| `src/__tests__/api.test.ts` | 18 | 5.4 server-side history (10, `fetch` stubbed): account key, list recent and older with the bearer token, open as chat messages, 404 as not found, delete one, Clear (`scope=recent`) and Forget everything (`scope=all`), server error message, turn order, old per-tab history removed. `sendMessage` submit and poll (4, `fetch` stubbed, fake timers): polls until `completed` and returns the answer (POST URL and method, poll URL, bearer token on the poll), a `failed` task becomes an error with its message, a rejected submission (Content Safety 400) shows `detail.message`, gives up after the polling timeout ("took too long"). Memory (4): read the setting with the bearer token, turn it on with a PUT, a failed change is an error, stored turns keep their memories |
 | `src/__tests__/authConfig.test.ts` | 3 | 5.5 exports (`apiScope`, `loginRequest`, `msalInstance`), `msalInstance` is a `PublicClientApplication`, `apiBaseUrl` defaults to `/supervisor` |
 
 30 tests in total (counted from the test files). Not covered: the `X-Turn-Id` /

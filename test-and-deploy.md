@@ -210,7 +210,7 @@ Every facade should show only 200 or 204. A 401 is a token the facade rejected
 | 5 Frontend tests | `test.sh` | vitest, build | as CI |
 | 7 Kill switch | `test.sh` | pytest over `backend/` | as CI |
 | 8 Audit envelope, unit | `test.sh` | pytest over `backend/` | as CI |
-| Image builds (5 images, no push) | `docker build` | only with `CI_IMAGE_CHECK` or **images** ticked | only with `CI_IMAGE_CHECK` |
+| Image builds (5 images, no push) | `docker build` | only with `CI_IMAGE_CHECK`, or in a run started by hand with **images** ticked | only with `CI_IMAGE_CHECK` |
 | 6, 8 Against Azure | `test.sh`, by hand | no | no |
 | Terraform fmt, validate | by hand | yes | yes |
 | Terraform plan | by hand | yes | yes (its own) |

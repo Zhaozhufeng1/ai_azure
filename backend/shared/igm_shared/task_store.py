@@ -53,6 +53,8 @@ class TaskRecord:
     status: str = SUBMITTED
     content: str = ""
     error: str = ""
+    # JSON list: the memory items the answer drew on ("Memories used").
+    memories: str = ""
     conversation_id: str = ""
     turn_id: str = ""
     accepted_at: float = 0.0  # epoch seconds

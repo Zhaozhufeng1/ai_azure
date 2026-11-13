@@ -198,7 +198,7 @@ describe("useChatApi — sendMessage (submit and poll)", () => {
 
     const result = await send("What is PTO?");
 
-    expect(result).toEqual({ answer: "20 days.", conversationId: "conv-1" });
+    expect(result).toEqual({ answer: "20 days.", conversationId: "conv-1", memories: [] });
     expect(fetchMock).toHaveBeenCalledTimes(3);
     const [postUrl, postInit] = fetchMock.mock.calls[0];
     expect(postUrl).toBe("/supervisor/a2a/tasks");
@@ -248,3 +248,52 @@ describe("useChatApi — sendMessage (submit and poll)", () => {
     await expect(send("slow")).rejects.toThrow("took too long");
   });
 });
+
+describe("useChatApi — long-term memory", () => {
+  beforeEach(() => {
+    msal.accounts.splice(0, msal.accounts.length, USER_A);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads the memory setting with the user's token", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, { enabled: false }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useChatApi());
+
+    expect(await result.current.getMemorySetting()).toBe(false);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/supervisor/memory/settings");
+    expect(init.headers.Authorization).toBe("Bearer mock-token");
+  });
+
+  it("turns memory on with a PUT", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, { enabled: true, deleted: 0 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useChatApi());
+
+    expect(await result.current.setMemorySetting(true)).toBe(true);
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body)).toEqual({ enabled: true });
+  });
+
+  it("reports a failed setting change", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(503, { detail: "History is unavailable." })));
+    const { result } = renderHook(() => useChatApi());
+
+    await expect(result.current.setMemorySetting(false)).rejects.toThrow("History is unavailable.");
+  });
+
+  it("keeps the memories a stored answer used", () => {
+    const messages = turnsToMessages([
+      { turnId: "t1", acceptedAt: 1, prompt: "Q", answer: "A", memories: ["Works in Finance"] },
+      { turnId: "t2", acceptedAt: 2, prompt: "Q2", answer: "A2", memories: [] },
+    ]);
+    expect(messages[1].memories).toEqual(["Works in Finance"]);
+    expect(messages[3].memories).toBeUndefined();
+  });
+});
+

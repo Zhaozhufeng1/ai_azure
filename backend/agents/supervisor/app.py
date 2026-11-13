@@ -26,7 +26,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from igm_shared import context, conversation_store
+from igm_shared import context, conversation_store, memory_builder
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
@@ -111,7 +111,7 @@ async def handle_inbox_task(task: TaskMessage) -> dict:
     verified token, not taken from the message body.
     """
     conversation_id = str(task.payload.get("conversation_id") or current_turn()[0])
-    content, replies, context_labels = await answer_with_context(
+    content, replies, context_labels, memories = await answer_with_memory(
         str(task.payload.get("prompt", "")),
         caller_oid=task.caller_oid,
         caller_groups=task.caller_groups,
@@ -120,11 +120,13 @@ async def handle_inbox_task(task: TaskMessage) -> dict:
     )
     # Each specialist's own reply, for the conversation history (labelled and
     # stored separately by the inbox worker, never blended), and the labels of
-    # the context the answer drew on (taint).
+    # the context the answer drew on (taint), and the memory items it used
+    # (shown to the user).
     return {
         "content": content,
         "agent_replies": replies,
         "context_labels": context_labels.to_dict(),
+        "memories": memories,
     }
 
 
@@ -187,14 +189,36 @@ async def answer_with_context(
     mcp_token: str,
     conversation_id: str = "",
 ) -> tuple[str, list[dict], Labels]:
-    """The final answer, each specialist's reply, and the labels of the context used.
+    """The final answer, each specialist's reply, and the labels of the context used."""
+    content, replies, used, _ = await answer_with_memory(
+        prompt,
+        caller_oid=caller_oid,
+        caller_groups=caller_groups,
+        mcp_token=mcp_token,
+        conversation_id=conversation_id,
+    )
+    return content, replies, used
+
+
+async def answer_with_memory(
+    prompt: str,
+    *,
+    caller_oid: str,
+    caller_groups: list[str],
+    mcp_token: str,
+    conversation_id: str = "",
+) -> tuple[str, list[dict], Labels, list[str]]:
+    """The final answer, each specialist's reply, the labels of the context used,
+    and the memory items the answer drew on.
 
     A reply is {"agent", "question", "question_labels", "content",
     "document_groups"}; document groups are None when the specialist did not
     report them (labelled at its maximum sensitivity).
     """
     llm = AoaiClient(managed_identity=True)
-    loaded = await context.load(caller_oid, conversation_id)
+    loaded = await context.load(
+        caller_oid, conversation_id, query=prompt, caller_groups=caller_groups, llm=llm
+    )
     aggregation = context.assemble(AGGREGATION, loaded, caller_groups)
     aggregation_question = await context.rewrite(prompt, aggregation, destination(AGGREGATION), llm)
     standalone = aggregation_question[0]
@@ -236,14 +260,15 @@ async def answer_with_context(
         for name, content in results.items()
     ]
     used = aggregation.labels
+    memories = aggregation.memories
 
     if not results:
         if denied:
             reply = _no_access_message(denied)
             if set(errors) - set(denied):
                 reply += " " + GENERIC_FAILURE
-            return reply, replies, used
-        return GENERIC_FAILURE, replies, used
+            return reply, replies, used, memories
+        return GENERIC_FAILURE, replies, used, memories
 
     # Format answers for aggregation. A denial is described plainly rather than
     # with the policy's wording (group names, internal targets).
@@ -270,7 +295,10 @@ async def answer_with_context(
                 {
                     "role": "system",
                     "content": "Synthesize the specialist answers into one helpful response. "
-                    "If any specialist encountered an error, note it briefly.",
+                    "If any specialist encountered an error, note it briefly. "
+                    "Background from older conversations may be out of date: if it "
+                    "conflicts with the current conversation or the answers, follow "
+                    "those.",
                 },
                 {
                     "role": "user",
@@ -282,35 +310,43 @@ async def answer_with_context(
                 },
             ]
         )
-        return final, replies, used
+        return final, replies, used, memories
     except Exception as exc:
         # If aggregation fails, return the raw answers
         add_span_attributes({"aggregation.error": str(exc)})
         raw = "Here are the results from the specialists:\n\n" + "\n".join(answers)
-        return raw, replies, used
+        return raw, replies, used, memories
 
 
 PURGE_FIRST_DELAY_SECONDS = 300
 PURGE_INTERVAL_SECONDS = 24 * 3600
 
 
+async def history_maintenance() -> None:
+    """Once a day: delete conversations past their retention, then build the
+    long-term memory of those that turned 10 days old and delete memory items
+    whose conversation is gone. Idempotent, so every replica may run it."""
+    count = await conversation_store.purge_expired()
+    logger.info("Conversation history purge: %d deleted", count)
+    stats = await memory_builder.build_memories()
+    logger.info("Memory build: %s", stats)
+
+
 async def purge_history_daily() -> None:
-    """Delete conversations past their retention, once a day. Idempotent, so
-    every replica may run it."""
+    """Run history_maintenance once a day (first after a few minutes)."""
     await asyncio.sleep(PURGE_FIRST_DELAY_SECONDS)
     while True:
         try:
-            count = await conversation_store.purge_expired()
-            logger.info("Conversation history purge: %d deleted", count)
+            await history_maintenance()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Conversation history purge failed: %s", exc)
+            logger.warning("Conversation history maintenance failed: %s", exc)
         await asyncio.sleep(PURGE_INTERVAL_SECONDS)
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
     """Start the inbox worker that answers the requests accepted by POST /a2a/tasks,
-    and the daily purge of expired conversation history."""
+    and the daily history maintenance (purge, long-term memory)."""
     worker = InboxWorker(handle_inbox_task, agent="supervisor")
     task = asyncio.create_task(worker.start())
     purge = asyncio.create_task(purge_history_daily())

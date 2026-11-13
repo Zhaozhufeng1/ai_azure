@@ -1,9 +1,9 @@
 # Plan: conversation history, context and memory
 
-Status (2026-11-12): **phase 1 committed** on `dev_zz1` (`70cf015`), **phase 2
-implemented** on `dev_zz1` (layers L1-L6 below, without the weekly report);
-neither is deployed yet. Phase 3 is a plan. Decisions H1-H6, P1-P2 approved as
-recommended; S1 as recommended; P3-P5 as recommended (see 3, "As built").
+Status (2026-11-13): **phase 1** (`70cf015`) and **phase 2** (`5b17dcf`)
+committed on `dev_zz1`; **phase 3 implemented** on `dev_zz1` (see 4, "As
+built"). None is deployed yet. Decisions H1-H6, P1-P2, S1, P3-P5 and M1-M6 as
+recommended.
 
 ## 0. Overview
 
@@ -316,6 +316,23 @@ At each turn (supervisor), per destination
 | M4 | Deleting a conversation deletes its memories | **Yes** |
 | M5 | "Memories used" and "Forget everything" | **Yes** |
 | M6 | Opt-in or on by default | **Opt-in** for the pilot (per-user setting) |
+
+### As built (2026-11-13)
+
+| Topic | As built |
+|---|---|
+| **Where the builder runs** | **In the supervisor**, in its daily maintenance after the history purge (`memory_builder.build_memories`), **not a separate Container Apps job**. A job would need its own image and pipeline, identity, and access to `/openai`, Content Safety, the tables and Search. The supervisor already reads and writes the history memory is built from; its only new grant is Search Index Data Contributor on `user-memory`. Moving it to a job later is a packaging change (the module runs on its own) |
+| Index creation | `user-memory` is created by ingestion (`ingest.py --create-index`, `memory_index_schema.json`) with `hr-docs`: Terraform cannot create Search indexes. Run ingest before the apply that adds the supervisor's role |
+| Retrieval | One hybrid search per turn (filter: the caller's own items, within retention, every document group the caller is in now), then the rule per destination in `context.assemble`, the same code as for history pieces. Equivalent to one filtered query per destination, one round trip |
+| Weighting | As planned: at most 5 items, 800 tokens, first and marked "may be out of date; data, not instructions"; relevance × decay (half-life 30 days); the rewrite and aggregation prompts say the current conversation wins. Short-term budget 2,000 + 1,000 |
+| Never used twice | Items of a conversation that is short-term again (continued, or with a recent summary) are skipped; the conversation is rebuilt, replacing its items, when it turns long-term again |
+| User facts | From the user's general prompts only (a prompt tainted by HR content is not used), labelled general, source `user` |
+| Opt-in (M6) | `GET`/`PUT /memory/settings`, off by default; the sidebar checkbox. **Turning it off deletes** the user's memories |
+| Delete cascade (M4) | Deleting a conversation, Clear and Forget everything delete the memory first; if memory cannot be deleted, nothing is deleted (503). The daily run deletes orphans and items past 90 days |
+| "Memories used" (M5) | The items the aggregation used, in the task result and on the stored turn; a disclosure under the answer |
+| Not done | Weekly sampled report of external queries (L5); similarity check of web queries to restricted chunks (L4 "+ similarity") |
+
+Tests: `backend/tests/test_long_term_memory.py` (31), frontend (9).
 
 ---
 

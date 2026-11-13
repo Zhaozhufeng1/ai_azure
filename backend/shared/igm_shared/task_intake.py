@@ -23,6 +23,7 @@ only this agent's identity can unwrap it (see task_token.py).
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import uuid
@@ -187,6 +188,7 @@ class InboxWorker(AgentWorker):
             "outcome": "completed",
             "agent_replies": replies,
             "context_labels": result.get("context_labels"),
+            "memories": [str(m) for m in result.get("memories") or []][:10],
         }
 
     async def _reply(self, task: TaskMessage, session_id: str, payload: dict[str, Any]) -> None:
@@ -198,7 +200,11 @@ class InboxWorker(AgentWorker):
             user_error = KILLED_MESSAGE if outcome == "killed" else GENERIC_FAILURE
             changes = {"status": task_store.FAILED, "error": user_error}
         else:
-            changes = {"status": task_store.COMPLETED, "content": str(payload.get("content", ""))}
+            changes = {
+                "status": task_store.COMPLETED,
+                "content": str(payload.get("content", "")),
+                "memories": json.dumps(payload.get("memories") or []),
+            }
 
         accepted_at = float(task.payload.get("accepted_at") or time.time())
         bound_conversation, bound_turn = current_turn()
@@ -320,6 +326,7 @@ async def _record_history(
             answer_labels=answer_labels,
             replies=replies,
             prompt_labels=prompt_labels,
+            memories=[str(m) for m in payload.get("memories") or []],
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Task %s not added to history: %s", task.task_id, exc)

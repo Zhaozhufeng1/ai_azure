@@ -9,6 +9,7 @@ variable "mcp_image" { type = string }
 variable "apim_base_url" { type = string }
 variable "search_endpoint" { type = string }
 variable "search_index_name" { type = string }
+variable "memory_index_name" { type = string }
 variable "chat_deployment" { type = string }
 variable "embedding_deployment" { type = string }
 variable "aoai_api_version" { type = string }
@@ -251,6 +252,16 @@ resource "azurerm_container_app" "agent" {
       env {
         name  = "AGENT_LABEL_POLICY"
         value = var.agent_label_policy
+      }
+      env {
+        # Long-term memory (supervisor): the memory index, through the APIM
+        # /search facade. Empty for the specialists (they search through MCP).
+        name  = "SEARCH_ENDPOINT"
+        value = each.key == "supervisor" ? var.search_endpoint : ""
+      }
+      env {
+        name  = "MEMORY_INDEX_NAME"
+        value = var.memory_index_name
       }
       env {
         # Only the supervisor is internet-reachable; it must also receive APIM's

@@ -26,6 +26,8 @@ locals {
     hr       = { default = "confidential", max = "restricted", group = "hr", accepts = ["hr"], egress = "internal" }
     research = { default = "general", max = "general", group = "research", accepts = ["research"], egress = "external" }
   })
+  # Long-term memory index (created by ingestion with the documents index).
+  memory_index_name = "user-memory"
   agents = {
     supervisor = { port = 8080 }
     research   = { port = 8080 }
@@ -109,6 +111,7 @@ module "container_apps" {
   # Outbound HTTP goes through APIM facades (apim_outbound.tf), not the services.
   search_endpoint                      = "${module.apim.gateway_url}/search"
   search_index_name                    = var.search_index_name
+  memory_index_name                    = local.memory_index_name
   chat_deployment                      = var.aoai_chat_model
   embedding_deployment                 = var.aoai_embedding_model
   aoai_api_version                     = var.aoai_api_version
@@ -245,6 +248,7 @@ module "identity" {
   openai_account_id   = module.ai.openai_account_id
   search_service_id   = module.search.search_service_id
   search_index_name   = var.search_index_name
+  memory_index_name   = local.memory_index_name
   key_vault_id        = module.core.key_vault_id
   # The key_vault tool's secrets, and the outbound check's term list.
   key_vault_secret_names = concat(

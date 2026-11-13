@@ -20,6 +20,9 @@ object ID from the validated token, never from a request):
                                                 from the user's other recent
                                                 conversations)
 
+  p|memory                                      the user's memory setting
+                                                (opt-in, phase 3)
+
 The turn row also carries the prompt's labels (prompt_sensitivity,
 prompt_document_groups): the context its rewrite drew on and the replies it
 got. Context assembly (context.py) reads turns, replies and summaries and
@@ -101,13 +104,14 @@ class Conversation:
 class Piece:
     """A stored text that may be reused as context, with its labels."""
 
-    kind: str  # "prompt", "reply" or "summary"
+    kind: str  # "prompt", "reply", "summary" or "memory"
     conversation_id: str
     turn_id: str
     accepted_at: float
     text: str
     labels: Labels
     question: str = ""  # replies: the question the agent was given
+    score: float = 0.0  # memory: search relevance
 
     @property
     def key(self) -> str:
@@ -298,6 +302,14 @@ def _labels_of(entity: dict[str, Any], prefix: str = "") -> Labels:
     )
 
 
+def _json_list(raw: Any) -> list[str]:
+    try:
+        value = json.loads(raw or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return []
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
 def _labels_fields(labels: Labels) -> dict[str, Any]:
     return {
         "source_agent": labels.source_agent,
@@ -320,12 +332,14 @@ async def record_turn(
     answer_labels: Labels,
     replies: list[AgentReply],
     prompt_labels: Labels | None = None,
+    memories: list[str] | None = None,
     now: float | None = None,
 ) -> None:
     """Store one completed turn, its specialists' replies, and the conversation row.
 
     `prompt_labels`: the prompt's labels (default general: a phase-1 turn, or
-    one whose rewrite used no context).
+    one whose rewrite used no context). `memories`: the memory items the
+    answer drew on, shown to the user ("Memories used").
     """
     _check_oid(oid)
     if not valid_id(conversation_id) or not valid_id(turn_id):
@@ -342,6 +356,7 @@ async def record_turn(
             "accepted_at": float(accepted_at),
             "prompt": _clip(prompt),
             "answer": _clip(answer),
+            "memories": json.dumps([_clip(m, 500) for m in (memories or [])][:10]),
             **_labels_fields(answer_labels),
             **{f"prompt_{k}": v for k, v in _labels_fields(prompt_labels or Labels(USER)).items()},
         }
@@ -428,6 +443,7 @@ async def get_conversation(
             "acceptedAt": float(e.get("accepted_at", 0.0)),
             "prompt": str(e.get("prompt", "")),
             "answer": str(e.get("answer", "")),
+            "memories": _json_list(e.get("memories")),
         }
         for e in await _query(oid, _turn_prefix(conversation_id))
     ]
@@ -562,3 +578,54 @@ async def recent_summaries(oid: str, *, since: float, exclude: str = "") -> list
     pieces = [p for p in pieces if p.accepted_at >= since and p.conversation_id != exclude]
     pieces.sort(key=lambda p: p.accepted_at, reverse=True)
     return pieces
+
+
+# --- Memory (phase 3) ----------------------------------------------------------
+
+MEMORY_SETTING = "p|memory"
+
+
+async def memory_enabled(oid: str) -> bool:
+    """Has the caller opted in to long-term memory? (Off by default: M6.)"""
+    _check_oid(oid)
+    entity = await _get(oid, MEMORY_SETTING)
+    return bool(entity and entity.get("enabled"))
+
+
+async def set_memory_enabled(oid: str, enabled: bool, now: float | None = None) -> None:
+    _check_oid(oid)
+    await _put(
+        {
+            "PartitionKey": oid,
+            "RowKey": MEMORY_SETTING,
+            "enabled": bool(enabled),
+            "updated_at": float(time.time() if now is None else now),
+        }
+    )
+
+
+async def all_conversations() -> list[tuple[str, Conversation, float]]:
+    """Every user's conversations: (oid, conversation, memory built for updated_at)."""
+    return [
+        (
+            str(e["PartitionKey"]),
+            _to_conversation(e),
+            float(e.get("memory_built_at") or 0.0),
+        )
+        for e in await _query(None, "c|")
+    ]
+
+
+async def mark_memory_built(oid: str, conversation_id: str, updated_at: float) -> None:
+    """Record that memory was built from the conversation as of `updated_at`.
+
+    A later turn rewrites the row without this mark: memory is then rebuilt
+    when the conversation is long-term again.
+    """
+    _check_oid(oid)
+    entity = await _get(oid, _conv_key(conversation_id))
+    if entity is None or float(entity.get("updated_at", 0.0)) != float(updated_at):
+        return  # deleted, or continued since: not marked
+    entity = {k: v for k, v in entity.items() if not k.startswith(("odata.", "Timestamp"))}
+    entity["memory_built_at"] = float(updated_at)
+    await _put(entity)
