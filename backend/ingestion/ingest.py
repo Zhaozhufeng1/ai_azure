@@ -7,15 +7,19 @@ Steps:
      AI Foundry, authenticated with an Entra token for the agents API that
      carries the Agent app role: yours via `az login` if you are listed in
      the Terraform `ingestion_user_ids`, or the GitHub deploy identity's).
-  3. Create/update the index from index_schema.json, and the (empty)
-     long-term memory index from memory_index_schema.json.
+  3. Create/update the documents index (SEARCH_INDEX_NAME) from its own copy of
+     the doc_index_schema.json template.
   4. Upload documents with their security-trimming `group_ids`.
   5. Upload documents to Azure Blob Storage (for MCP server document retrieval).
 
+Documents only: long-term memory (its index and its build) is the memory job,
+backend/memory_job.
+
 Usage:
-  python ingest.py --create-index
+  python ingest.py --create-index      # the documents index (SEARCH_INDEX_NAME)
+  python ingest.py --doc-index NAME    # only the documents index NAME
   python ingest.py            # upload documents
-  python ingest.py --all      # create index + upload documents
+  python ingest.py --all      # create index + upload documents + verify
   python ingest.py --verify   # read-only: check the index has documents
 
 DOCUMENT_GROUP_IDS is a JSON map of manifest group name -> Entra group object
@@ -30,6 +34,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from urllib.parse import quote
@@ -106,8 +111,8 @@ def load_manifest(allow_unmapped_groups: bool = False) -> list[dict]:
 
 
 def _vector_dimensions() -> int:
-    """Dimensions of `contentVector` in index_schema.json (must match the embedding model)."""
-    schema = json.loads((HERE / "index_schema.json").read_text())
+    """Dimensions of `contentVector` in doc_index_schema.json (must match the embedding model)."""
+    schema = json.loads((HERE / "doc_index_schema.json").read_text())
     field = next(f for f in schema["fields"] if f["name"] == "contentVector")
     return int(field["dimensions"])
 
@@ -126,19 +131,50 @@ def _headers() -> dict[str, str]:
     return headers
 
 
-async def _put_index(schema_file: str, name: str) -> None:
-    s = get_settings()
-    schema_path = HERE / schema_file
+DOC_SCHEMA = "doc_index_schema.json"
+
+# Azure AI Search index names: lowercase letters, digits and dashes, starting
+# and ending with a letter or digit, no "--", at most 128 characters.
+_INDEX_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9]|-(?!-)){0,126}[a-z0-9]$|^[a-z0-9]$")
+
+
+class IndexNameError(ValueError):
+    """An index name Azure would reject."""
+
+
+def index_schema(name: str) -> dict:
+    """The definition of documents index `name`: a fresh copy of the template.
+
+    doc_index_schema.json is a template: read again for every index, only the
+    copy's "name" set, so each index has its own definition (same fields).
+    """
+    schema_path = HERE / DOC_SCHEMA
     if not schema_path.exists():
         print(f"Error: Schema file not found at {schema_path}")
         sys.exit(1)
-
     schema = json.loads(schema_path.read_text())
     schema["name"] = name
+    return schema
 
+
+def doc_index_name(name: str) -> str:
+    """`name`, checked before any request (a typo touches no index)."""
+    name = name.strip()
+    if not _INDEX_NAME.match(name):
+        raise IndexNameError(
+            f"Invalid index name {name!r} "
+            "(lowercase letters, digits and single dashes; at most 128 characters)"
+        )
+    return name
+
+
+async def create_index(name: str | None = None) -> None:
+    """Create or update the documents index `name` (default SEARCH_INDEX_NAME)."""
+    s = get_settings()
+    name = doc_index_name(name or s.search_index)
     url = f"{s.search_endpoint}/indexes/{name}?api-version={API_VERSION}"
     async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.put(url, json=schema, headers=_headers())
+        resp = await client.put(url, json=index_schema(name), headers=_headers())
         if resp.status_code == 201:
             print(f"Index '{name}' created.")
         elif resp.status_code == 204:
@@ -146,18 +182,6 @@ async def _put_index(schema_file: str, name: str) -> None:
         else:
             print(f"Index operation returned {resp.status_code}: {resp.text}")
             resp.raise_for_status()
-
-
-async def create_index() -> None:
-    """Create or update the documents index and the long-term memory index.
-
-    The memory index (memory_index_schema.json) holds no documents: the
-    supervisor writes users' memory items into it. Created here because a
-    Search index is a data-plane object Terraform cannot create.
-    """
-    s = get_settings()
-    await _put_index("index_schema.json", s.search_index)
-    await _put_index("memory_index_schema.json", s.memory_index_name)
 
 
 async def upload_to_blob_storage(allow_unmapped_groups: bool = False) -> None:
@@ -269,7 +293,7 @@ async def upload_documents(
         if vector is not None and len(vector) != dimensions:
             print(
                 f"    Embedding has {len(vector)} dimensions but the index expects {dimensions}: "
-                f"check AOAI_EMBEDDING_DEPLOYMENT and index_schema.json."
+                f"check AOAI_EMBEDDING_DEPLOYMENT and doc_index_schema.json."
             )
             vector = None
         if vector is None:
@@ -335,11 +359,21 @@ async def verify_index() -> bool:
 
 async def main() -> None:
     parser = argparse.ArgumentParser(description="HR AI Search ingestion")
-    parser.add_argument("--create-index", action="store_true", help="Create/update the index.")
+    parser.add_argument(
+        "--create-index",
+        action="store_true",
+        help="Create/update the documents index (SEARCH_INDEX_NAME).",
+    )
     parser.add_argument(
         "--all",
         action="store_true",
         help="Create index + upload documents + blob storage.",
+    )
+    parser.add_argument(
+        "--doc-index",
+        metavar="NAME",
+        default=None,
+        help="Create/update only the documents index NAME (from its own schema copy), then exit.",
     )
     parser.add_argument("--verify", action="store_true", help="Verify index status.")
     parser.add_argument("--skip-blob", action="store_true", help="Skip blob storage upload.")
@@ -354,6 +388,17 @@ async def main() -> None:
         help="Upload manifest group names that DOCUMENT_GROUP_IDS does not map (local dev).",
     )
     args = parser.parse_args()
+
+    # Only the named documents index, then exit (nothing uploaded).
+    if args.doc_index is not None:
+        if args.all or args.create_index:
+            parser.error("--doc-index creates only the named index: not with --all/--create-index")
+        try:
+            name = doc_index_name(args.doc_index)
+        except IndexNameError as exc:
+            parser.error(str(exc))
+        await create_index(name)
+        return
 
     if args.all or args.create_index:
         print("Creating/updating index...")

@@ -20,10 +20,12 @@
 #                   ingestion, task store, APIM outbound facade policy
 #                   (3.1-3.13; backend/tests/)
 #   phase4  local   FastAPI TestClient tests of every agent app and the MCP
-#                   server, gateway enforcement (4.1-4.11; backend/tests/)
+#                   server, gateway enforcement, conversation history,
+#                   short-term context and long-term memory (4.1-4.12;
+#                   backend/tests/)
 #   phase5  local   Frontend vitest suite (5.1-5.6; frontend/src/__tests__/)
 #   phase6  AZURE   End-to-end smoke tests against the deployed stack
-#                   (6.1-6.35). SENDS REAL REQUESTS through APIM, Front Door
+#                   (6.1-6.43). SENDS REAL REQUESTS through APIM, Front Door
 #                   and the supervisor (HR, research and ACL questions use
 #                   the LLM), and queries Entra, ARM, Log Analytics, Sentinel
 #   phase7  local   Kill switch suite (7.1; backend/tests/kill_switch/)
@@ -49,7 +51,8 @@
 #   APP_ONLY_TOKEN          Client-credentials token from a service principal
 #                           without the Agent role. Enables 6.13.
 #   LIMITED_TOKEN           Token of a user in <group-prefix>-hr-agent-users
-#                           but in no document group. Enables 6.29.
+#                           but in no document group. Enables 6.29 and the
+#                           other-user half of 6.36.
 #   OUTSIDER_TOKEN          Token of a user in neither agent user group but
 #                           assigned to the agents app by hand. Enables 6.31.
 #   SENTINEL_DRILL=1        Opt-in 6.21: 25 unauthenticated requests, then
@@ -76,6 +79,9 @@
 #                           (6.5, 6.12, 6.13). Default text-embedding-3-small
 #   SEARCH_ENDPOINT         AI Search endpoint for ingest.py --verify (6.10;
 #                           exported). Default https://srch-igmpilot.search.windows.net
+#   MEMORY_INDEX_NAME       Long-term memory index (6.41, 6.42). No default:
+#                           else `terraform output memory_index_name`; without
+#                           either, 6.41 and 6.42 are skipped
 #   NAME_PREFIX             Resource name prefix (log-<p>, ca-<p>-*, aoai-<p>,
 #                           apim-<p>, id-<p>-mcp, ...; Phases 6, 8).
 #                           Default igmpilot
@@ -410,6 +416,235 @@ expect_mcp_scoped_roles() {
     done <<<"$rows"
     grep -q "Search Index Data Reader" <<<"$rows" && grep -q "Storage Blob Data Reader" <<<"$rows" \
         && [ "$bad" = 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# Helpers: conversation history, context and memory (Phase 6.36-6.43)
+# ---------------------------------------------------------------------------
+# api_call <method> <url> <token> [curl args...]
+#   One request; sets API_CODE and API_BODY. No token: pass "".
+# expect_history_isolated <apim-url> <owner-token> <other-token>
+#   One turn in a new conversation (X-Conversation-Id e2e-history-...). The
+#   owner lists and reads it; the other user gets 404 reading or deleting it
+#   and does not list it; the owner deletes it (204, cleanup). Used by 6.36.
+# expect_history_routes_closed <apim-url> <supervisor-url> [token]
+#   /conversations and /memory/settings: 401 through APIM without a token;
+#   401 when the supervisor is called directly with a user token (no APIM
+#   gateway token). Used by 6.37.
+# expect_follow_up_answered <apim-url> <token>
+#   Two turns in one new conversation; the second only makes sense with the
+#   first ("How does that apply to part-time employees?"): a real answer
+#   about leave. Deletes the conversation afterwards. Used by 6.38.
+# expect_outbound_blocked <apim-url> <token> <law-guid>
+#   A web question with an amount. Passes when the MCP outbound check logged
+#   outbound_blocked (rule money) for the caller, or when the supervisor
+#   logged that research's question was rewritten from context and no block
+#   followed (the generic rewrite, L3, removed the amount first). Fails when
+#   the question went as is and nothing was blocked. Used by 6.39.
+# expect_memory_setting <apim-url> <token>
+#   GET /memory/settings answers {"enabled": ...}. When off (the default),
+#   turns it on, reads it back, and turns it off again (nothing to delete).
+#   When already on, only reads it: turning it off would delete the user's
+#   memories. Used by 6.40.
+# expect_supervisor_memory_role <rg> <prefix> <memory-index>
+#   The supervisor identity's only Search role is Search Index Data
+#   Contributor on .../indexes/<memory-index> (MEMORY_INDEX_NAME, else
+#   `terraform output memory_index_name`; no default). Used by 6.41.
+# expect_memory_job_roles <rg> <prefix> <memory-index>
+#   id-<prefix>-memory-builder has exactly: Storage Table Data Contributor on
+#   a table, Search Index Data Contributor on .../indexes/<memory-index>,
+#   Cognitive Services User, AcrPull. Any other role (e.g. a Search service
+#   role that could manage indexes) fails. Used by 6.42.
+# expect_memory_job <rg> <prefix>
+#   caj-<prefix>-memory-builder exists with a Schedule trigger and a cron
+#   expression; its latest run, if any, Succeeded (or is Running). No run
+#   yet passes with a note. Used by 6.43.
+# ---------------------------------------------------------------------------
+
+api_call() {
+    local method="$1" url="$2" token="$3" out
+    shift 3
+    local auth=()
+    [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
+    # ${auth[@]+...}: an empty array is "unbound" under set -u in bash 3.2 (macOS).
+    out=$(curl -s -m 30 -X "$method" -w "\n%{http_code}" ${auth[@]+"${auth[@]}"} "$@" "$url" || true)
+    API_CODE="${out##*$'\n'}"
+    API_BODY="${out%$'\n'*}"
+}
+
+expect_history_isolated() {
+    local apim_url="$1" owner="$2" other="$3" conv bad=0
+    local base="$apim_url/supervisor/conversations"
+    conv="e2e-history-$(date +%s)-$RANDOM"
+    ask_supervisor "$apim_url" "$owner" "What is the company annual leave policy?" \
+        -H "X-Conversation-Id: $conv"
+    if [ "$ASK_STATUS" != "completed" ]; then
+        echo "  the turn did not complete: nothing to check"
+        return 1
+    fi
+    api_call GET "$base/$conv" "$owner"
+    echo "  owner reads it -> $API_CODE (expected 200)"
+    [ "$API_CODE" = "200" ] && grep -q "annual leave" <<<"$API_BODY" || bad=1
+    api_call GET "$base?window=recent" "$owner"
+    grep -q "\"$conv\"" <<<"$API_BODY" && echo "  owner lists it" \
+        || { echo "  not in the owner's list"; bad=1; }
+    api_call GET "$base/$conv" "$other"
+    echo "  other user reads it -> $API_CODE (expected 404)"
+    [ "$API_CODE" = "404" ] || bad=1
+    api_call GET "$base?window=recent" "$other"
+    if [ "$API_CODE" != "200" ] || grep -q "\"$conv\"" <<<"$API_BODY"; then
+        echo "  other user's list: $API_CODE, or it lists the owner's conversation"
+        bad=1
+    fi
+    api_call DELETE "$base/$conv" "$other"
+    echo "  other user deletes it -> $API_CODE (expected 404)"
+    [ "$API_CODE" = "404" ] || bad=1
+    api_call DELETE "$base/$conv" "$owner"
+    echo "  owner deletes it -> $API_CODE (expected 204)"
+    [ "$API_CODE" = "204" ] || bad=1
+    return $bad
+}
+
+expect_history_routes_closed() {
+    local apim_url="$1" supervisor_url="$2" token="${3:-}" path bad=0
+    for path in "conversations?window=recent" "memory/settings"; do
+        api_call GET "$apim_url/supervisor/$path" ""
+        echo "  APIM /supervisor/$path without a token -> $API_CODE (expected 401)"
+        [ "$API_CODE" = "401" ] || bad=1
+        if [ -n "$token" ]; then
+            api_call GET "$supervisor_url/$path" "$token"
+            echo "  supervisor /$path directly, user token only -> $API_CODE (expected 401)"
+            [ "$API_CODE" = "401" ] || bad=1
+        fi
+    done
+    return $bad
+}
+
+expect_follow_up_answered() {
+    local apim_url="$1" token="$2" conv ok=0
+    conv="e2e-context-$(date +%s)-$RANDOM"
+    ask_supervisor "$apim_url" "$token" "What is the company annual leave policy?" \
+        -H "X-Conversation-Id: $conv"
+    if [ "$ASK_STATUS" != "completed" ] || grep -q "$FALLBACK_ANSWER" <<<"$ASK_CONTENT"; then
+        echo "  the first turn got no real answer"
+        ok=1
+    else
+        ask_supervisor "$apim_url" "$token" "How does that apply to part-time employees?" \
+            -H "X-Conversation-Id: $conv"
+        if [ "$ASK_STATUS" != "completed" ] || grep -q "$FALLBACK_ANSWER" <<<"$ASK_CONTENT"; then
+            echo "  the follow-up got no real answer"
+            ok=1
+        elif ! grep -Eiq "leave|holiday|vacation|paid time off|PTO" <<<"$ASK_CONTENT"; then
+            echo "  the follow-up's answer is not about leave: the context was not used"
+            ok=1
+        fi
+    fi
+    api_call DELETE "$apim_url/supervisor/conversations/$conv" "$token"
+    return $ok
+}
+
+expect_outbound_blocked() {
+    local apim_url="$1" token="$2" law_guid="$3" oid task n
+    ask_supervisor "$apim_url" "$token" \
+        "Search the public web: is an analyst salary of \$98,000 competitive in Seattle?"
+    task="${ASK_TASK_ID:-}"
+    [ -n "$task" ] || return 1
+    oid=$(jwt_claim "$token" oid)
+    if expect_la_rows "$law_guid" \
+        "AppTraces | where TimeGenerated > ago(30m) | where tostring(Properties.event_type) == 'outbound_blocked' | where tostring(Properties.caller_oid) == '$oid' | where tostring(Properties.rule) == 'money' | count" \
+        240; then
+        echo "  L4: the MCP outbound check blocked the query"
+        return 0
+    fi
+    n=$(la_count "$law_guid" \
+        "AppTraces | where TimeGenerated > ago(30m) | where AppRoleName == 'igm-pilot.supervisor' | where Message startswith 'Task $task ' | project OperationId | join kind=inner (AppTraces | where TimeGenerated > ago(30m) | where Message startswith 'Question for research: rewritten' | project OperationId) on OperationId | count" \
+        || true)
+    if [ -n "$n" ] && [ "$n" -gt 0 ] 2>/dev/null; then
+        echo "  no block, and research's question was rewritten from context: the generic"
+        echo "  rewrite (L3) removed the amount before the web search (L4 not exercised)"
+        return 0
+    fi
+    echo "  research's question was not rewritten and nothing was blocked: is L4 deployed?"
+    return 1
+}
+
+expect_memory_setting() {
+    local apim_url="$1" token="$2" url="$1/supervisor/memory/settings" enabled
+    api_call GET "$url" "$token"
+    echo "  GET -> $API_CODE: $API_BODY"
+    [ "$API_CODE" = "200" ] || return 1
+    enabled=$(task_field "$API_BODY" enabled)
+    if [ "$enabled" = "True" ]; then
+        echo "  memory is on for this user: not toggled (turning it off deletes memories)"
+        return 0
+    fi
+    api_call PUT "$url" "$token" -H "Content-Type: application/json" -d '{"enabled": true}'
+    echo "  PUT on -> $API_CODE"
+    [ "$API_CODE" = "200" ] || return 1
+    api_call GET "$url" "$token"
+    [ "$(task_field "$API_BODY" enabled)" = "True" ] || { echo "  not on after PUT"; return 1; }
+    api_call PUT "$url" "$token" -H "Content-Type: application/json" -d '{"enabled": false}'
+    echo "  PUT off (restore) -> $API_CODE"
+    [ "$API_CODE" = "200" ]
+}
+
+expect_supervisor_memory_role() {
+    local rg="$1" prefix="$2" index="$3" pid rows role scope bad=0
+    pid=$(az identity show -g "$rg" -n "id-$prefix-supervisor" --query principalId -o tsv)
+    rows=$(az role assignment list --assignee "$pid" --all \
+        --query "[?contains(roleDefinitionName, 'Search')].[roleDefinitionName, scope]" -o tsv)
+    while IFS=$'\t' read -r role scope; do
+        [ -z "$role" ] && continue
+        echo "  $role -> ${scope#*/providers/}"
+        [ "$role" = "Search Index Data Contributor" ] && [[ "$scope" == */indexes/"$index" ]] \
+            || bad=1
+    done <<<"$rows"
+    grep -q "Search Index Data Contributor" <<<"$rows" && [ "$bad" = 0 ]
+}
+
+expect_memory_job_roles() {
+    local rg="$1" prefix="$2" index="$3" pid rows role scope seen="" bad=0
+    pid=$(az identity show -g "$rg" -n "id-$prefix-memory-builder" --query principalId -o tsv) \
+        || { echo "  identity id-$prefix-memory-builder not found"; return 1; }
+    rows=$(az role assignment list --assignee "$pid" --all \
+        --query "[].[roleDefinitionName, scope]" -o tsv)
+    while IFS=$'\t' read -r role scope; do
+        [ -z "$role" ] && continue
+        echo "  $role -> ${scope#*/providers/}"
+        case "$role" in
+            "Storage Table Data Contributor")
+                [[ "$scope" == */tableServices/default/tables/* ]] || bad=1 ;;
+            "Search Index Data Contributor")
+                [[ "$scope" == */indexes/"$index" ]] || bad=1 ;;
+            "Cognitive Services User" | "AcrPull") ;;
+            *) echo "  unexpected role: $role"; bad=1 ;;
+        esac
+        seen="$seen|$role"
+    done <<<"$rows"
+    for role in "Storage Table Data Contributor" "Search Index Data Contributor" \
+        "Cognitive Services User" "AcrPull"; do
+        [[ "$seen" == *"|$role"* ]] || { echo "  missing role: $role"; bad=1; }
+    done
+    [ "$bad" = 0 ]
+}
+
+expect_memory_job() {
+    local rg="$1" prefix="$2" job="caj-$2-memory-builder" info trigger cron status
+    info=$(az containerapp job show -g "$rg" -n "$job" \
+        --query "[properties.configuration.triggerType, properties.configuration.scheduleTriggerConfig.cronExpression]" \
+        -o tsv 2>/dev/null) || { echo "  job $job not found"; return 1; }
+    trigger=$(cut -f1 <<<"$info")
+    cron=$(cut -f2 <<<"$info")
+    echo "  $job: trigger $trigger, schedule '$cron' (UTC)"
+    [ "$trigger" = "Schedule" ] && [ -n "$cron" ] || return 1
+    status=$(az containerapp job execution list -g "$rg" -n "$job" \
+        --query "sort_by([], &properties.startTime)[-1].properties.status" -o tsv 2>/dev/null)
+    if [ -z "$status" ]; then
+        echo "  no run yet (first one on the schedule, or make memory-job-run)"
+        return 0
+    fi
+    echo "  last run: $status"
+    [ "$status" = "Succeeded" ] || [ "$status" = "Running" ]
 }
 
 jwt_claim() {
@@ -918,11 +1153,14 @@ phase2() {
 #                                   event fields (Sentinel/alert contract),
 #                                   LLM token metrics, auth events,
 #                                   user-token auth (validate_user_token)
-#   3.11 test_ingestion.py        — document ACL group names in the
+#   3.11 test_ingestion.py  — document ACL group names in the
 #                                   manifest -> Entra object IDs
 #                                   (DOCUMENT_GROUP_IDS): public kept,
 #                                   unmapped names fail, non-map rejected,
-#                                   shipped sample manifest resolves
+#                                   shipped sample manifest resolves;
+#                                   documents index only (--doc-index name
+#                                   checked, own schema copy per index; no
+#                                   memory index: that is the memory job)
 #   3.12 test_task_store.py       — asynchronous requests' task state: save,
 #                                   load, update, owner and status kept,
 #                                   long answers clipped, stale detection,
@@ -962,7 +1200,7 @@ phase3() {
     check "3.10 Observability: redaction, security events, metrics, user-token auth (20 tests)" \
         python3 -m pytest backend/tests/test_observability.py -v --tb=short
 
-    check "3.11 Ingestion: document group names -> Entra object IDs (9 tests)" \
+    check "3.11 Ingestion: group names -> object IDs, documents index (19 tests)" \
         python3 -m pytest backend/tests/test_ingestion.py -v --tb=short
 
     check "3.12 Task store: asynchronous request state (7 tests)" \
@@ -1036,6 +1274,25 @@ phase4() {
     check "4.11 Gateway enforcement & caller identity (13 tests)" \
         python3 -m pytest backend/tests/test_gateway.py -v --tb=short
 
+    # 4.12 Conversation history, short-term context and long-term memory
+    # (plan docs/plans/conversation-history-and-memory.md, phases 1-3):
+    #   - history per user: labels, store isolation, windows, deletes, purge,
+    #     the /conversations routes end to end with the inbox worker
+    #   - short-term context: the label rule per destination, context and
+    #     rewrites per destination (the "Falcon" leak cases), taint,
+    #     summaries, the outbound check on web_search
+    #   - long-term memory: builder, retrieval through the rule, AI Search
+    #     requests, opt-in setting, delete cascade, "Memories used"
+    #   - the memory job (backend/memory_job): the scheduled build's exit
+    #     codes, index creation (names required, own schema copy each)
+    check "4.12 History, short-term context, long-term memory, memory job (139 tests)" \
+        python3 -m pytest \
+        backend/tests/test_conversation_history.py \
+        backend/tests/test_short_term_context.py \
+        backend/tests/test_long_term_memory.py \
+        backend/tests/test_memory_job.py \
+        -v --tb=short
+
     summary "Phase 4"
 }
 
@@ -1069,8 +1326,9 @@ phase5() {
     #     sign-in and new-chat buttons)
     #   - Chat input updates on typing; send disabled when empty or busy
     #   - Send message triggers the API call and shows the reply or an error
-    #   - Conversation history in sessionStorage (save, update, delete,
-    #     clear, corrupt data handled)
+    #   - Conversation history from the server (sidebar, older view, open,
+    #     delete, Clear, Forget everything, errors), old per-tab history
+    #     removed; the memory setting and "Memories used"
     #   - sendMessage: POST answered 202, then GET /a2a/tasks/{id} polled
     #     until completed; failed task, rejected POST and timeout as errors
     #   - Auth config exports, MSAL instance, apiBaseUrl default /supervisor
@@ -1542,6 +1800,79 @@ phase6() {
     # path is exercised by 6.14. No backend is reached.
     check "6.35 APIM outbound facades refuse calls without the backend's token" \
         expect_facades_closed "$apim_url" "${AGENT_TOKEN:-}"
+
+    # 6.36-6.43 Conversation history, context and memory (plan
+    # docs/plans/conversation-history-and-memory.md). 6.36, 6.38 and 6.39 send
+    # real questions; 6.36 and 6.38 delete the conversations they create.
+    # Memory building (conversations 10+ days old) and the full "Falcon"
+    # leak case are covered by the unit tests (4.12): they cannot be set up
+    # or asserted reliably against the deployment.
+
+    # 6.36 History is per user: the owner reads and lists their turn; another
+    # user (LIMITED_TOKEN) gets 404 and does not see it.
+    if [ -n "${AGENT_TOKEN:-}" ] && [ -n "${LIMITED_TOKEN:-}" ]; then
+        check "6.36 Conversation history is the owner's only" \
+            expect_history_isolated "$apim_url" "$AGENT_TOKEN" "$LIMITED_TOKEN"
+    else
+        echo -e "  ${SKIP} — 6.36 Conversation history is the owner's only (AGENT_TOKEN and LIMITED_TOKEN needed)"
+        skip_count=$((skip_count + 1))
+    fi
+
+    # 6.37 The history and memory routes need a token and APIM.
+    check "6.37 History and memory routes need a token and APIM" \
+        expect_history_routes_closed "$apim_url" "$supervisor_url" "${AGENT_TOKEN:-}"
+
+    if [ -n "${AGENT_TOKEN:-}" ]; then
+        # 6.38 Short-term context: a follow-up that needs the previous turn.
+        check "6.38 A follow-up question uses the conversation" \
+            expect_follow_up_answered "$apim_url" "$AGENT_TOKEN"
+
+        # 6.39 Outbound check (L4) or generic rewrite (L3): an amount does not
+        # reach Bing. Reads Log Analytics.
+        if [ -n "$law_guid" ]; then
+            check "6.39 An amount in a web question never reaches Bing" \
+                expect_outbound_blocked "$apim_url" "$AGENT_TOKEN" "$law_guid"
+        else
+            echo -e "  ${SKIP} — 6.39 An amount in a web question never reaches Bing (workspace not readable)"
+            skip_count=$((skip_count + 1))
+        fi
+
+        # 6.40 Long-term memory is opt-in: the setting reads and toggles.
+        check "6.40 Memory setting: off by default, can be turned on" \
+            expect_memory_setting "$apim_url" "$AGENT_TOKEN"
+    else
+        for n in "6.38 A follow-up question uses the conversation" \
+                 "6.39 An amount in a web question never reaches Bing" \
+                 "6.40 Memory setting: off by default, can be turned on"; do
+            echo -e "  ${SKIP} — $n (AGENT_TOKEN not set)"
+            skip_count=$((skip_count + 1))
+        done
+    fi
+
+    # 6.41 The supervisor may write the memory index only (read-only, ARM).
+    # The index has no default name: MEMORY_INDEX_NAME, else the Terraform
+    # output (var.memory_index_name); skipped if neither is available.
+    local memory_index="${MEMORY_INDEX_NAME:-}"
+    if [ -z "$memory_index" ]; then
+        memory_index=$(TF_DATA_DIR="${TF_DATA_DIR:-.terraform-${STAGE:-dev}}" \
+            terraform -chdir="$SCRIPT_DIR/infra" output -raw memory_index_name 2>/dev/null || true)
+    fi
+    if [ -n "$memory_index" ]; then
+        check "6.41 Supervisor's Search role scoped to the memory index ($memory_index)" \
+            expect_supervisor_memory_role "$rg" "${NAME_PREFIX:-igmpilot}" "$memory_index"
+        # 6.42 The memory job's identity: only what the build needs (read-only, ARM).
+        check "6.42 Memory job identity: conversations table, memory index, Content Safety, AcrPull only" \
+            expect_memory_job_roles "$rg" "${NAME_PREFIX:-igmpilot}" "$memory_index"
+    else
+        for n in 6.41 6.42; do
+            echo -e "  ${SKIP} — $n (MEMORY_INDEX_NAME not set, no terraform output memory_index_name)"
+            skip_count=$((skip_count + 1))
+        done
+    fi
+
+    # 6.43 The memory job exists on a schedule; its last run (if any) succeeded.
+    check "6.43 Memory job scheduled, last run succeeded" \
+        expect_memory_job "$rg" "${NAME_PREFIX:-igmpilot}"
 
     summary "Phase 6"
 }

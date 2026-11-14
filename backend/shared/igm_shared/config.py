@@ -165,7 +165,9 @@ class Settings(BaseModel):
     # Long-term memory (memory_store.py, memory_builder.py): AI Search index
     # through SEARCH_ENDPOINT; candidates per turn, items and token budget per
     # destination, and the half-life of the time decay. Opt-in per user.
-    memory_index_name: str = Field(default_factory=lambda: _env("MEMORY_INDEX_NAME", "user-memory"))
+    # MEMORY_INDEX_NAME has no default (Terraform var.memory_index_name sets
+    # it): with SEARCH_ENDPOINT but no name, memory is unavailable.
+    memory_index_name: str = Field(default_factory=lambda: _env("MEMORY_INDEX_NAME"))
     memory_candidates: int = Field(default_factory=lambda: int(_env("MEMORY_CANDIDATES", "20")))
     memory_items: int = Field(default_factory=lambda: int(_env("MEMORY_ITEMS", "5")))
     context_memory_tokens: int = Field(

@@ -5,7 +5,8 @@ name: Deploy to ACA
 # plan or apply. Run by hand, Terraform must already match this commit.
 #
 # Three toggles, any combination:
-#   agents    build and roll out supervisor, research, hr, mcp
+#   agents    build and roll out supervisor, research, hr, mcp and the
+#             memory job (its image; it runs on its schedule)
 #   frontend  build the SPA and upload it to the static website
 #   ingest    rebuild the search index (waits for the agents only if they run)
 # cd.yml deploys agents and frontend, never ingests. Ingest only, by hand:
@@ -100,6 +101,12 @@ jobs:
           - app: mcp
             repository: mcp-server
             dockerfile: backend/mcp_server/Dockerfile
+          # The scheduled long-term memory job (a Container Apps job, not an
+          # app): caj-<prefix>-memory-builder.
+          - app: memory-builder
+            repository: jobs/memory-builder
+            dockerfile: backend/memory_job/Dockerfile
+            job: true
     steps:
       - uses: actions/checkout@v4
 
@@ -122,11 +129,22 @@ jobs:
       # Deploy the immutable commit tag: a new image name always creates a new
       # revision, and the revision runs exactly this build.
       - name: Deploy to Container Apps
+        if: ${{ !matrix.service.job }}
         run: |
           az containerapp update \
             --name "ca-${NAME_PREFIX}-${{ matrix.service.app }}" \
             --resource-group "${RESOURCE_GROUP}" \
             --image "${ACR_NAME}.azurecr.io/${{ matrix.service.repository }}:${{ github.sha }}"
+
+      # A job's next scheduled run uses the new image (nothing runs now).
+      - name: Deploy the Container Apps job
+        if: ${{ matrix.service.job }}
+        run: |
+          az containerapp job update \
+            --name "caj-${NAME_PREFIX}-${{ matrix.service.app }}" \
+            --resource-group "${RESOURCE_GROUP}" \
+            --image "${ACR_NAME}.azurecr.io/${{ matrix.service.repository }}:${{ github.sha }}" \
+            --query name -o tsv
 
   frontend:
     name: Build and deploy SPA
@@ -200,6 +218,8 @@ jobs:
       # roles plus the Agent app role for embeddings through APIM /openai.
       - name: Run ingestion
         working-directory: backend/ingestion
+        # Documents only: the memory index is created by operators
+        # (make memory-index) and filled by the memory job.
         run: python ingest.py --all
         env:
           SEARCH_ENDPOINT: ${{ vars.SEARCH_ENDPOINT }}

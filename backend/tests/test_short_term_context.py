@@ -390,6 +390,22 @@ class TestSupervisorQuestions:
         assert used.sensitivity == "restricted"
         assert content == "Final."
 
+    def test_each_question_is_logged_without_its_text(self, caplog: Any) -> None:
+        import logging
+
+        with caplog.at_level(logging.INFO, logger="agents.supervisor.app"):
+            self._run(
+                "What is PTO?",
+                "none-yet",
+                ["research", "Final."],
+                {"results": {"research": "20."}, "errors": {}, "document_groups": {"research": []}},
+            )
+
+        lines = [
+            r.getMessage() for r in caplog.records if r.getMessage().startswith("Question for")
+        ]
+        assert lines == ["Question for research: as is (context pieces: 0)"]
+
     def test_same_context_reuses_the_aggregation_rewrite(self) -> None:
         # Only general pieces: hr and the aggregation receive the same context.
         _turn("c1", "t1", "PTO?", [_reply("research", "20 days.", [])], when=time.time() - 30)

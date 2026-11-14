@@ -35,6 +35,7 @@ supervisor_image = "crigmstg.azurecr.io/agents/supervisor:latest"
 research_image   = "crigmstg.azurecr.io/agents/research:latest"
 hr_image         = "crigmstg.azurecr.io/agents/hr:latest"
 mcp_image        = "crigmstg.azurecr.io/mcp-server:latest"
+memory_job_image = "crigmstg.azurecr.io/jobs/memory-builder:latest"
 
 # --- Models ---
 aoai_chat_model           = "gpt-5-mini"
@@ -54,3 +55,8 @@ monthly_budget_amount     = 500
 llm_token_budget_per_hour = 500000
 
 search_index_name = "hr-docs"
+# Users' long-term memory (no default). Create it before the apply that
+# grants the supervisor's and the memory job's roles: make memory-index MEMORY_INDEX_NAME=<name>.
+memory_index_name = "user-lt-memory"
+# Long-term memory job: one build per run (cron, UTC).
+memory_job_schedule = "30 2 * * *"

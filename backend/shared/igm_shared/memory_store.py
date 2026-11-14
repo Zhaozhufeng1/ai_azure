@@ -10,11 +10,13 @@ Each item comes from ONE source agent's replies in one conversation (or from
 the user's own general prompts, source "user"), so it has exact labels:
 source_agent, source_group, document_groups, sensitivity.
 
-Azure AI Search index MEMORY_INDEX_NAME (created with the documents index by
-`ingestion/ingest.py --create-index`, schema ingestion/memory_index_schema.json),
-called with the supervisor's managed identity through SEARCH_ENDPOINT (the
-APIM /search facade). Terraform gives the supervisor Search Index Data
-Contributor on this index only.
+Azure AI Search index MEMORY_INDEX_NAME (no default: Terraform
+var.memory_index_name), created by operators (`make memory-index`, from its
+own copy of memory_job/memory_index_schema.json), reached through
+SEARCH_ENDPOINT (the APIM /search facade) with the caller's managed identity:
+the memory job writes items (upsert, delete_orphans), the supervisor searches
+and deletes them with the user's history. Terraform gives each Search Index
+Data Contributor on this index only.
 
 The search filter does what can be done in the index: the caller's own items
 (oid), within retention, and only items whose every document group the caller
@@ -58,9 +60,17 @@ _memory: dict[str, dict[str, Any]] = {}
 
 
 def _configured() -> tuple[str, str] | None:
+    """(endpoint, index), or None for the in-process store (no SEARCH_ENDPOINT).
+
+    MEMORY_INDEX_NAME has no default: with an endpoint but no name, memory
+    fails closed (MemoryStoreError) instead of guessing an index or silently
+    keeping items in-process.
+    """
     s = get_settings()
     if not s.search_endpoint:
         return None
+    if not s.memory_index_name:
+        raise MemoryStoreError("MEMORY_INDEX_NAME is not set")
     return s.search_endpoint.rstrip("/"), s.memory_index_name
 
 

@@ -1,7 +1,7 @@
 """Build long-term memory from conversations that turned long-term (plan phase 3).
 
-Run once a day by the supervisor (with the history purge; idempotent, so every
-replica may run it):
+Run once a day by the memory job (backend/memory_job, a scheduled Container
+Apps job with its own identity; idempotent, so an overlapping run is harmless):
 
   for each conversation 10-90 days old (age = time since its last turn) of a
   user who opted in, not yet built for its latest turn:
@@ -16,8 +16,11 @@ A conversation continued after day 10 is short-term again: its old items are
 skipped at retrieval (context.py) and rebuilt, replacing them, when it turns
 long-term again.
 
-Uses the supervisor's own identity: it already reads and writes the history
-memory is built from; the only extra grant is write on the memory index.
+The job's identity (id-<prefix>-memory-builder) may read and write the
+conversations table and write the memory index only, through the APIM
+/tables, /search, /content-safety and /openai facades. The supervisor still
+reads memory at each turn (memory_store.search) and deletes it with the
+user's history.
 """
 
 from __future__ import annotations
@@ -116,11 +119,12 @@ async def build_memories(llm: Any = None, now: float | None = None) -> dict[str,
     now = time.time() if now is None else now
     short = s.short_term_days * DAY
     retention = s.history_retention_days * DAY
-    stats = {"built": 0, "items": 0, "failed": 0, "orphans": 0}
+    stats = {"built": 0, "items": 0, "failed": 0, "orphans": 0, "aborted": 0}
     try:
         conversations = await conversation_store.all_conversations()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Memory build skipped: %s", exc)
+        stats["aborted"] = 1
         return stats
 
     opted_in: dict[str, bool] = {}

@@ -344,12 +344,32 @@ class TestSearchRequests:
     @pytest.fixture(autouse=True)
     def _search(self) -> Any:
         os.environ["SEARCH_ENDPOINT"] = "https://gw.example/search"
+        os.environ["MEMORY_INDEX_NAME"] = "user-lt-memory"
         from igm_shared.config import get_settings
 
         get_settings.cache_clear()
         self.post = AsyncMock(return_value={"value": []})
         with patch.object(memory, "_post", self.post):
             yield
+        os.environ.pop("MEMORY_INDEX_NAME", None)
+        get_settings.cache_clear()
+
+    def test_no_index_name_fails_closed(self) -> None:
+        """MEMORY_INDEX_NAME has no default: with an endpoint but no name,
+        nothing is read, written or kept in-process."""
+        from igm_shared.config import get_settings
+
+        os.environ.pop("MEMORY_INDEX_NAME")
+        get_settings.cache_clear()
+        assert get_settings().memory_index_name == ""
+        with pytest.raises(memory.MemoryStoreError, match="MEMORY_INDEX_NAME"):
+            asyncio.run(memory.search(ALICE, "q", None, [], now=100 * DAY))
+        with pytest.raises(memory.MemoryStoreError, match="MEMORY_INDEX_NAME"):
+            asyncio.run(memory.upsert(ALICE, "c1", [("f", Labels("hr"), [0.1])], created=1.0))
+        with pytest.raises(memory.MemoryStoreError, match="MEMORY_INDEX_NAME"):
+            asyncio.run(memory.delete_conversation(ALICE, "c1"))
+        self.post.assert_not_called()
+        assert not memory._memory
 
     def test_search_filter_is_the_callers_own_and_current_groups(self) -> None:
         asyncio.run(memory.search(ALICE, "salaries", [0.1], [HR_ADMINS, "x'y"], now=100 * DAY))
@@ -384,7 +404,9 @@ class TestSearchRequests:
         assert [d["@search.action"] for d in batch] == ["delete", "delete"]
 
     def test_missing_index_has_nothing_to_delete(self) -> None:
-        self.post.side_effect = memory.MemoryStoreError("Memory index user-memory does not exist")
+        self.post.side_effect = memory.MemoryStoreError(
+            "Memory index user-lt-memory does not exist"
+        )
         assert asyncio.run(memory.delete_conversation(ALICE, "c1")) == 0
 
     def test_upsert_merges_with_labels(self) -> None:

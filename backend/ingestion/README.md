@@ -10,7 +10,7 @@ tool), so **until ingestion has run, HR questions fail** (Phase 6 checks 6.10 an
 | File | Purpose |
 | --- | --- |
 | [`ingest.py`](ingest.py) | The pipeline (CLI, below). |
-| [`index_schema.json`](index_schema.json) | Index definition (the `name` is replaced by `SEARCH_INDEX_NAME`). |
+| [`doc_index_schema.json`](doc_index_schema.json) | Documents index template (each index gets its own copy, `name` set to `SEARCH_INDEX_NAME` or `--doc-index`). |
 | [`sample_docs/manifest.json`](sample_docs/manifest.json) | One entry per document: `id`, `title`, `path`, `group_ids`. |
 | `sample_docs/handbook/`, `policies/`, `confidential/` | Four short Markdown HR documents. |
 | [`requirements.txt`](requirements.txt) | `httpx`, `pydantic`, `azure-identity`, `azure-search-documents`, `azure-storage-blob`. `ingest.py` also imports `igm_shared` (it adds `../shared` to `sys.path`) for `AoaiClient` and `Settings`. Importing it loads the whole package (`igm_shared/__init__.py` imports `agent_app`, `message_bus`, ...), so the shared library's dependencies **and the kill switch package `igm_kill_switch`** must be installed too (`make install`, or `pip install -e ../shared -e ../kill_switch`); otherwise the run stops with `ModuleNotFoundError`. |
@@ -18,8 +18,8 @@ tool), so **until ingestion has run, HR questions fail** (Phase 6 checks 6.10 an
 ## What `ingest.py` does
 
 ```
-1. create_index           index_schema.json ──► AI Search   PUT /indexes/hr-docs
-                                                            (direct: Entra token or api-key)
+1. create_index           doc_index_schema.json ──► AI Search   PUT /indexes/hr-docs
+                                                                (direct: Entra token or api-key)
 2. upload_documents       load_manifest: manifest.json + DOCUMENT_GROUP_IDS
                             group names ──► object IDs ("public" kept; unmapped ──► exit 1)
                           per document:
@@ -44,7 +44,7 @@ Steps 2 and 3 first load the manifest and resolve its group names to Entra objec
 uploaded.
 
 1. **Create/update the index** (`create_index`): `PUT {SEARCH_ENDPOINT}/indexes/{SEARCH_INDEX_NAME}?api-version=2024-07-01`
-   with `index_schema.json`. Prints `created` (201) or `updated` (204).
+   with its own copy of `doc_index_schema.json`. Prints `created` (201) or `updated` (204).
 2. **Upload documents** (`upload_documents`): for each manifest entry, read the file, request an
    embedding through APIM (`AoaiClient.embed`, deployment `AOAI_EMBEDDING_DEPLOYMENT`), and upload
    `{"@search.action": "mergeOrUpload", "id", "title", "content", "group_ids", "contentVector"}`
@@ -66,7 +66,7 @@ uploaded.
      model kills apply. If you set it, also set `KILL_SWITCH_TOKEN_SCOPE`
      (`api://igm-pilot-agents/.default`), or the state cannot be read and every embedding is
      refused (fail closed).
-   - Each vector must have as many dimensions as `contentVector` in `index_schema.json` (1536);
+   - Each vector must have as many dimensions as `contentVector` in `doc_index_schema.json` (1536);
      a mismatch is reported (check `AOAI_EMBEDDING_DEPLOYMENT`) and treated as a missing embedding.
    - Documents without an embedding are still uploaded (keyword search works), but the run then
      **exits 1** listing them, unless `--allow-missing-embeddings` is given.
@@ -99,6 +99,20 @@ Run from `backend/ingestion` (the Makefile does `cd backend/ingestion`):
 | `python ingest.py --all` | yes | yes | yes | yes |
 | `python ingest.py --all --skip-blob` | yes | yes | — | yes |
 | `python ingest.py --verify` | — | — | — | yes (read-only) |
+| `python ingest.py --doc-index NAME` | `NAME` only, then exit | — | — | — |
+
+`--create-index` and `--all` create the documents index `SEARCH_INDEX_NAME` (default `hr-docs`).
+`--doc-index NAME` creates or updates only the documents index `NAME` (the name is checked first:
+lowercase letters, digits and single dashes, at most 128 characters) and exits; it is not
+combinable with `--all`/`--create-index`. From the repo root: `make doc-index DOC_INDEX=<name>`
+(required, no default).
+
+`doc_index_schema.json` is a template: each index gets its own copy, read from the file for that
+index, with only `name` set (`index_schema`).
+
+**Documents only.** Ingestion never creates or writes a long-term memory index: that is the memory
+job ([`../memory_job/`](../memory_job/README.md): `make memory-index` creates the index, a scheduled
+Container Apps job fills it).
 
 Add `--allow-missing-embeddings` to accept documents without vectors (keyword search only)
 instead of failing. Add `--allow-unmapped-groups` to upload manifest group names that

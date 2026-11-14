@@ -6,6 +6,16 @@ output "search_endpoint" {
   value = module.search.search_endpoint
 }
 
+output "memory_job_name" {
+  description = "The scheduled long-term memory job (Container Apps job)."
+  value       = module.container_apps.memory_job_name
+}
+
+output "memory_index_name" {
+  description = "The supervisor's long-term memory index (var.memory_index_name)."
+  value       = var.memory_index_name
+}
+
 output "openai_endpoint" {
   value = module.ai.openai_endpoint
 }

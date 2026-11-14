@@ -313,9 +313,9 @@ Terraform resolves cross-references per resource, so the two-way module links do
 
 **Outputs:** `search_endpoint`, `search_service_id`, `search_service_name`.
 
-**Connections:** `network` adds a private endpoint; `identity` grants the MCP MI `Search Index Data Reader` on the `search_index_name` index only, and the supervisor MI `Search Index Data Contributor` on the long-term memory index `user-memory` only (`local.memory_index_name`); the root `/search` facade forwards to it; `container_apps` passes `SEARCH_ENDPOINT` (`<gateway>/search`) and `SEARCH_INDEX_NAME` (`search_index_name`, default `hr-docs`) to MCP, and `SEARCH_ENDPOINT` and `MEMORY_INDEX_NAME` to the supervisor (empty endpoint for the specialists); `monitoring` sends `OperationLogs`.
+**Connections:** `network` adds a private endpoint; `identity` grants the MCP MI `Search Index Data Reader` on the `search_index_name` index only, and the supervisor MI `Search Index Data Contributor` on the long-term memory index `var.memory_index_name` only (no default; `user-lt-memory` in every `stage.tfvars`); the root `/search` facade forwards to it; `container_apps` passes `SEARCH_ENDPOINT` (`<gateway>/search`) and `SEARCH_INDEX_NAME` (`search_index_name`, default `hr-docs`) to MCP, and `SEARCH_ENDPOINT` and `MEMORY_INDEX_NAME` to the supervisor and the memory job (both empty for the specialists); `monitoring` sends `OperationLogs`.
 
-**Data flow:** MCP → APIM `/search` → AI Search on its public endpoint (MCP managed identity token, forwarded unchanged; no key), filtered on `group_ids` from the caller's token. Supervisor → APIM `/search` → the `user-memory` index (users' long-term memory: written by its daily builder, read at each turn filtered on the caller's object ID and current groups). The facade admits the MCP and supervisor identities. Both indexes are created by `make ingest` or the CD ingest job (`backend/ingestion/ingest.py --all` / `--create-index`, from `index_schema.json` and `memory_index_schema.json`; it uses the root output `search_endpoint`, i.e. the service directly), not Terraform: a Search index is a data-plane object. Create `user-memory` (ingest) **before** the first apply that adds the supervisor's role on it.
+**Data flow:** MCP → APIM `/search` → AI Search on its public endpoint (MCP managed identity token, forwarded unchanged; no key), filtered on `group_ids` from the caller's token. Long-term memory, index `memory_index_name` (`user-lt-memory`): the **memory job** (`caj-<prefix>-memory-builder`) writes it through APIM `/search` with its own identity, once a day; the supervisor reads it at each turn (filtered on the caller's object ID and current groups) and deletes from it with a user's history. The facade admits the MCP, supervisor and memory job identities. Indexes are created by operators or CI, not Terraform (a Search index is a data-plane object), each from its own copy of its template, on the service directly (root output `search_endpoint`): the documents index by `make ingest` or the CD ingest job (`backend/ingestion/ingest.py --all` / `--create-index`, or `make doc-index DOC_INDEX=<name>`); the memory index by `make memory-index MEMORY_INDEX_NAME=<name>` (`backend/memory_job/memory_job.py create-index`; no default name; never by the job, whose identity has no Search service role). Create the memory index **before** the apply that grants the supervisor and the job their roles on it.
 
 ---
 
@@ -452,6 +452,8 @@ No `auto_delete_on_idle`: it deletes the subscription itself while the agents ar
 | `azurerm_user_assigned_identity.mcp` | `id-<prefix>-mcp` | MCP's identity |
 | `azurerm_container_app.agent` (for_each) | `ca-<prefix>-supervisor`, `-research`, `-hr` | Single revision mode, `workload_profile_name = "Consumption"`, 0.5 vCPU / 1 GiB, **`min_replicas = 1`, `max_replicas = 3`**, HTTP scale rule (50 concurrent requests), ingress port 8080. **External ingress only for the supervisor**; specialists internal (only `/healthz` and the agent card; no HTTP task endpoint) |
 | `azurerm_container_app.mcp` | `ca-<prefix>-mcp` | Single revision mode, `workload_profile_name = "Consumption"`, 0.5 vCPU / 1 GiB, 0–3 replicas (default HTTP scaling; it is called over HTTP, so it wakes), **external ingress** on 8080: APIM Consumption is not VNet-integrated and reaches it publicly through `/mcp`. MCP still validates the OBO token itself |
+| `azurerm_user_assigned_identity.memory_job` | `id-<prefix>-memory-builder` | The memory job's identity (roles in `identity`) |
+| `azurerm_container_app_job.memory` | `caj-<prefix>-memory-builder` | Scheduled job (`memory_job_schedule`, default `30 2 * * *` UTC), 0.5 vCPU / 1 GiB, timeout 1 h, 1 retry, image `memory_job_image` (`jobs/memory-builder`, `backend/memory_job`), command `build`: builds users' long-term memory (`igm_shared.memory_builder`). Env: `MEMORY_INDEX_NAME` (no default), `SEARCH_ENDPOINT`, `TASK_STORE_ENDPOINT` + `CONVERSATION_STORE_TABLE`, `CONTENT_SAFETY_ENDPOINT` (all APIM facades), `/openai` and kill switch settings, `AGENT_LABEL_POLICY`, `DOCUMENT_GROUP_SENSITIVITY`. Image ignored by Terraform after creation (deploy.yml rolls it) |
 
 `workload_profile_name = "Consumption"` is what Azure reports for the environment's built-in profile; left unset, every plan tried to clear it (same on the curator job in `audit_envelope`).
 
@@ -535,7 +537,12 @@ The GitHub OIDC identities (formerly `github.tf` in this module) and every assig
 | Supervisor MI | Azure Service Bus Data Receiver | `supervisor-inbox` subscription | `supervisor_inbox_receive` |
 | Supervisor MI | Storage Table Data Contributor | Table `supervisortasks` only (`st<prefix>state`) | `supervisor_task_table` |
 | Supervisor MI | Storage Table Data Contributor | Table `conversations` only (`st<prefix>state`) | `supervisor_conversation_table` |
-| Supervisor MI | Search Index Data Contributor | Index `user-memory` only (long-term memory) | `supervisor_memory_index` |
+| Supervisor MI | Search Index Data Contributor | Index `memory_index_name` (`<search>/indexes/user-lt-memory`) only (long-term memory: reads at each turn, deletes with history) | `supervisor_memory_index` |
+| Memory job MI | Storage Table Data Contributor | Table `conversations` only (`st<prefix>state`) | `memory_job_conversation_table` |
+| Memory job MI | Search Index Data Contributor | Index `memory_index_name` only (writes memory items; no Search service role) | `memory_job_memory_index` |
+| Memory job MI | Cognitive Services User | Content Safety | `memory_job_content_safety` |
+| Memory job MI | AcrPull | ACR | `memory_job_acr` |
+| Memory job MI | `Agent` app role (Entra) | Agents app (APIM `/openai`; kill switch global and model kills apply) | `memory_job_agent_role` |
 | Agent MIs (×3) | Cognitive Services User | Content Safety | `agent_content_safety` |
 | Agent MIs (×3) | AcrPull | ACR | `agent_acr` |
 | Agent MIs (×3) | `Agent` app role (Entra) | Agents app (APIM `/openai`) | `agent_role` |
@@ -926,6 +933,9 @@ Every stage sets them in `env/<stage>/stage.tfvars` (the only input of the platf
 | `frontend_redirect_uris` | list(string) | `["http://localhost:5173", "http://localhost:3000"]` | Local-dev SPA redirect URIs (Front Door and static-site URLs are added automatically) |
 | `preauthorize_azure_cli` | bool | `true` | Pre-authorize the Azure CLI for `agent_access` (operators, Phase 6). Set `false` in production if not needed |
 | `search_index_name` | string | `hr-docs` | AI Search index name (also the scope of MCP's Search Index Data Reader role) |
+| `memory_index_name` | string | **none (required)**; `user-lt-memory` in every `stage.tfvars` | Users' long-term memory index: `MEMORY_INDEX_NAME` of the supervisor and the memory job, and the scope of their Search Index Data Contributor roles. Validated as an Azure index name, different from `search_index_name`. Output `memory_index_name` (read by `test.sh` 6.41–6.42). Create the index (`make memory-index MEMORY_INDEX_NAME=<name>`) before the apply that grants the role |
+| `memory_job_image` | string | `crigmpilot.azurecr.io/jobs/memory-builder:latest` (per stage in `stage.tfvars`) | Image of the long-term memory job; its registry is the job's registry server |
+| `memory_job_schedule` | string | `30 2 * * *` | Cron (UTC) of the long-term memory job: one build per run. Validated as 5 fields |
 | `web_search_model` | string | `gpt-4.1-mini` | Model the web search agent runs on (deployed in `aif-<prefix>`) |
 | `web_search_model_version` | string | `2025-04-14` | Version of `web_search_model` |
 | `web_search_model_capacity` | number | `10` | GlobalStandard capacity (K tokens/min) of that deployment |

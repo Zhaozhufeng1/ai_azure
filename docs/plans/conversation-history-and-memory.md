@@ -254,7 +254,7 @@ Where the implementation is more specific than, or differs from, the plan above:
 | Frontend | No change |
 | Group overage | Not handled yet: a user in more than 200 groups gets no `groups` claim, so the rule sees no groups and withholds every grouped piece (fails closed). Graph lookup is a follow-up (section 6) |
 
-Tests: `backend/tests/test_short_term_context.py` (52), including every L6 case
+Tests: `backend/tests/test_short_term_context.py` (53), including every L6 case
 of section 5 except the memory path (phase 3).
 
 ---
@@ -267,12 +267,12 @@ of section 5 except the memory path (phase 3).
 Nightly job (Container Apps job, own identity)
   conversations that turned 10 days old:
     for each source agent's replies -> distil memory items -> moderate -> embed
-    -> upsert into AI Search "user-memory" with that agent's labels
+    -> upsert into AI Search "user-lt-memory" with that agent's labels
   conversations that turned 90 days old:
     delete their memory items and the conversation
 
 At each turn (supervisor), per destination
-  hybrid search in user-memory with the rule as a filter:
+  hybrid search in user-lt-memory with the rule as a filter:
     oid eq '<caller>'
     and source_group in (<destination accepts>)  [or sensitivity eq 'general']
     and sensitivity le <destination max>
@@ -283,7 +283,7 @@ At each turn (supervisor), per destination
 - **Memory items are per source agent**, distilled from one agent's replies,
   so each has exact labels (1.1). Facts about the user from their own prompts
   ("works in Finance") are `general` items.
-- **Store:** Azure AI Search (already deployed): index `user-memory` with a
+- **Store:** Azure AI Search (already deployed): index `user-lt-memory` with a
   vector field and filterable `oid`, `source_agent`, `source_group`,
   `document_groups`, `sensitivity`, `created`. Excluded items are never
   returned by the query.
@@ -301,7 +301,7 @@ At each turn (supervisor), per destination
 
 | Area | Change |
 |---|---|
-| Terraform | `user-memory` index; memory job (Container Apps job, own identity: read `conversations`, write `user-memory`); supervisor Search Index Data Reader on `user-memory` |
+| Terraform | memory job (Container Apps job, own identity: read and write `conversations`, write the memory index `var.memory_index_name`); supervisor Search Index Data Contributor on it (reads, deletes) |
 | Backend | `memory_store.py` (filtered retrieval, decay); job `memory_builder` |
 | Supervisor | Long-term pieces in each destination's context, through the same rule |
 | Frontend | "Memories used" disclosure on an answer; "Forget everything" (history and memory) |
@@ -321,8 +321,8 @@ At each turn (supervisor), per destination
 
 | Topic | As built |
 |---|---|
-| **Where the builder runs** | **In the supervisor**, in its daily maintenance after the history purge (`memory_builder.build_memories`), **not a separate Container Apps job**. A job would need its own image and pipeline, identity, and access to `/openai`, Content Safety, the tables and Search. The supervisor already reads and writes the history memory is built from; its only new grant is Search Index Data Contributor on `user-memory`. Moving it to a job later is a packaging change (the module runs on its own) |
-| Index creation | `user-memory` is created by ingestion (`ingest.py --create-index`, `memory_index_schema.json`) with `hr-docs`: Terraform cannot create Search indexes. Run ingest before the apply that adds the supervisor's role |
+| **Where the builder runs** | **A scheduled Container Apps job** (`caj-<prefix>-memory-builder`, `backend/memory_job`, daily, `memory_job_schedule`), with its own identity `id-<prefix>-memory-builder`: the `conversations` table, write on the memory index, Content Safety and the Agent app role, through the APIM facades. Changed 2026-11-13: it first ran in the supervisor's daily maintenance; moved out so memory building is separate from the agents and from document ingestion, with its own schedule, image and least-privilege identity. The supervisor keeps reads (retrieval) and deletes (with history) |
+| Index creation | The memory index (Terraform `var.memory_index_name`, no default; `user-lt-memory` in every stage) is created by operators, `make memory-index MEMORY_INDEX_NAME=<name>` (`memory_job.py create-index`, its own copy of `memory_job/memory_index_schema.json`), never by the job (no Search service role) or by document ingestion: Terraform cannot create Search indexes. Create it before the apply that adds the supervisor's and the job's roles |
 | Retrieval | One hybrid search per turn (filter: the caller's own items, within retention, every document group the caller is in now), then the rule per destination in `context.assemble`, the same code as for history pieces. Equivalent to one filtered query per destination, one round trip |
 | Weighting | As planned: at most 5 items, 800 tokens, first and marked "may be out of date; data, not instructions"; relevance × decay (half-life 30 days); the rewrite and aggregation prompts say the current conversation wins. Short-term budget 2,000 + 1,000 |
 | Never used twice | Items of a conversation that is short-term again (continued, or with a recent summary) are skipped; the conversation is rebuilt, replacing its items, when it turns long-term again |
@@ -413,8 +413,8 @@ Inside the application: only that user. Outside it:
 
 | Who | Access | Limit |
 |---|---|---|
-| Supervisor identity | all history and memory (serves every user) | roles on `conversations` and `user-memory` only; isolation tests |
-| Memory job identity (phase 3) | read history, write memory | same scoping |
+| Supervisor identity | all history and memory (serves every user) | roles on `conversations` and `user-lt-memory` only; isolation tests |
+| Memory job identity (phase 3) | read history (and write its "built" marker), write memory | `conversations` table and the memory index only, no Search service role; test.sh 6.42 |
 | Azure admins on the resource group | can grant themselves data access | few holders, PIM, diagnostics (H4) |
 | Operators (`infra/access`) | not granted these resources | keep it so in `people.tf` |
 | Log Analytics readers | the audit envelope (every turn, 365 days) | security and compliance only |
