@@ -58,7 +58,8 @@ Infrastructure is in [../infra](../infra/README.md); the test plan is in
 | [`mcp_server/`](mcp_server) | MCP-style tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs`. See [mcp_server/README.md](mcp_server/README.md). |
 | [`kill_switch/`](kill_switch) | Agent / Route / Model / Global kill switch: enforcement package `igm_kill_switch` (state and matching rules, in-process enforcer, choke-point guards), operator CLI (`python -m igm_kill_switch`), agent manifest. Installed into every image next to `igm_shared` ([`kill_switch/pyproject.toml`](kill_switch/pyproject.toml)). Tests in [`tests/kill_switch/`](tests/kill_switch) (Phase 7), Terraform in `infra/modules/kill_switch`. See [kill_switch/README.md](kill_switch/README.md) and [Kill switch in the services](#kill-switch-in-the-services). |
 | [`audit_envelope/`](audit_envelope) | Unified Audit Envelope: the curator job (one record per conversation turn in `IgmTurnEnvelope_CL`), its JSON Schema and a KQL runner. Its hooks in the services are `igm_shared.turn_context` and `telemetry`. Tests in [`tests/audit_envelope/`](tests/audit_envelope) (Phase 8), Terraform in `infra/modules/audit_envelope`. See [audit_envelope/README.md](audit_envelope/README.md) and [Conversation turns](#conversation-turns-audit-envelope-hooks). |
-| [`ingestion/`](ingestion) | Creates the `hr-docs` AI Search index and uploads the sample HR corpus (and blobs). See [ingestion/README.md](ingestion/README.md). |
+| [`ingestion/`](ingestion) | Creates the `hr-docs` AI Search index and uploads the sample HR corpus (and blobs). Documents only. See [ingestion/README.md](ingestion/README.md). |
+| [`memory_job/`](memory_job) | Long-term memory: the scheduled job that builds it (`caj-<prefix>-memory-builder`, own identity) and the operators' `create-index`. See [memory_job/README.md](memory_job/README.md). |
 | [`tests/`](tests) | pytest suite (464 tests: 298 top-level, 129 in `tests/kill_switch/`, 37 in `tests/audit_envelope/`), run by [`../scripts/test.sh`](../scripts/test.sh) phases 2–4, 7 and 8 and by CI (`.github/workflows/ci.yml`). |
 
 Each agent and the MCP server has its own `Dockerfile` and `requirements.txt`. Each Dockerfile
@@ -559,9 +560,10 @@ general goes to the aggregation only; each agent still sees its own earlier ques
 
 Long-term memory (plan phase 3), **opt-in per user** (`conversation_store.memory_enabled`, row
 `p|memory`; off by default). `memory_store`: AI Search index `MEMORY_INDEX_NAME`
-(`user-memory`, schema `ingestion/memory_index_schema.json`, created by `ingest.py --create-index`)
-through `SEARCH_ENDPOINT` (the APIM `/search` facade) with the supervisor's identity; in-process
-without it. Each item is one fact from **one source agent's** replies in one conversation (or from
+(no default: Terraform `var.memory_index_name`, e.g. `user-lt-memory`; created by operators with
+`make memory-index`, from its own copy of `memory_job/memory_index_schema.json`; with an endpoint
+but no name, memory is unavailable) through `SEARCH_ENDPOINT` (the APIM `/search` facade): written
+by the memory job's identity, read and deleted by the supervisor's; in-process without it. Each item is one fact from **one source agent's** replies in one conversation (or from
 the user's own general prompts, source `user`), with `oid`, `conversation_id`, `source_agent`,
 `source_group`, `document_groups`, `sensitivity`, `created` (the conversation's last turn) and an
 embedding. `search(oid, query, vector, caller_groups)`: hybrid search filtered to the caller's own
@@ -570,13 +572,14 @@ of the rule is applied by `context.assemble`. `delete_conversation`, `delete_use
 `delete_orphans` (items whose conversation is gone or past retention); a missing index has
 nothing to delete.
 
-`memory_builder.build_memories()` (daily, after the purge, in the supervisor's
-`history_maintenance`): for each conversation 10–90 days old of a user who opted in and not yet
+`memory_builder.build_memories()` (daily, run by the **memory job**, a scheduled Container Apps
+job with its own identity, not by the supervisor; see [memory_job/README.md](memory_job/README.md)):
+for each conversation 10–90 days old of a user who opted in and not yet
 built for its latest turn (`memory_built_at`): per source agent, the chat model distils at most 5
 facts from that agent's replies only; at most 3 facts about the user from their general prompts;
 moderated (unsafe → dropped), embedded, stored (replacing the conversation's earlier items), the
 conversation marked. Then orphans are deleted. At most 200 conversations per run; a failure skips
-that conversation. A conversation continued after day 10 is short-term again: its items are skipped
+that conversation (and the job exits 1); `aborted` counts a run that could not list the history. A conversation continued after day 10 is short-term again: its items are skipped
 at retrieval and rebuilt when it turns long-term again.
 
 At each turn, `context.load(..., query=prompt)` adds the memory candidates (opted in only; one
@@ -1088,7 +1091,7 @@ Read by `igm_shared.config.Settings` unless noted. "Azure" lists where Terraform
 | `AGENT_LABEL_POLICY` | hr confidential/restricted, group hr, internal; research general/general, group research, external | The agent registry. JSON: agent → `{"default", "max", "group", "accepts", "egress"}`: sensitivity of its replies (`max` also when it did not report its documents, and the most it may receive as context), its agent group, the groups whose non-general pieces it accepts, `internal`/`external` (external receives general pieces only). Missing agent or field fails closed: confidential/restricted, accepts only its own group, external. | supervisor |
 | `SHORT_TERM_DAYS` | `10` | Short-term context: conversations whose last turn is this recent. | supervisor |
 | `CONTEXT_CURRENT_TOKENS` / `CONTEXT_OTHER_TOKENS` | `2000` / `1000` | Context budgets (about 4 characters per token): the current conversation, newest first; summaries of other recent conversations. | supervisor |
-| `SEARCH_ENDPOINT` (supervisor) / `MEMORY_INDEX_NAME` | empty / `user-memory` | Long-term memory index through the `/search` facade. Empty endpoint = in-process memory (tests). | supervisor: `{gw}/search` |
+| `SEARCH_ENDPOINT` (supervisor, memory job) / `MEMORY_INDEX_NAME` | empty / empty (no default) | Long-term memory index through the `/search` facade. Empty endpoint = in-process memory (tests); endpoint without a name = memory unavailable (fails closed; the job builds nothing and exits 1). | supervisor and memory job: `{gw}/search` / `var.memory_index_name` |
 | `MEMORY_CANDIDATES` / `MEMORY_ITEMS` / `CONTEXT_MEMORY_TOKENS` / `MEMORY_HALF_LIFE_DAYS` | `20` / `5` / `800` / `30` | Memory: search candidates per turn; items and budget per destination; time-decay half-life (days). | supervisor |
 | `OUTBOUND_TERMS_SECRET` | empty | MCP outbound check: Key Vault secret with the restricted-term list (JSON list). Empty = no term list. | MCP (Terraform `outbound_terms_secret`) |
 | `TASK_RESULT_TIMEOUT_SECONDS` | `600` | A task still `submitted`/`working` this long after acceptance is reported `failed` (timed out) by `GET /a2a/tasks/{id}`. | — (default) |
@@ -1200,9 +1203,10 @@ The build context must be `backend/` (the Dockerfiles copy and install `shared/`
 
 Build in ACR (no local Docker needed), from the repository root. `make acr-build` builds all
 four, plus the audit envelope curator image `audit/turn-curator` (built from
-`backend/audit_envelope/curator`, not `backend/`), tagged `latest` and the git short SHA;
-`make rollout` then rolls all four container apps (and the curator job
-`caj-igmpilot-turn-curator`) to `latest` with a fresh revision suffix. Terraform already keeps one
+`backend/audit_envelope/curator`, not `backend/`) and the memory job image `jobs/memory-builder`
+(`memory_job/Dockerfile`, context `backend/`), tagged `latest` and the git short SHA;
+`make rollout` then rolls all four container apps (and the jobs `caj-igmpilot-turn-curator` and
+`caj-igmpilot-memory-builder`) to `latest` with a fresh revision suffix. Terraform already keeps one
 replica of each agent (`min_replicas = 1`); `make min-replicas` sets the same for the specialists
 by hand. One image by hand:
 
@@ -1302,10 +1306,12 @@ Top level (`tests/`, 298):
 | `test_message_bus_security.py` | 21 | 3.8 | Trace propagation, worker token rules, delegation on both sides, no user token published, a given MCP token sealed without a new exchange, stale tasks, error logging, task metrics, task-token security events. |
 | `test_task_token.py` | 10 | 3.9 | Seal/open, cross-target and tampering rejected, fail closed, dev mode. |
 | `test_observability.py` | 20 | 3.10 | Redaction, security event fields, client IP, LLM metrics (incl. through `AoaiClient`), auth events, `validate_user_token` (app-only rejected, user accepted). |
-| `test_ingestion.py` | 9 | 3.11 | `DOCUMENT_GROUP_IDS` parsing, group name → object ID (`public` kept, unmapped fails or is kept with `--allow-unmapped-groups`), sample manifest resolves. |
+| `test_ingestion.py` | 19 | 3.11 | `DOCUMENT_GROUP_IDS` parsing, group name → object ID (`public` kept, unmapped fails or is kept with `--allow-unmapped-groups`), sample manifest resolves; documents index only (`--doc-index` name checked, own schema copy per index, no memory index). |
 | `test_supervisor.py` | 8 | 4.1–4.2 | Health, aggregated answer through POST + inbox + GET (routing and aggregation use `managed_identity=True`), routing fallback, no results, aggregation failure, missing access, missing access plus another failure, partial denial described plainly. |
-| `test_short_term_context.py` | 52 | 5.9 | Short-term context and leak prevention (plan phase 2): the rule per destination (own group, cross-group, external general only, aggregation, current groups, fail closed for unreported documents and unknown agents); context per destination (Falcon in the current and in another conversation never reaches research, mixed turn, general prompts shared, revoked access, other users, 10-day window, budgets, store failure); rewrites (no context no call, taint, refused for external, generic for external, failure); the supervisor's per-target questions (Falcon end to end, reuse of the aggregation rewrite, `context_withheld`); summaries (one per agent with its labels, summarized and moderated, deleted with the conversation); stored question and prompt labels; outbound check (terms, amounts, personal data, allowed queries, fail closed, cached list, the secret read) and a blocked `web_search` never sent, with the research agent's message. |
-| `test_long_term_memory.py` | 31 | 5.10 | Long-term memory (plan phase 3): builder (one item set per agent with its labels, opt-in only, 10–90 days only, user facts from general prompts only, built once and rebuilt after a new turn, unsafe facts dropped, orphans and expired items removed, a failure does not stop the run); retrieval (Falcon memory never reaches research, background first and marked, revoked access, not opted in, other users, short-term again not used twice, decay, item budget, failure); the AI Search requests (own items and current groups, no groups, garbled labels, delete user, missing index, upsert labels); routes (setting off by default, off forgets, delete one and Forget everything cascade, memory failure deletes nothing, other user 404, "Memories used" in the task result and the stored turn); the supervisor end to end (Falcon memory not in research's rewrite). |
+| `test_conversation_history.py` | 26 | 4.12 | Conversation history per user (plan phase 1): labels (research general, HR default, group sensitivity, fail closed, union); store (isolation by user, same conversation ID from two users, windows, newest first, delete cascades, Clear vs Forget everything, purge across users, invalid IDs, caps); the `/conversations` routes end to end with the inbox worker (listed and readable, replies stored separately with labels, other users get nothing, delete and clear, validation, failed turn not saved, unmoderated reply dropped, history failure does not fail the answer, 503). |
+| `test_short_term_context.py` | 53 | 4.12 | Short-term context and leak prevention (plan phase 2): the rule per destination (own group, cross-group, external general only, aggregation, current groups, fail closed for unreported documents and unknown agents); context per destination (Falcon in the current and in another conversation never reaches research, mixed turn, general prompts shared, revoked access, other users, 10-day window, budgets, store failure); rewrites (no context no call, taint, refused for external, generic for external, failure); the supervisor's per-target questions (Falcon end to end, reuse of the aggregation rewrite, `context_withheld`, the "Question for ..." log line read by test.sh 6.39); summaries (one per agent with its labels, summarized and moderated, deleted with the conversation); stored question and prompt labels; outbound check (terms, amounts, personal data, allowed queries, fail closed, cached list, the secret read) and a blocked `web_search` never sent, with the research agent's message. |
+| `test_long_term_memory.py` | 32 | 4.12 | Long-term memory (plan phase 3): builder (one item set per agent with its labels, opt-in only, 10–90 days only, user facts from general prompts only, built once and rebuilt after a new turn, unsafe facts dropped, orphans and expired items removed, a failure does not stop the run); retrieval (Falcon memory never reaches research, background first and marked, revoked access, not opted in, other users, short-term again not used twice, decay, item budget, failure); the AI Search requests (own items and current groups, no index name fails closed, no groups, garbled labels, delete user, missing index, upsert labels); routes (setting off by default, off forgets, delete one and Forget everything cascade, memory failure deletes nothing, other user 404, "Memories used" in the task result and the stored turn); the supervisor end to end (Falcon memory not in research's rewrite). |
+| `test_memory_job.py` | 28 | 4.12 | The memory job (`backend/memory_job`): `build` exit codes (clean 0; a failed conversation, a run that could not start, no `MEMORY_INDEX_NAME` or `SEARCH_ENDPOINT` 1, nothing built), `build` is the default command; `create-index` names required, in order without duplicates, invalid names and the documents index refused before any request, own schema copy per index (template names no index, has the fields `memory_store` uses), PUT created/updated/rejected, each index tried; the Dockerfile runs `build` with the schema as `nobody`. |
 | `test_specialist_hr.py` | 5 | 4.3–4.4 | Health, no HTTP task endpoint, bus answer, MCP error, empty search. |
 | `test_specialist_research.py` | 5 | 4.5–4.6 | Health, no HTTP task endpoint, bus answer, grounded answer with sources, empty results. |
 | `test_mcp_server.py` | 31 | 4.7–4.9 | Health, tool list, each tool (direct service URLs with a bearer token, no APIM key), body groups ignored, moderation, `key_vault` secret policy (allow, deny, unlisted, any-user, list via the policy, list skips unreadable secrets, 403 → not found, default deny, invalid policy), `ai_search` ACL filter (one `search.in` literal, public only without groups, escaping), `storage_docs` (list requests metadata and filters by group, ACL checked before download, path URL-encoded, 403 HEAD is an error), `web_search` agent (create, reuse, replace stale, thread deleted on failure, not configured). |

@@ -4,6 +4,8 @@ variable "resource_group_name" { type = string }
 variable "tags" { type = map(string) }
 variable "agent_principal_ids" { type = map(string) }
 variable "mcp_principal_id" { type = string }
+# The memory job's managed identity (container_apps module).
+variable "memory_job_principal_id" { type = string }
 variable "openai_account_id" { type = string }
 variable "search_service_id" { type = string }
 variable "search_index_name" { type = string }
@@ -357,13 +359,50 @@ resource "azurerm_role_assignment" "supervisor_conversation_table" {
   principal_id         = var.agent_principal_ids["supervisor"]
 }
 
-# Supervisor -> the long-term memory index only (write items, filtered
-# retrieval, deletes). The index is created by ingestion (`ingest.py
-# --create-index`); the role is scoped to its name, not the service.
+# Supervisor -> the long-term memory index only (filtered retrieval at each
+# turn, deletes with the user's history). The memory job builds the items.
+# The index is created by operators (`make memory-index`); the role is scoped
+# to its name, not the service.
 resource "azurerm_role_assignment" "supervisor_memory_index" {
   scope                = "${var.search_service_id}/indexes/${var.memory_index_name}"
   role_definition_name = "Search Index Data Contributor"
   principal_id         = var.agent_principal_ids["supervisor"]
+}
+
+# --- Memory job (caj-<prefix>-memory-builder, backend/memory_job) ---
+# Builds long-term memory once a day. Only what the build needs: the
+# conversation history table (read turns and the opt-in, write the "built"
+# marker), the memory index (write items), Content Safety (moderate facts),
+# the Agent app role (/openai through APIM, and the kill switch), image pull.
+# No Search service role: it cannot create, change or delete indexes.
+resource "azurerm_role_assignment" "memory_job_conversation_table" {
+  scope                = "${var.state_storage_id}/tableServices/default/tables/${var.conversation_table_name}"
+  role_definition_name = "Storage Table Data Contributor"
+  principal_id         = var.memory_job_principal_id
+}
+
+resource "azurerm_role_assignment" "memory_job_memory_index" {
+  scope                = "${var.search_service_id}/indexes/${var.memory_index_name}"
+  role_definition_name = "Search Index Data Contributor"
+  principal_id         = var.memory_job_principal_id
+}
+
+resource "azurerm_role_assignment" "memory_job_content_safety" {
+  scope                = var.content_safety_id
+  role_definition_name = "Cognitive Services User"
+  principal_id         = var.memory_job_principal_id
+}
+
+resource "azurerm_role_assignment" "memory_job_acr" {
+  scope                = var.acr_id
+  role_definition_name = "AcrPull"
+  principal_id         = var.memory_job_principal_id
+}
+
+resource "azuread_app_role_assignment" "memory_job_agent_role" {
+  app_role_id         = azuread_application_app_role.agent.role_id
+  principal_object_id = var.memory_job_principal_id
+  resource_object_id  = azuread_service_principal.agents.object_id
 }
 
 # Agent + MCP managed identities -> Content Safety (keyless moderation calls)

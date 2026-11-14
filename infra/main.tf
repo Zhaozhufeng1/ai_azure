@@ -26,8 +26,6 @@ locals {
     hr       = { default = "confidential", max = "restricted", group = "hr", accepts = ["hr"], egress = "internal" }
     research = { default = "general", max = "general", group = "research", accepts = ["research"], egress = "external" }
   })
-  # Long-term memory index (created by ingestion with the documents index).
-  memory_index_name = "user-memory"
   agents = {
     supervisor = { port = 8080 }
     research   = { port = 8080 }
@@ -107,11 +105,13 @@ module "container_apps" {
   research_image      = var.research_image
   hr_image            = var.hr_image
   mcp_image           = var.mcp_image
+  memory_job_image    = var.memory_job_image
+  memory_job_schedule = var.memory_job_schedule
   apim_base_url       = module.apim.gateway_url
   # Outbound HTTP goes through APIM facades (apim_outbound.tf), not the services.
   search_endpoint                      = "${module.apim.gateway_url}/search"
   search_index_name                    = var.search_index_name
-  memory_index_name                    = local.memory_index_name
+  memory_index_name                    = var.memory_index_name
   chat_deployment                      = var.aoai_chat_model
   embedding_deployment                 = var.aoai_embedding_model
   aoai_api_version                     = var.aoai_api_version
@@ -238,18 +238,19 @@ module "web_search" {
 }
 
 module "identity" {
-  source              = "./modules/identity"
-  name_prefix         = local.name_prefix
-  location            = var.location
-  resource_group_name = data.azurerm_resource_group.rg.name
-  tags                = var.tags
-  agent_principal_ids = module.container_apps.agent_identity_ids
-  mcp_principal_id    = module.container_apps.mcp_identity_principal_id
-  openai_account_id   = module.ai.openai_account_id
-  search_service_id   = module.search.search_service_id
-  search_index_name   = var.search_index_name
-  memory_index_name   = local.memory_index_name
-  key_vault_id        = module.core.key_vault_id
+  source                  = "./modules/identity"
+  name_prefix             = local.name_prefix
+  location                = var.location
+  resource_group_name     = data.azurerm_resource_group.rg.name
+  tags                    = var.tags
+  agent_principal_ids     = module.container_apps.agent_identity_ids
+  mcp_principal_id        = module.container_apps.mcp_identity_principal_id
+  memory_job_principal_id = module.container_apps.memory_job_principal_id
+  openai_account_id       = module.ai.openai_account_id
+  search_service_id       = module.search.search_service_id
+  search_index_name       = var.search_index_name
+  memory_index_name       = var.memory_index_name
+  key_vault_id            = module.core.key_vault_id
   # The key_vault tool's secrets, and the outbound check's term list.
   key_vault_secret_names = concat(
     keys(jsondecode(var.key_vault_secret_policy)),

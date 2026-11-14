@@ -153,6 +153,9 @@ jobs:
           - name: curator
             dockerfile: backend/audit_envelope/curator/Dockerfile
             context: backend/audit_envelope/curator
+          - name: memory-builder
+            dockerfile: backend/memory_job/Dockerfile
+            context: backend
     steps:
       - uses: actions/checkout@v4
 

@@ -14,6 +14,8 @@ locals {
 
   agent_client_ids = module.container_apps.agent_identity_client_ids
   mcp_client_id    = module.container_apps.mcp_identity_client_id
+  # The scheduled long-term memory job (backend/memory_job).
+  memory_job_client_id = module.container_apps.memory_job_client_id
 
   # Foundry project endpoint: https://<account>.services.ai.azure.com/api/projects/<project>
   foundry_host = regex("^https://[^/]+", module.web_search.project_endpoint)
@@ -36,7 +38,8 @@ locals {
       display  = "Content Safety (outbound)"
       backend  = trimsuffix(module.core.content_safety_endpoint, "/")
       audience = local.azure_audiences.cognitive
-      callers  = concat(values(local.agent_client_ids), [local.mcp_client_id])
+      # Memory job: moderates the facts it distils.
+      callers = concat(values(local.agent_client_ids), [local.mcp_client_id, local.memory_job_client_id])
     }
     keyvault = {
       display  = "Key Vault (outbound)"
@@ -49,7 +52,8 @@ locals {
       display  = "Task state tables (outbound)"
       backend  = trimsuffix(module.core.state_table_endpoint, "/")
       audience = local.azure_audiences.storage
-      callers  = [local.agent_client_ids["supervisor"]]
+      # Supervisor: tasks and history. Memory job: history (conversations table only, by RBAC).
+      callers = [local.agent_client_ids["supervisor"], local.memory_job_client_id]
     }
     blob = {
       display  = "HR documents blob (outbound)"
@@ -61,8 +65,9 @@ locals {
       display  = "AI Search (outbound)"
       backend  = trimsuffix(module.search.search_endpoint, "/")
       audience = local.azure_audiences.search
-      # MCP: the documents index. Supervisor: the long-term memory index.
-      callers = [local.mcp_client_id, local.agent_client_ids["supervisor"]]
+      # MCP: the documents index. Supervisor (reads, deletes) and memory job
+      # (writes): the long-term memory index. RBAC scopes each to its index.
+      callers = [local.mcp_client_id, local.agent_client_ids["supervisor"], local.memory_job_client_id]
     }
     foundry = {
       display  = "Foundry web search agent (outbound)"

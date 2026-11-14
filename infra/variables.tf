@@ -49,6 +49,22 @@ variable "aoai_embedding_model" {
   default     = "text-embedding-3-small"
 }
 
+variable "memory_job_image" {
+  type        = string
+  description = "Container image of the long-term memory job (backend/memory_job)."
+  default     = "crigmpilot.azurecr.io/jobs/memory-builder:latest"
+}
+
+variable "memory_job_schedule" {
+  type        = string
+  description = "Cron schedule (UTC) of the long-term memory job: one build per run."
+  default     = "30 2 * * *"
+  validation {
+    condition     = length(split(" ", trimspace(var.memory_job_schedule))) == 5
+    error_message = "memory_job_schedule: a 5-field cron expression (UTC), e.g. \"30 2 * * *\"."
+  }
+}
+
 variable "supervisor_image" {
   type        = string
   description = "Container image for the supervisor agent."
@@ -168,6 +184,25 @@ variable "search_index_name" {
   type        = string
   description = "Azure AI Search index name for HR documents."
   default     = "hr-docs"
+}
+
+variable "memory_index_name" {
+  type        = string
+  description = <<-EOT
+    Azure AI Search index for users' long-term memory (no default: set it in
+    env/<stage>/stage.tfvars). The memory job writes it and the supervisor
+    reads and deletes from it, this index only: their MEMORY_INDEX_NAME
+    setting and their Search Index Data Contributor roles. Create the index
+    first: make memory-index MEMORY_INDEX_NAME=<name>.
+  EOT
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9]|-[a-z0-9]){0,127}$", var.memory_index_name)) && length(var.memory_index_name) <= 128
+    error_message = "memory_index_name: lowercase letters, digits and single dashes, starting and ending with a letter or digit, at most 128 characters."
+  }
+  validation {
+    condition     = var.memory_index_name != var.search_index_name
+    error_message = "memory_index_name must differ from search_index_name (the documents index)."
+  }
 }
 
 variable "aoai_api_version" {

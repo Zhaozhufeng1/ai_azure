@@ -70,3 +70,26 @@ class TestLoadManifest:
         with pytest.raises(SystemExit) as exc:
             ingest.load_manifest()
         assert exc.value.code == 1
+
+
+class TestDocIndex:
+    """Documents index only: memory indexes are the memory job's (test_memory_job.py)."""
+
+    def test_valid_name(self) -> None:
+        assert ingest.doc_index_name(" hr-docs-v2 ") == "hr-docs-v2"
+
+    @pytest.mark.parametrize("name", ["Bad", "a_b", "-a", "a-", "a--b", "x" * 129, ""])
+    def test_invalid_name_fails_before_any_request(self, name: str) -> None:
+        with pytest.raises(ingest.IndexNameError, match="Invalid index name"):
+            ingest.doc_index_name(name)
+
+    def test_each_index_has_its_own_copy(self) -> None:
+        a = ingest.index_schema("docs-a")
+        b = ingest.index_schema("docs-b")
+        assert (a["name"], b["name"]) == ("docs-a", "docs-b")
+        assert a["fields"] == b["fields"]
+        a["fields"].append({"name": "extra"})
+        assert a["fields"] != b["fields"]  # nothing shared
+
+    def test_no_memory_index_in_ingestion(self) -> None:
+        assert not (ingest.HERE / "memory_index_schema.json").exists()

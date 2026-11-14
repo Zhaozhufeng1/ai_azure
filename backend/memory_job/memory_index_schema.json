@@ -1,5 +1,5 @@
 {
-  "name": "user-memory",
+  "name": "",
   "fields": [
     { "name": "id", "type": "Edm.String", "key": true, "filterable": true },
     { "name": "oid", "type": "Edm.String", "filterable": true },

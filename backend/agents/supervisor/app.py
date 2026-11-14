@@ -26,7 +26,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from igm_shared import context, conversation_store, memory_builder
+from igm_shared import context, conversation_store
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
@@ -178,6 +178,13 @@ async def _questions(
             )
             question = (prompt, Labels(USER))
         questions[target] = question
+        # No text: whether context changed the question (test.sh 6.39 reads it).
+        logger.info(
+            "Question for %s: %s (context pieces: %d)",
+            target,
+            "as is" if question[0] == prompt else "rewritten",
+            len(ctx.keys),
+        )
     return questions
 
 
@@ -323,13 +330,11 @@ PURGE_INTERVAL_SECONDS = 24 * 3600
 
 
 async def history_maintenance() -> None:
-    """Once a day: delete conversations past their retention, then build the
-    long-term memory of those that turned 10 days old and delete memory items
-    whose conversation is gone. Idempotent, so every replica may run it."""
+    """Once a day: delete conversations past their retention. Idempotent, so
+    every replica may run it. Long-term memory is built by its own scheduled
+    job (backend/memory_job), not here."""
     count = await conversation_store.purge_expired()
     logger.info("Conversation history purge: %d deleted", count)
-    stats = await memory_builder.build_memories()
-    logger.info("Memory build: %s", stats)
 
 
 async def purge_history_daily() -> None:
@@ -346,7 +351,7 @@ async def purge_history_daily() -> None:
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
     """Start the inbox worker that answers the requests accepted by POST /a2a/tasks,
-    and the daily history maintenance (purge, long-term memory)."""
+    and the daily history maintenance (purge)."""
     worker = InboxWorker(handle_inbox_task, agent="supervisor")
     task = asyncio.create_task(worker.start())
     purge = asyncio.create_task(purge_history_daily())

@@ -91,8 +91,10 @@ dev-frontend: ## Run the Vite dev server
 # set in the environment wins. Runs as your `az login` user (needs the
 # ingestion_* roles from infra/modules/identity).
 TF_OUT = terraform -chdir=$(CURDIR)/infra output -raw
+# Document ingestion only (backend/ingestion): the documents index and the HR
+# documents. Long-term memory is the memory job (below), never ingestion.
 
-ingest: ## Create index + load HR sample docs (settings from terraform outputs)
+ingest: ## Create the documents index + load HR sample docs (settings from terraform outputs)
 	cd $(BACKEND)/ingestion && \
 	python -m pip install -q -r requirements.txt && \
 	SEARCH_ENDPOINT="$${SEARCH_ENDPOINT:-$$($(TF_OUT) search_endpoint 2>/dev/null)}" \
@@ -100,6 +102,35 @@ ingest: ## Create index + load HR sample docs (settings from terraform outputs)
 	STORAGE_DOCS_ENDPOINT="$${STORAGE_DOCS_ENDPOINT:-$$($(TF_OUT) storage_docs_primary_blob_endpoint 2>/dev/null)}" \
 	DOCUMENT_GROUP_IDS="$${DOCUMENT_GROUP_IDS:-$$($(TF_OUT) document_group_ids 2>/dev/null)}" \
 	python ingest.py --all
+
+.PHONY: doc-index
+doc-index: ## Create/update only one documents index (DOC_INDEX=<name>, required)
+	@test -n "$(DOC_INDEX)" || { echo 'DOC_INDEX not set (no default): make doc-index DOC_INDEX=<name>'; exit 2; }
+	cd $(BACKEND)/ingestion && \
+	python -m pip install -q -r requirements.txt && \
+	SEARCH_ENDPOINT="$${SEARCH_ENDPOINT:-$$($(TF_OUT) search_endpoint 2>/dev/null)}" \
+	python ingest.py --doc-index $(DOC_INDEX)
+
+# ---------------------------------------------------------------------------
+# Long-term memory job (backend/memory_job): a scheduled Container Apps job
+# (caj-<prefix>-memory-builder, infra/modules/container_apps) builds users'
+# memory. Its index is created by operators, never by the job (whose identity
+# may write documents in one index only). No default index names.
+# ---------------------------------------------------------------------------
+.PHONY: memory-index
+memory-index: ## Create/update memory indexes (MEMORY_INDEX_NAME="a [b ...]", required; as your az login)
+	@test -n "$(strip $(MEMORY_INDEX_NAME))" || { echo 'MEMORY_INDEX_NAME not set (no default): make memory-index MEMORY_INDEX_NAME="<name> ..."'; exit 2; }
+	SEARCH_ENDPOINT="$${SEARCH_ENDPOINT:-$$($(TF_OUT) search_endpoint 2>/dev/null)}" \
+	python $(BACKEND)/memory_job/memory_job.py create-index $(MEMORY_INDEX_NAME)
+
+.PHONY: memory-job-run
+memory-job-run: ## Start one run of the memory job now (outside its schedule)
+	az containerapp job start -n "$(MEMORY_JOB)" -g $(RESOURCE_GROUP) --query name -o tsv
+
+.PHONY: memory-job-status
+memory-job-status: ## Show the memory job's last runs
+	az containerapp job execution list -n "$(MEMORY_JOB)" -g $(RESOURCE_GROUP) \
+		--query "[:5].{name:name, status:properties.status, start:properties.startTime, end:properties.endTime}" -o table
 
 # ---------------------------------------------------------------------------
 # Images
@@ -120,26 +151,34 @@ NAME_PREFIX ?= igmpilot
 CURATOR_DIR = $(BACKEND)/audit_envelope/curator
 CURATOR_REPO = audit/turn-curator
 CURATOR_JOB = caj-$(NAME_PREFIX)-turn-curator
+# Long-term memory job: built from backend/ (it installs the shared library).
+# Repository matches memory_job_image in infra/env/<stage>/stage.tfvars.
+MEMORY_JOB_DOCKERFILE = memory_job/Dockerfile
+MEMORY_JOB_REPO = jobs/memory-builder
+MEMORY_JOB = caj-$(NAME_PREFIX)-memory-builder
 
 .PHONY: images
-images: ## Build backend images and the curator locally (linux/amd64, as Container Apps runs) + frontend
+images: ## Build backend images, the curator and the memory job locally (linux/amd64, as Container Apps runs) + frontend
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
 		docker build --platform linux/amd64 -f "$(BACKEND)/$$file" -t "$(REGISTRY)/$$repo:$(TAG)" $(BACKEND); \
 	done
 	docker build --platform linux/amd64 -t "$(REGISTRY)/$(CURATOR_REPO):$(TAG)" $(CURATOR_DIR)
+	docker build --platform linux/amd64 -f "$(BACKEND)/$(MEMORY_JOB_DOCKERFILE)" \
+		-t "$(REGISTRY)/$(MEMORY_JOB_REPO):$(TAG)" $(BACKEND)
 	docker build -t igmpilot-frontend:$(TAG) frontend
 
 .PHONY: push
-push: ## Push locally built backend and curator images to the registry
+push: ## Push locally built backend, curator and memory job images to the registry
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
 		docker push "$(REGISTRY)/$$repo:$(TAG)"; \
 	done
 	docker push "$(REGISTRY)/$(CURATOR_REPO):$(TAG)"
+	docker push "$(REGISTRY)/$(MEMORY_JOB_REPO):$(TAG)"
 
 .PHONY: acr-build
-acr-build: ## Build + push backend and curator images in ACR (no local Docker): tags TAG and git SHA
+acr-build: ## Build + push backend, curator and memory job images in ACR (no local Docker): tags TAG and git SHA
 	sha=$$(git rev-parse --short HEAD); \
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
@@ -149,10 +188,13 @@ acr-build: ## Build + push backend and curator images in ACR (no local Docker): 
 	done; \
 	az acr build --registry $(ACR_NAME) \
 		--image "$(CURATOR_REPO):$(TAG)" --image "$(CURATOR_REPO):$$sha" \
-		$(CURATOR_DIR)
+		$(CURATOR_DIR) || exit 1; \
+	az acr build --registry $(ACR_NAME) \
+		--image "$(MEMORY_JOB_REPO):$(TAG)" --image "$(MEMORY_JOB_REPO):$$sha" \
+		--file "$(BACKEND)/$(MEMORY_JOB_DOCKERFILE)" $(BACKEND)
 
 .PHONY: rollout
-rollout: ## Roll the container apps and the curator job to REGISTRY/<repo>:TAG
+rollout: ## Roll the container apps, the curator and the memory job to REGISTRY/<repo>:TAG
 	suffix="r$$(date +%m%d%H%M)"; \
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
@@ -161,7 +203,9 @@ rollout: ## Roll the container apps and the curator job to REGISTRY/<repo>:TAG
 			--query properties.latestRevisionName -o tsv || exit 1; \
 	done; \
 	az containerapp job update -n "$(CURATOR_JOB)" -g $(RESOURCE_GROUP) \
-		--image "$(REGISTRY)/$(CURATOR_REPO):$(TAG)" --query name -o tsv
+		--image "$(REGISTRY)/$(CURATOR_REPO):$(TAG)" --query name -o tsv || exit 1; \
+	az containerapp job update -n "$(MEMORY_JOB)" -g $(RESOURCE_GROUP) \
+		--image "$(REGISTRY)/$(MEMORY_JOB_REPO):$(TAG)" --query name -o tsv
 
 .PHONY: min-replicas
 min-replicas: ## Keep 1 replica of each specialist (they pull from Service Bus; terraform apply resets to 0)

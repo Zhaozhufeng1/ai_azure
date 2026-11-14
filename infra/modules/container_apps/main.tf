@@ -6,6 +6,9 @@ variable "supervisor_image" { type = string }
 variable "research_image" { type = string }
 variable "hr_image" { type = string }
 variable "mcp_image" { type = string }
+# Long-term memory job: image and cron schedule (UTC).
+variable "memory_job_image" { type = string }
+variable "memory_job_schedule" { type = string }
 variable "apim_base_url" { type = string }
 variable "search_endpoint" { type = string }
 variable "search_index_name" { type = string }
@@ -260,8 +263,9 @@ resource "azurerm_container_app" "agent" {
         value = each.key == "supervisor" ? var.search_endpoint : ""
       }
       env {
+        # Supervisor only (reads memory at each turn, deletes it with history).
         name  = "MEMORY_INDEX_NAME"
-        value = var.memory_index_name
+        value = each.key == "supervisor" ? var.memory_index_name : ""
       }
       env {
         # Only the supervisor is internet-reachable; it must also receive APIM's
@@ -307,6 +311,137 @@ resource "azurerm_container_app" "agent" {
   # deploy.yml rolls each app to the commit's image (agents/<app>:<sha>);
   # Terraform keeps :latest only for the first deploy. Without this, every plan
   # after a deploy would roll the apps back to :latest.
+  lifecycle {
+    ignore_changes = [template[0].container[0].image]
+  }
+}
+
+# --- Long-term memory job (backend/memory_job) ---
+# Builds users' long-term memory on a schedule (memory_builder.build_memories),
+# separate from the agents and from document ingestion. Own identity: the
+# conversations table, the memory index, Content Safety and the Agent app role
+# (infra/modules/identity), all reached through the APIM facades. It never
+# creates indexes (operators: make memory-index).
+resource "azurerm_user_assigned_identity" "memory_job" {
+  name                = "id-${var.name_prefix}-memory-builder"
+  location            = var.location
+  resource_group_name = var.resource_group_name
+  tags                = var.tags
+}
+
+resource "azurerm_container_app_job" "memory" {
+  name                         = "caj-${var.name_prefix}-memory-builder"
+  location                     = var.location
+  resource_group_name          = var.resource_group_name
+  container_app_environment_id = azurerm_container_app_environment.env.id
+  # A run handles at most memory_builder.MAX_CONVERSATIONS_PER_RUN conversations
+  # (the rest on the next run). A failed run is retried once; the build is
+  # idempotent.
+  replica_timeout_in_seconds = 3600
+  replica_retry_limit        = 1
+  workload_profile_name      = "Consumption" # as Azure reports it
+  tags                       = var.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [azurerm_user_assigned_identity.memory_job.id]
+  }
+
+  registry {
+    server   = split("/", var.memory_job_image)[0]
+    identity = azurerm_user_assigned_identity.memory_job.id
+  }
+
+  schedule_trigger_config {
+    cron_expression          = var.memory_job_schedule
+    parallelism              = 1
+    replica_completion_count = 1
+  }
+
+  template {
+    container {
+      name   = "memory-builder"
+      image  = var.memory_job_image
+      cpu    = 0.5
+      memory = "1Gi"
+
+      env {
+        name  = "AZURE_CLIENT_ID"
+        value = azurerm_user_assigned_identity.memory_job.client_id
+      }
+      env {
+        name  = "AZURE_TENANT_ID"
+        value = data.azurerm_client_config.current.tenant_id
+      }
+      env {
+        # /openai through APIM (Agent app role), and the kill switch.
+        name  = "APIM_BASE_URL"
+        value = var.apim_base_url
+      }
+      env {
+        name  = "API_AUDIENCE"
+        value = "api://igm-pilot-agents"
+      }
+      env {
+        name  = "AOAI_CHAT_DEPLOYMENT"
+        value = var.chat_deployment
+      }
+      env {
+        name  = "AOAI_EMBEDDING_DEPLOYMENT"
+        value = var.embedding_deployment
+      }
+      env {
+        name  = "AOAI_API_VERSION"
+        value = var.aoai_api_version
+      }
+      env {
+        name  = "KILL_SWITCH_STATE_URL"
+        value = var.kill_switch_state_url
+      }
+      env {
+        name  = "KILL_SWITCH_TOKEN_SCOPE"
+        value = "api://igm-pilot-agents/.default"
+      }
+      env {
+        name  = "CONTENT_SAFETY_ENDPOINT"
+        value = var.content_safety_endpoint
+      }
+      env {
+        # Conversation history, through APIM /tables.
+        name  = "TASK_STORE_ENDPOINT"
+        value = var.task_store_endpoint
+      }
+      env {
+        name  = "CONVERSATION_STORE_TABLE"
+        value = var.conversation_store_table
+      }
+      env {
+        # The memory index, through APIM /search.
+        name  = "SEARCH_ENDPOINT"
+        value = var.search_endpoint
+      }
+      env {
+        name  = "MEMORY_INDEX_NAME"
+        value = var.memory_index_name
+      }
+      env {
+        # Source groups of the items' labels (labels.group_of).
+        name  = "AGENT_LABEL_POLICY"
+        value = var.agent_label_policy
+      }
+      env {
+        name  = "DOCUMENT_GROUP_SENSITIVITY"
+        value = var.document_group_sensitivity
+      }
+      env {
+        name  = "APP_INSIGHTS_CONNECTION_STRING"
+        value = var.app_insights_connection_string
+      }
+    }
+  }
+
+  # deploy.yml rolls the job to the commit's image; Terraform keeps :latest
+  # only for the first deploy (as for the apps).
   lifecycle {
     ignore_changes = [template[0].container[0].image]
   }
@@ -459,4 +594,7 @@ output "mcp_identity_client_id" { value = azurerm_user_assigned_identity.mcp.cli
 output "agent_identity_client_ids" {
   value = { for k, i in azurerm_user_assigned_identity.agent : k => i.client_id }
 }
+output "memory_job_name" { value = azurerm_container_app_job.memory.name }
+output "memory_job_principal_id" { value = azurerm_user_assigned_identity.memory_job.principal_id }
+output "memory_job_client_id" { value = azurerm_user_assigned_identity.memory_job.client_id }
 output "aca_env_default_domain" { value = azurerm_container_app_environment.env.default_domain }
