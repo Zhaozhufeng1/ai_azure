@@ -40,12 +40,25 @@ name: CD
 #
 # Run by hand with skip_terraform when Terraform was applied by an operator
 # (no CI identities yet): it then only runs the checks and the deploy.
+#
+# Run title: a run by hand shows its optional description (e.g.
+#   gh workflow run cd.yml --ref main -f apply=true -f description="...")
+# plus "(apply)" when apply is ticked; a push shows its commit message.
+
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+      && format('CD: {0}{1}', inputs.description || 'manual run', inputs.apply && ' (apply)' || '')
+      || format('CD: {0}', github.event.head_commit.message) }}
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
+      description:
+        description: 'What this run is for (optional, shown as the run title)'
+        type: string
+        default: ''
       apply:
         description: 'Apply the Terraform plan if it has changes (read it in the plan job summary first)'
         type: boolean
