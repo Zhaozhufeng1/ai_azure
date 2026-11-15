@@ -1172,6 +1172,12 @@ phase2() {
 #                                   allow-list (403), token forwarded
 #                                   unchanged, kill switch before and after
 #                                   authentication
+#   3.14 test_ingest_docs.py      — event-driven doc ingestion (Azure
+#                                   Function): blob event -> current blob
+#                                   state -> upsert or delete, idempotent
+#                                   and order-independent, ACL fails closed,
+#                                   transient errors raised for a retry,
+#                                   APIM /blob and /search requests
 # ---------------------------------------------------------------------------
 
 phase3() {
@@ -1208,6 +1214,9 @@ phase3() {
 
     check "3.13 APIM outbound facade policy (6 tests)" \
         python3 -m pytest backend/tests/test_apim_outbound_policy.py -v --tb=short
+
+    check "3.14 Event-driven doc ingestion: blob event -> documents index (38 tests)" \
+        python3 -m pytest backend/tests/test_ingest_docs.py -v --tb=short
 
     summary "Phase 3"
 }

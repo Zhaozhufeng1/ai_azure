@@ -11,6 +11,16 @@ output "memory_job_name" {
   value       = module.container_apps.memory_job_name
 }
 
+output "doc_ingest_function_name" {
+  description = "The event-driven doc ingestion Function App (backend/ingest_docs)."
+  value       = module.doc_ingest.function_app_name
+}
+
+output "doc_ingest_deadletter_url" {
+  description = "Blob events Event Grid could not deliver to the doc ingestion Function."
+  value       = module.doc_ingest.deadletter_container_url
+}
+
 output "memory_index_name" {
   description = "The supervisor's long-term memory index (var.memory_index_name)."
   value       = var.memory_index_name

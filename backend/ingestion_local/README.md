@@ -5,6 +5,11 @@ control (`group_ids`). It also uploads the same documents to Blob Storage for th
 `storage_docs` tool. The HR specialist answers only from this index (through the MCP `ai_search`
 tool), so **until ingestion has run, HR questions fail** (Phase 6 checks 6.10 and 6.14).
 
+This is the operators' path, from the repo. Documents uploaded to the `hr-docs` container are
+also indexed automatically, one blob event at a time, by the Azure Function in
+[`backend/ingest_docs`](../ingest_docs/README.md). The two share no code, only this index
+definition.
+
 ## Contents
 
 | File | Purpose |
@@ -47,7 +52,7 @@ uploaded.
    with its own copy of `doc_index_schema.json`. Prints `created` (201) or `updated` (204).
 2. **Upload documents** (`upload_documents`): for each manifest entry, read the file, request an
    embedding through APIM (`AoaiClient.embed`, deployment `AOAI_EMBEDDING_DEPLOYMENT`), and upload
-   `{"@search.action": "mergeOrUpload", "id", "title", "content", "group_ids", "contentVector"}`
+   `{"@search.action": "mergeOrUpload", "id", "title", "content", "group_ids", "source_blob", "contentVector"}`
    in batches of 100 to `/indexes/{index}/docs/index`. Documents are not chunked: each file is
    one search document.
    - The APIM token comes from `DefaultAzureCredential` for `{API_AUDIENCE}/.default`, run in a
@@ -135,6 +140,7 @@ read-only and is what `scripts/test.sh` check 6.10 runs.
 | `content` | `Edm.String` | searchable |
 | `group_ids` | `Collection(Edm.String)` | filterable, retrievable (ACL) |
 | `contentVector` | `Collection(Edm.Single)` | searchable, 1536 dimensions (`text-embedding-3-small`), profile `default-profile` (HNSW `hnsw-algo`) |
+| `source_blob` | `Edm.String` | filterable, retrievable: the blob the document came from (`hr-docs/<path>`); the event-driven ingestion deletes by it when the blob is deleted |
 
 The vector size of an existing index field cannot be changed: if an index was created with a
 different size, delete it (or use a new `SEARCH_INDEX_NAME`) before `--create-index`.

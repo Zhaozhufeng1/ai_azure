@@ -16,7 +16,7 @@ Previous Phase 6 run: 2026-10-31 20:12 UTC, before the secretless change (27 pas
 |---|---|---|
 | 1. Static analysis | 7 | ✅ 7 passed (2026-11-11) |
 | 2. Backend unit tests | 2 (109 tests) | ✅ 2 passed (2026-11-11) |
-| 3. Backend integration tests (mocked) | 10 (125 tests) | ✅ 10 passed (2026-11-13) |
+| 3. Backend integration tests (mocked) | 11 (163 tests) | ✅ 11 passed (2026-11-13) |
 | 4. Agent app tests | 3 (218 tests) | ✅ 3 passed (2026-11-13) |
 | 5. Frontend tests | 1 (51 tests) | ✅ 1 passed (2026-11-13) |
 | 6. End-to-end smoke tests | 43 | ⏳ not yet run since the asynchronous change. Last run 2026-11-02 (34 checks, synchronous design): ✅ 30 passed, ⏭️ 4 skipped (opt-in: 6.13, 6.21, 6.29, 6.31) |
@@ -68,6 +68,7 @@ Run one phase with `./scripts/test.sh phase<N>`; `FAIL_FAST=true` stops at the f
 | 3.11 | Ingestion ACL groups: manifest names → Entra object IDs (`DOCUMENT_GROUP_IDS`), `public` kept, unmapped names fail, invalid map rejected, shipped manifest resolves. Documents index only: `--doc-index` name checked before any request, own schema copy per index, no memory index (that is the memory job, 4.12) | `tests/test_ingestion_local.py` | 19 | ✅ |
 | 3.12 | Task store (asynchronous requests): save, load and update a task, owner and status kept, long answers clipped, stale tasks detected, in-process store without `TASK_STORE_ENDPOINT` | `tests/test_task_store.py` | 7 | ✅ |
 | 3.13 | APIM outbound facade policy (`infra/modules/apim/policies/passthrough.xml`, rendered as `templatefile()` does): well-formed, validates the caller's token for the backend audience (v1 and v2 issuers), only listed callers pass (403), the caller's token forwarded unchanged (no APIM identity), kill switch before and after authentication, every template variable passed by `apim_outbound.tf` | `tests/test_apim_outbound_policy.py` | 6 | ✅ |
+| 3.14 | Event-driven doc ingestion (`backend/ingest_docs`, Azure Function on Event Grid blob events): the blob's current state decides (exists → upsert, gone → delete by `source_blob`), so redeliveries and out-of-order events are safe; a changed `document_id` replaces the old document; ACL fails closed (missing `group_ids`, group names instead of object IDs, bad key, not UTF-8, too large, wrong embedding size → not indexed and the earlier document removed); embedding errors and HTTP 429/5xx raised for an Event Grid retry; `/blob` and `/search` requests (encoded blob path, storage version header, OData quote escaping); schema has a filterable `source_blob` and the same vector size | `tests/test_ingest_docs.py` | 38 | ✅ |
 
 Service Bus tests use SDK-shaped mocks from `tests/sb_mocks.py` (synchronous `get_subscription_receiver`, session opened by `__aenter__`, ID on `receiver.session.session_id`), so the real API's shape is enforced. Message bodies in most tests are strings; `test_receive_messages_reads_sdk_body` uses a real `ServiceBusMessage` body (an iterable of byte chunks).
 

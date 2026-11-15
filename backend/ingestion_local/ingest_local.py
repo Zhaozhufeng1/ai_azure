@@ -305,6 +305,10 @@ async def upload_documents(
             "title": entry["title"],
             "content": content,
             "group_ids": entry["group_ids"],
+            # The blob it is uploaded as (upload_to_blob_storage): the event-driven
+            # ingestion (backend/ingest_docs) finds the document by it when the
+            # blob is deleted.
+            "source_blob": entry["path"],
         }
         if vector:
             doc["contentVector"] = vector

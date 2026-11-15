@@ -1,0 +1,5 @@
+# The Function's own dependency. igm_shared (AoaiClient, azure_auth) and
+# igm_kill_switch are not on an index: deploy.yml installs them, with their
+# dependencies, into the package next to these (.python_packages).
+azure-functions>=1.21
+httpx>=0.27

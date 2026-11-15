@@ -16,6 +16,12 @@
       "searchable": true,
       "dimensions": 1536,
       "vectorSearchProfile": "default-profile"
+    },
+    {
+      "name": "source_blob",
+      "type": "Edm.String",
+      "filterable": true,
+      "retrievable": true
     }
   ],
   "vectorSearch": {
