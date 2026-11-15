@@ -659,7 +659,7 @@ Backfill a window with `python curator.py --start … --end …` in `backend/aud
 | `backend/agents/specialist_hr/` | Service Bus worker: answers from AI Search (group-trimmed) via MCP `ai_search` | [`backend/README.md`](backend/README.md) |
 | `backend/agents/specialist_research/` | Service Bus worker: answers from the web via MCP `web_search` (Grounding with Bing Search) | [`backend/README.md`](backend/README.md) |
 | `backend/mcp_server/` | MCP tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs` | [`backend/mcp_server/README.md`](backend/mcp_server/README.md) |
-| `backend/ingestion/` | AI Search index schema, HR sample corpus, `ingest.py` | [`backend/ingestion/README.md`](backend/ingestion/README.md) |
+| `backend/ingestion_local/` | AI Search index schema, HR sample corpus, `ingest_local.py` | [`backend/ingestion_local/README.md`](backend/ingestion_local/README.md) |
 | `backend/tests/` | Pytest suite (464 tests): 298 for the services (phases 2–4: 109, 113, 76), 129 in `kill_switch/` (Phase 7), 37 in `audit_envelope/` (Phase 8) | [`test-plan.md`](test-plan.md) |
 | `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` serve it in Docker Compose only (Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
 | `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`); `access_migration.tf` (one-off `removed` blocks, delete once `infra/access` has imported the objects) | [`infra/README.md`](infra/README.md) |
@@ -791,7 +791,7 @@ Common `make` targets (`make help` lists all):
 | `make check` | `compile` + `frontend-build` + `tf-validate` |
 | `make up` / `make down` | Start / stop the local stack (backend + nginx SPA on `5173`) |
 | `make dev-frontend` | Vite dev server |
-| `make ingest` | `ingest.py --all`: create index, upload documents (with embeddings) and blobs; settings (including `DOCUMENT_GROUP_IDS`) from Terraform outputs unless set. You must be in `ingestion_user_ids` (`Agent` app role) and `operator_ids` (data roles) |
+| `make ingest` | `ingest_local.py --all`: create index, upload documents (with embeddings) and blobs; settings (including `DOCUMENT_GROUP_IDS`) from Terraform outputs unless set. You must be in `ingestion_user_ids` (`Agent` app role) and `operator_ids` (data roles) |
 | `make fmt` / `make tf-validate` | Terraform format; validate (`init -backend=false`) |
 | `make tf-init` / `make tf-plan` / `make tf-apply` | For `STAGE` (default `dev`): `init` against the stage's remote state (`env/<stage>/backend.hcl`); plan from `env/<stage>/stage.tfvars`, saved to `infra/env/<stage>/<stage>.tfplan`; apply that saved plan. `TF_DATA_DIR=.terraform-<stage>` is exported for every target |
 | `make access-init` / `make access-plan` / `make access-apply` | The same for the access configuration (`infra/access`, operators only): `access-plan` needs `env/<stage>/members.tfvars` and `GITHUB_TOKEN`, and saves `<stage>-access.tfplan` |

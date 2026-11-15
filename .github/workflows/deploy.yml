@@ -212,15 +212,15 @@ jobs:
           # igm_shared imports igm_kill_switch (AoaiClient enforces model
           # kills) but cannot declare it: neither package is on an index.
           pip install -e backend/shared -e backend/kill_switch
-          pip install -r backend/ingestion/requirements.txt
+          pip install -r backend/ingestion_local/requirements.txt
 
       # Runs as the deploy identity (Azure CLI credential): Search and Storage
       # roles plus the Agent app role for embeddings through APIM /openai.
       - name: Run ingestion
-        working-directory: backend/ingestion
+        working-directory: backend/ingestion_local
         # Documents only: the memory index is created by operators
         # (make memory-index) and filled by the memory job.
-        run: python ingest.py --all
+        run: python ingest_local.py --all
         env:
           SEARCH_ENDPOINT: ${{ vars.SEARCH_ENDPOINT }}
           SEARCH_INDEX_NAME: ${{ vars.SEARCH_INDEX_NAME || 'hr-docs' }}

@@ -9,13 +9,13 @@ tool), so **until ingestion has run, HR questions fail** (Phase 6 checks 6.10 an
 
 | File | Purpose |
 | --- | --- |
-| [`ingest.py`](ingest.py) | The pipeline (CLI, below). |
+| [`ingest_local.py`](ingest_local.py) | The pipeline (CLI, below). |
 | [`doc_index_schema.json`](doc_index_schema.json) | Documents index template (each index gets its own copy, `name` set to `SEARCH_INDEX_NAME` or `--doc-index`). |
 | [`sample_docs/manifest.json`](sample_docs/manifest.json) | One entry per document: `id`, `title`, `path`, `group_ids`. |
 | `sample_docs/handbook/`, `policies/`, `confidential/` | Four short Markdown HR documents. |
-| [`requirements.txt`](requirements.txt) | `httpx`, `pydantic`, `azure-identity`, `azure-search-documents`, `azure-storage-blob`. `ingest.py` also imports `igm_shared` (it adds `../shared` to `sys.path`) for `AoaiClient` and `Settings`. Importing it loads the whole package (`igm_shared/__init__.py` imports `agent_app`, `message_bus`, ...), so the shared library's dependencies **and the kill switch package `igm_kill_switch`** must be installed too (`make install`, or `pip install -e ../shared -e ../kill_switch`); otherwise the run stops with `ModuleNotFoundError`. |
+| [`requirements.txt`](requirements.txt) | `httpx`, `pydantic`, `azure-identity`, `azure-search-documents`, `azure-storage-blob`. `ingest_local.py` also imports `igm_shared` (it adds `../shared` to `sys.path`) for `AoaiClient` and `Settings`. Importing it loads the whole package (`igm_shared/__init__.py` imports `agent_app`, `message_bus`, ...), so the shared library's dependencies **and the kill switch package `igm_kill_switch`** must be installed too (`make install`, or `pip install -e ../shared -e ../kill_switch`); otherwise the run stops with `ModuleNotFoundError`. |
 
-## What `ingest.py` does
+## What `ingest_local.py` does
 
 ```
 1. create_index           doc_index_schema.json ──► AI Search   PUT /indexes/hr-docs
@@ -89,17 +89,17 @@ managed identity, so ingestion cannot use them.
 
 ## CLI
 
-Run from `backend/ingestion` (the Makefile does `cd backend/ingestion`):
+Run from `backend/ingestion_local` (the Makefile does `cd backend/ingestion_local`):
 
 | Command | Index | Search upload | Blob upload | Verify |
 | --- | --- | --- | --- | --- |
-| `python ingest.py` | — | yes | yes | — |
-| `python ingest.py --skip-blob` | — | yes | — | — |
-| `python ingest.py --create-index` | yes | — | — | — |
-| `python ingest.py --all` | yes | yes | yes | yes |
-| `python ingest.py --all --skip-blob` | yes | yes | — | yes |
-| `python ingest.py --verify` | — | — | — | yes (read-only) |
-| `python ingest.py --doc-index NAME` | `NAME` only, then exit | — | — | — |
+| `python ingest_local.py` | — | yes | yes | — |
+| `python ingest_local.py --skip-blob` | — | yes | — | — |
+| `python ingest_local.py --create-index` | yes | — | — | — |
+| `python ingest_local.py --all` | yes | yes | yes | yes |
+| `python ingest_local.py --all --skip-blob` | yes | yes | — | yes |
+| `python ingest_local.py --verify` | — | — | — | yes (read-only) |
+| `python ingest_local.py --doc-index NAME` | `NAME` only, then exit | — | — | — |
 
 `--create-index` and `--all` create the documents index `SEARCH_INDEX_NAME` (default `hr-docs`).
 `--doc-index NAME` creates or updates only the documents index `NAME` (the name is checked first:
@@ -119,7 +119,7 @@ instead of failing. Add `--allow-unmapped-groups` to upload manifest group names
 `DOCUMENT_GROUP_IDS` does not map (local dev only: a name matches no real user).
 
 `make ingest` installs `requirements.txt` (not `igm_shared` or `igm_kill_switch`: run
-`make install` once first), then runs `python ingest.py --all` with
+`make install` once first), then runs `python ingest_local.py --all` with
 `SEARCH_ENDPOINT`, `APIM_BASE_URL`, `STORAGE_DOCS_ENDPOINT` and `DOCUMENT_GROUP_IDS` taken from
 the Terraform outputs (`search_endpoint`, `apim_gateway_url`,
 `storage_docs_primary_blob_endpoint`, `document_group_ids`) unless
@@ -217,7 +217,7 @@ make ingest
 Or by hand:
 
 ```bash
-cd backend/ingestion
+cd backend/ingestion_local
 pip install -e ../shared
 pip install -e ../kill_switch
 pip install -r requirements.txt
@@ -227,7 +227,7 @@ export SEARCH_ENDPOINT="$(terraform -chdir=../../infra output -raw search_endpoi
 export APIM_BASE_URL="$(terraform -chdir=../../infra output -raw apim_gateway_url)"
 export STORAGE_DOCS_ENDPOINT="$(terraform -chdir=../../infra output -raw storage_docs_primary_blob_endpoint)"
 export DOCUMENT_GROUP_IDS="$(terraform -chdir=../../infra output -raw document_group_ids)"
-python ingest.py --all
+python ingest_local.py --all
 ```
 
 ## Notes
@@ -241,7 +241,7 @@ python ingest.py --all
 - Ingestion calls no telemetry setup and runs outside any conversation turn, so it emits no
   turn IDs or Application Insights data of its own.
 - The GitHub deploy workflow's `ingest` job (`.github/workflows/deploy.yml`) runs
-  `python ingest.py --all` as the deploy identity, with the settings from the GitHub environment's
+  `python ingest_local.py --all` as the deploy identity, with the settings from the GitHub environment's
   variables (`SEARCH_ENDPOINT`, `APIM_BASE_URL`, `STORAGE_DOCS_ENDPOINT`, `DOCUMENT_GROUP_IDS`,
   written by `infra/access/github_settings.tf` from the platform outputs: the services' own
   endpoints). It runs when the workflow's `ingest` input is set: by default in a manual run, not

@@ -18,7 +18,7 @@ Operators (never the job) create or update memory indexes:
              have: its role covers documents in one index only.
 
 MEMORY_INDEX_NAME has no default: `build` stops without it. Document ingestion
-(backend/ingestion) is separate and never touches memory indexes.
+(backend/ingestion_local) is separate and never touches memory indexes.
 
 Usage:
   python memory_job.py build

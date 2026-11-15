@@ -149,7 +149,7 @@ The tools still apply the caller's ACLs (`group_ids`, `KEY_VAULT_SECRET_POLICY`)
   - `search.in` takes one comma-separated literal, so a group ID containing a comma is dropped and
     quotes are doubled (OData escaping).
 - **Result:** `{"results": [{"id", "title", "content", "score"}]}`.
-- The index is built by [`../ingestion`](../ingestion/README.md); a missing index makes AI Search
+- The index is built by [`../ingestion_local`](../ingestion_local/README.md); a missing index makes AI Search
   return 404, the tool raises, and the call fails with HTTP 500.
 
 ### `web_search`
