@@ -140,7 +140,7 @@ read-only and is what `scripts/test.sh` check 6.10 runs.
 | `content` | `Edm.String` | searchable |
 | `group_ids` | `Collection(Edm.String)` | filterable, retrievable (ACL) |
 | `contentVector` | `Collection(Edm.Single)` | searchable, 1536 dimensions (`text-embedding-3-small`), profile `default-profile` (HNSW `hnsw-algo`) |
-| `source_blob` | `Edm.String` | filterable, retrievable: the blob the document came from (`hr-docs/<path>`); the event-driven ingestion deletes by it when the blob is deleted |
+| `source_blob` | `Edm.String` | filterable, retrievable: the name of the blob the document came from, within `hr-docs` (e.g. `policies/pto-policy.md`); the event-driven ingestion deletes by it when the blob is deleted |
 
 The vector size of an existing index field cannot be changed: if an index was created with a
 different size, delete it (or use a new `SEARCH_INDEX_NAME`) before `--create-index`.
