@@ -208,7 +208,10 @@ resource "azapi_resource" "function_app" {
 }
 
 # No publishing passwords: deploy.yml deploys with its Entra identity.
-resource "azapi_resource" "no_basic_auth" {
+# Azure creates both policies with the site, so they are updated in place
+# (azapi_update_resource), not created: azapi_resource fails with
+# "Resource already exists". Destroying this resource leaves the policy as is.
+resource "azapi_update_resource" "no_basic_auth" {
   for_each  = toset(["scm", "ftp"])
   type      = "Microsoft.Web/sites/basicPublishingCredentialsPolicies@2024-04-01"
   name      = each.key
