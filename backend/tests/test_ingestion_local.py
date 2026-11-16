@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
-    "ingest", Path(__file__).resolve().parents[1] / "ingestion" / "ingest.py"
+    "ingest_local", Path(__file__).resolve().parents[1] / "ingestion_local" / "ingest_local.py"
 )
 assert _SPEC and _SPEC.loader
 ingest = importlib.util.module_from_spec(_SPEC)

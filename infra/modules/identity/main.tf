@@ -6,6 +6,8 @@ variable "agent_principal_ids" { type = map(string) }
 variable "mcp_principal_id" { type = string }
 # The memory job's managed identity (container_apps module).
 variable "memory_job_principal_id" { type = string }
+# The doc ingestion Function's managed identity (doc_ingest module).
+variable "doc_ingest_principal_id" { type = string }
 variable "openai_account_id" { type = string }
 variable "search_service_id" { type = string }
 variable "search_index_name" { type = string }
@@ -402,6 +404,30 @@ resource "azurerm_role_assignment" "memory_job_acr" {
 resource "azuread_app_role_assignment" "memory_job_agent_role" {
   app_role_id         = azuread_application_app_role.agent.role_id
   principal_object_id = var.memory_job_principal_id
+  resource_object_id  = azuread_service_principal.agents.object_id
+}
+
+# --- Doc ingestion Function (func-<prefix>-doc-ingest, backend/ingest_docs) ---
+# Indexes one blob per Event Grid event. Only what that needs: read the docs
+# container (blob and metadata), write the documents index (upsert, find by
+# source_blob, delete), the Agent app role (/openai embeddings through APIM,
+# and the kill switch). No Search service role: it cannot change the index
+# definition (operators: make doc-index / ingest_local.py --create-index).
+resource "azurerm_role_assignment" "doc_ingest_storage_docs" {
+  scope                = "${var.storage_docs_id}/blobServices/default/containers/hr-docs"
+  role_definition_name = "Storage Blob Data Reader"
+  principal_id         = var.doc_ingest_principal_id
+}
+
+resource "azurerm_role_assignment" "doc_ingest_search_index" {
+  scope                = "${var.search_service_id}/indexes/${var.search_index_name}"
+  role_definition_name = "Search Index Data Contributor"
+  principal_id         = var.doc_ingest_principal_id
+}
+
+resource "azuread_app_role_assignment" "doc_ingest_agent_role" {
+  app_role_id         = azuread_application_app_role.agent.role_id
+  principal_object_id = var.doc_ingest_principal_id
   resource_object_id  = azuread_service_principal.agents.object_id
 }
 

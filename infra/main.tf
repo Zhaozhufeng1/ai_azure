@@ -148,6 +148,28 @@ module "container_apps" {
   tags                          = var.tags
 }
 
+# Event-driven document ingestion (backend/ingest_docs): blob events of the
+# docs container -> Event Grid -> a Flex Consumption Function -> the documents
+# index. Separate from ingest_local.py (operators) and the memory job.
+module "doc_ingest" {
+  source                         = "./modules/doc_ingest"
+  name_prefix                    = local.name_prefix
+  location                       = var.location
+  resource_group_name            = data.azurerm_resource_group.rg.name
+  tags                           = var.tags
+  storage_docs_id                = module.core.storage_docs_id
+  docs_container_name            = "hr-docs"
+  app_insights_connection_string = module.core.app_insights_connection_string
+  apim_base_url                  = module.apim.gateway_url
+  search_index_name              = var.search_index_name
+  embedding_deployment           = var.aoai_embedding_model
+  aoai_api_version               = var.aoai_api_version
+  kill_switch_state_url          = "${module.apim.gateway_url}/governance/kill-switch"
+  maximum_instance_count         = var.doc_ingest_max_instances
+  events_enabled                 = var.doc_ingest_events_enabled
+  blob_suffixes                  = var.doc_ingest_blob_suffixes
+}
+
 # User-facing agent API in APIM, created after container_apps so we know the
 # ACA domain. Only the supervisor is exposed to users, and it only accepts and
 # queues requests: every agent receives its work from Service Bus. Outbound
@@ -246,6 +268,7 @@ module "identity" {
   agent_principal_ids     = module.container_apps.agent_identity_ids
   mcp_principal_id        = module.container_apps.mcp_identity_principal_id
   memory_job_principal_id = module.container_apps.memory_job_principal_id
+  doc_ingest_principal_id = module.doc_ingest.principal_id
   openai_account_id       = module.ai.openai_account_id
   search_service_id       = module.search.search_service_id
   search_index_name       = var.search_index_name

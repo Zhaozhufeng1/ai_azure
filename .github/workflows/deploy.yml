@@ -4,12 +4,16 @@ name: Deploy to ACA
 # Run by hand (workflow_dispatch), or called by cd.yml after its Terraform
 # plan or apply. Run by hand, Terraform must already match this commit.
 #
-# Three toggles, any combination:
-#   agents    build and roll out supervisor, research, hr, mcp and the
-#             memory job (its image; it runs on its schedule)
-#   frontend  build the SPA and upload it to the static website
-#   ingest    rebuild the search index (waits for the agents only if they run)
-# cd.yml deploys agents and frontend, never ingests. Ingest only, by hand:
+# Four toggles, any combination:
+#   agents     build and roll out supervisor, research, hr, mcp and the
+#              memory job (its image; it runs on its schedule)
+#   functions  package and publish the doc ingestion Function
+#              (backend/ingest_docs, func-<prefix>-doc-ingest; Event Grid
+#              calls it for each blob event of the docs container)
+#   frontend   build the SPA and upload it to the static website
+#   ingest     rebuild the search index with ingest_local.py (waits for the
+#              agents only if they run)
+# cd.yml deploys agents, functions and frontend, never ingests. Ingest only, by hand:
 #   gh workflow run deploy.yml --ref main -f environment=dev \
 #     -f agents=false -f frontend=false -f ingest=true
 #
@@ -47,6 +51,10 @@ on:
         description: 'Build and deploy the agents and MCP server'
         type: boolean
         default: true
+      functions:
+        description: 'Package and publish the doc ingestion Function'
+        type: boolean
+        default: true
       frontend:
         description: 'Build and deploy the SPA'
         type: boolean
@@ -61,6 +69,9 @@ on:
         type: string
         default: dev
       agents:
+        type: boolean
+        default: true
+      functions:
         type: boolean
         default: true
       frontend:
@@ -146,6 +157,53 @@ jobs:
             --image "${ACR_NAME}.azurecr.io/${{ matrix.service.repository }}:${{ github.sha }}" \
             --query name -o tsv
 
+  # The doc ingestion Function (Flex Consumption). igm_shared and
+  # igm_kill_switch are not on an index, so the package is built here, with
+  # every dependency in .python_packages (no remote build). Same Python as
+  # the Function's runtime (infra/modules/doc_ingest).
+  doc-ingest-function:
+    name: Publish the doc ingestion Function
+    if: ${{ inputs.functions }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build the package
+        run: |
+          pkg=build/doc-ingest
+          mkdir -p "$pkg"
+          cp backend/ingest_docs/function_app.py \
+            backend/ingest_docs/ingest_docs.py \
+            backend/ingest_docs/host.json \
+            backend/ingest_docs/requirements.txt \
+            "$pkg/"
+          pip install \
+            --target "$pkg/.python_packages/lib/site-packages" \
+            -r backend/ingest_docs/requirements.txt \
+            backend/shared \
+            backend/kill_switch
+          (cd "$pkg" && zip -qr ../doc-ingest.zip .)
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Publish
+        run: |
+          az functionapp deployment source config-zip \
+            --name "func-${NAME_PREFIX}-doc-ingest" \
+            --resource-group "${RESOURCE_GROUP}" \
+            --src build/doc-ingest.zip \
+            --build-remote false
+
   frontend:
     name: Build and deploy SPA
     if: ${{ inputs.frontend }}
@@ -212,15 +270,15 @@ jobs:
           # igm_shared imports igm_kill_switch (AoaiClient enforces model
           # kills) but cannot declare it: neither package is on an index.
           pip install -e backend/shared -e backend/kill_switch
-          pip install -r backend/ingestion/requirements.txt
+          pip install -r backend/ingestion_local/requirements.txt
 
       # Runs as the deploy identity (Azure CLI credential): Search and Storage
       # roles plus the Agent app role for embeddings through APIM /openai.
       - name: Run ingestion
-        working-directory: backend/ingestion
+        working-directory: backend/ingestion_local
         # Documents only: the memory index is created by operators
         # (make memory-index) and filled by the memory job.
-        run: python ingest.py --all
+        run: python ingest_local.py --all
         env:
           SEARCH_ENDPOINT: ${{ vars.SEARCH_ENDPOINT }}
           SEARCH_INDEX_NAME: ${{ vars.SEARCH_INDEX_NAME || 'hr-docs' }}

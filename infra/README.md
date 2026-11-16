@@ -20,7 +20,7 @@ Resources are deployed into an **existing resource group** where the operator is
 - [Providers and state](#providers-and-state)
 - [Architecture overview](#architecture-overview)
 - [Identity and token flow](#identity-and-token-flow)
-- [Modules](#modules): [core](#core--foundational-services), [search](#search--ai-search), [ai](#ai--azure-openai-ai-foundry), [apim](#apim--api-management-governance-gateway), [messaging](#messaging--service-bus), [network](#network--virtual-network-and-private-connectivity), [container_apps](#container_apps--agent-runtime), [identity](#identity--entra-id-and-rbac), [web_search](#web_search--grounding-with-bing-search-foundry-agent), [waf](#waf--front-door-and-web-application-firewall), [monitoring](#monitoring--observability-alerting-and-siem), [cost](#cost--budget), [kill_switch](#kill_switch--kill-switch-apim-side-and-detection), [audit_envelope](#audit_envelope--unified-audit-envelope)
+- [Modules](#modules): [core](#core--foundational-services), [search](#search--ai-search), [ai](#ai--azure-openai-ai-foundry), [apim](#apim--api-management-governance-gateway), [messaging](#messaging--service-bus), [network](#network--virtual-network-and-private-connectivity), [container_apps](#container_apps--agent-runtime), [doc_ingest](#doc_ingest--event-driven-document-ingestion), [identity](#identity--entra-id-and-rbac), [web_search](#web_search--grounding-with-bing-search-foundry-agent), [waf](#waf--front-door-and-web-application-firewall), [monitoring](#monitoring--observability-alerting-and-siem), [cost](#cost--budget), [kill_switch](#kill_switch--kill-switch-apim-side-and-detection), [audit_envelope](#audit_envelope--unified-audit-envelope)
 - [Root resources (APIM facades)](#root-resources-apim-facades)
 - [Variables](#variables) and [Outputs](#outputs)
 - [Deploying](#deploying) (including [Access configuration](#access-configuration), [CI/CD](#cicd) and [tf-script.sh](#tf-scriptsh)), [After apply](#after-apply), [Troubleshooting](#troubleshooting)
@@ -54,6 +54,7 @@ Resources are deployed into an **existing resource group** where the operator is
 | `modules/messaging` | Service Bus namespace, topic, subscriptions (`hr`, `research`, `supervisor-replies`, `supervisor-inbox`), SQL filters |
 | `modules/network` | VNet, subnets, NSGs, private DNS zones, private endpoints |
 | `modules/container_apps` | Container Apps environment, agent and MCP apps, user-assigned identities, app settings (including the kill switch's `KILL_SWITCH_STATE_URL`, `KILL_SWITCH_TOKEN_SCOPE`, `AGENT_ROLE`) |
+| `modules/doc_ingest` | Event-driven document ingestion: Function identity, runtime storage `st<prefix>func`, Flex Consumption plan and Function App (`azapi`), Event Grid system topic and subscription on the docs account (behind `doc_ingest_events_enabled`) |
 | `modules/identity` | Entra app registrations, scopes, app roles (`Gateway`, `Agent`, `KillSwitch.Read`), federated credentials, task-token keys, managed-identity RBAC, output `access_targets` (`main.tf`); document ACL groups (`document_groups.tf`); specialist user groups and the `User` app role (`agent_user_groups.tf`). Group members, people's role assignments and the GitHub identities are in `infra/access` (`github.tf` was removed from this module) |
 | `modules/waf` | Front Door Standard, WAF policy, routes, Front Door diagnostics |
 | `modules/monitoring` | Action group, metric/activity/log alerts, diagnostic settings, Sentinel and rules, saved searches, workbook, dashboard, query pack, availability tests |
@@ -315,7 +316,7 @@ Terraform resolves cross-references per resource, so the two-way module links do
 
 **Connections:** `network` adds a private endpoint; `identity` grants the MCP MI `Search Index Data Reader` on the `search_index_name` index only, and the supervisor MI `Search Index Data Contributor` on the long-term memory index `var.memory_index_name` only (no default; `user-lt-memory` in every `stage.tfvars`); the root `/search` facade forwards to it; `container_apps` passes `SEARCH_ENDPOINT` (`<gateway>/search`) and `SEARCH_INDEX_NAME` (`search_index_name`, default `hr-docs`) to MCP, and `SEARCH_ENDPOINT` and `MEMORY_INDEX_NAME` to the supervisor and the memory job (both empty for the specialists); `monitoring` sends `OperationLogs`.
 
-**Data flow:** MCP → APIM `/search` → AI Search on its public endpoint (MCP managed identity token, forwarded unchanged; no key), filtered on `group_ids` from the caller's token. Long-term memory, index `memory_index_name` (`user-lt-memory`): the **memory job** (`caj-<prefix>-memory-builder`) writes it through APIM `/search` with its own identity, once a day; the supervisor reads it at each turn (filtered on the caller's object ID and current groups) and deletes from it with a user's history. The facade admits the MCP, supervisor and memory job identities. Indexes are created by operators or CI, not Terraform (a Search index is a data-plane object), each from its own copy of its template, on the service directly (root output `search_endpoint`): the documents index by `make ingest` or the CD ingest job (`backend/ingestion/ingest.py --all` / `--create-index`, or `make doc-index DOC_INDEX=<name>`); the memory index by `make memory-index MEMORY_INDEX_NAME=<name>` (`backend/memory_job/memory_job.py create-index`; no default name; never by the job, whose identity has no Search service role). Create the memory index **before** the apply that grants the supervisor and the job their roles on it.
+**Data flow:** MCP → APIM `/search` → AI Search on its public endpoint (MCP managed identity token, forwarded unchanged; no key), filtered on `group_ids` from the caller's token. Long-term memory, index `memory_index_name` (`user-lt-memory`): the **memory job** (`caj-<prefix>-memory-builder`) writes it through APIM `/search` with its own identity, once a day; the supervisor reads it at each turn (filtered on the caller's object ID and current groups) and deletes from it with a user's history. The facade admits the MCP, supervisor and memory job identities. Indexes are created by operators or CI, not Terraform (a Search index is a data-plane object), each from its own copy of its template, on the service directly (root output `search_endpoint`): the documents index by `make ingest` or the CD ingest job (`backend/ingestion_local/ingest_local.py --all` / `--create-index`, or `make doc-index DOC_INDEX=<name>`); the memory index by `make memory-index MEMORY_INDEX_NAME=<name>` (`backend/memory_job/memory_job.py create-index`; no default name; never by the job, whose identity has no Search service role). Create the memory index **before** the apply that grants the supervisor and the job their roles on it.
 
 ---
 
@@ -502,6 +503,33 @@ Kill switch tuning (`KILL_SWITCH_REFRESH_SECONDS`, default 5; `KILL_SWITCH_MAX_S
 
 ---
 
+### `doc_ingest` — Event-driven document ingestion
+
+Indexes each document uploaded to (or deleted from) the `hr-docs` container, one blob event at a time. Code: [`backend/ingest_docs`](../backend/ingest_docs/README.md). Separate from `ingest_local.py` (operators, the sample corpus) and from the memory job.
+
+```
+st<prefix>docs / hr-docs --BlobCreated, BlobDeleted--> Event Grid system topic
+  --> func-<prefix>-doc-ingest --> APIM /blob, /openai, /search --> index search_index_name
+```
+
+| Resource | Name | Notes |
+|---|---|---|
+| `azurerm_user_assigned_identity.doc_ingest` | `id-<prefix>-doc-ingest` | The Function's identity (data roles in `identity`; runtime storage role here) |
+| `azapi_resource.runtime` | `st<prefix>func` | Keyless, as `core`. Host state (`AzureWebJobsStorage`, identity-based), container `app-package` (the deployed zip) and container `deadletter` |
+| `azurerm_role_assignment.runtime_blob_owner` | — | Storage Blob Data Owner on `st<prefix>func` for the Function identity |
+| `azapi_resource.plan` | `asp-<prefix>-doc-ingest` | Flex Consumption (`FC1`, Linux). `azapi`: not in azurerm 3.x |
+| `azapi_resource.function_app` | `func-<prefix>-doc-ingest` | Python 3.11, 2,048 MB instances, at most `doc_ingest_max_instances`. App settings point every call at the APIM facades; no keys. Basic publishing credentials (SCM, FTP) disabled: `deploy.yml` publishes with its Entra identity |
+| `azurerm_eventgrid_system_topic.docs` | `egst-<prefix>-docs` | System topic on `st<prefix>docs`, always created. Its system-assigned identity has Storage Blob Data Contributor on the `deadletter` container (`eventgrid_deadletter`) |
+| `azurerm_eventgrid_system_topic_event_subscription.docs_to_function` | `docs-to-doc-ingest` | Only with `doc_ingest_events_enabled`. `BlobCreated` / `BlobDeleted` under `hr-docs` with a suffix in `doc_ingest_blob_suffixes` (case-insensitive), one event per call, at most 30 attempts within 24 hours, then dead-lettered to `st<prefix>func/deadletter` |
+
+**Outputs:** `function_app_name`, `principal_id`, `client_id`, `deadletter_container_url`.
+
+**Rollout (two applies):** the event subscription validates its function endpoint, so the code must be deployed first. (1) Apply with `doc_ingest_events_enabled = false` (default) and deploy (`deploy.yml`, `functions` toggle; CD does both). (2) Re-ingest once (`deploy.yml` with `ingest`) so documents loaded before this change get `source_blob`. (3) Set `doc_ingest_events_enabled = true` in `env/<stage>/stage.tfvars` and apply again. `scripts/doc-ingest-rollout.sh` runs these steps and an end-to-end check.
+
+**Uploading documents:** blob metadata is the ACL. `group_ids` (comma-separated Entra group object IDs, or `public`) is required; `document_id` and `title` (percent-encoded) are optional. A blob without valid `group_ids` is not indexed, and any earlier document from it is removed. Uploaders need Storage Blob Data Contributor on `st<prefix>docs` (operators and the deploy identity get it from `infra/access`).
+
+---
+
 ### `identity` — Entra ID and RBAC
 
 **Entra objects:**
@@ -543,6 +571,9 @@ The GitHub OIDC identities (formerly `github.tf` in this module) and every assig
 | Memory job MI | Cognitive Services User | Content Safety | `memory_job_content_safety` |
 | Memory job MI | AcrPull | ACR | `memory_job_acr` |
 | Memory job MI | `Agent` app role (Entra) | Agents app (APIM `/openai`; kill switch global and model kills apply) | `memory_job_agent_role` |
+| Doc ingestion MI | Storage Blob Data Reader | Container `hr-docs` only (`st<prefix>docs`) | `doc_ingest_storage_docs` |
+| Doc ingestion MI | Search Index Data Contributor | Index `search_index_name` only (upsert, find by `source_blob`, delete; no Search service role) | `doc_ingest_search_index` |
+| Doc ingestion MI | `Agent` app role (Entra) | Agents app (APIM `/openai` embeddings; kill switch) | `doc_ingest_agent_role` |
 | Agent MIs (×3) | Cognitive Services User | Content Safety | `agent_content_safety` |
 | Agent MIs (×3) | AcrPull | ACR | `agent_acr` |
 | Agent MIs (×3) | `Agent` app role (Entra) | Agents app (APIM `/openai`) | `agent_role` |
@@ -882,9 +913,9 @@ Every outbound HTTP call of the agents and MCP goes through APIM, except Service
 |---|---|---|---|
 | `/content-safety` | `https://cs-<prefix>.cognitiveservices.azure.com` | `https://cognitiveservices.azure.com` | The three agent MIs and the MCP MI |
 | `/keyvault` | Key Vault URI | `https://vault.azure.net` | The three agent MIs (task-token keys) and the MCP MI (secrets in `KEY_VAULT_SECRET_POLICY`) |
-| `/tables` | `st<prefix>state` table endpoint | `https://storage.azure.com` | Supervisor MI |
-| `/blob` | `st<prefix>docs` blob endpoint | `https://storage.azure.com` | MCP MI |
-| `/search` | AI Search endpoint | `https://search.azure.com` | MCP MI |
+| `/tables` | `st<prefix>state` table endpoint | `https://storage.azure.com` | Supervisor MI and memory job MI |
+| `/blob` | `st<prefix>docs` blob endpoint | `https://storage.azure.com` | MCP MI and doc ingestion MI |
+| `/search` | AI Search endpoint | `https://search.azure.com` | MCP MI, supervisor MI, memory job MI and doc ingestion MI (each scoped to its index by RBAC) |
 | `/foundry` | Host of the Foundry project endpoint (`https://aif-<prefix>.services.ai.azure.com`) | `https://ai.azure.com` | MCP MI |
 | `/mcp` | `https://<mcp_fqdn>` (MCP external ingress) | `api://igm-pilot-mcp` and the MCP app client ID | The agents app (the OBO client of the user's MCP token) |
 
@@ -936,6 +967,9 @@ Every stage sets them in `env/<stage>/stage.tfvars` (the only input of the platf
 | `memory_index_name` | string | **none (required)**; `user-lt-memory` in every `stage.tfvars` | Users' long-term memory index: `MEMORY_INDEX_NAME` of the supervisor and the memory job, and the scope of their Search Index Data Contributor roles. Validated as an Azure index name, different from `search_index_name`. Output `memory_index_name` (read by `test.sh` 6.41–6.42). Create the index (`make memory-index MEMORY_INDEX_NAME=<name>`) before the apply that grants the role |
 | `memory_job_image` | string | `crigmpilot.azurecr.io/jobs/memory-builder:latest` (per stage in `stage.tfvars`) | Image of the long-term memory job; its registry is the job's registry server |
 | `memory_job_schedule` | string | `30 2 * * *` | Cron (UTC) of the long-term memory job: one build per run. Validated as 5 fields |
+| `doc_ingest_events_enabled` | bool | `false` | Create the Event Grid subscription that delivers `hr-docs` blob events to the doc ingestion Function. Set `true` only after the Function is deployed (see [doc_ingest](#doc_ingest--event-driven-document-ingestion)) |
+| `doc_ingest_max_instances` | number | `2` | Most Function instances at once (Flex Consumption, 1–1000): bounds the embedding calls a burst of uploads makes |
+| `doc_ingest_blob_suffixes` | list(string) | `[".md", ".txt"]` | Blob name suffixes the Function receives events for |
 | `web_search_model` | string | `gpt-4.1-mini` | Model the web search agent runs on (deployed in `aif-<prefix>`) |
 | `web_search_model_version` | string | `2025-04-14` | Version of `web_search_model` |
 | `web_search_model_capacity` | number | `10` | GlobalStandard capacity (K tokens/min) of that deployment |
@@ -984,6 +1018,8 @@ The kill switch and the audit envelope add no root variables: the kill switch st
 | `web_search_project_endpoint` | `web_search` | Foundry project of the web search agent |
 | `document_group_ids` | `identity` | JSON map of manifest group name → Entra group object ID; `make ingest` passes it as `DOCUMENT_GROUP_IDS` (GitHub variable of the same name for CI, set by `infra/access/github_settings.tf` from this output) |
 | `outbound_api_urls` | root (`apim_outbound.tf`) | Facade → `<gateway>/<facade>` for the seven outbound facades |
+| `doc_ingest_function_name` | `doc_ingest` | `func-<prefix>-doc-ingest` (deploy.yml publishes to it) |
+| `doc_ingest_deadletter_url` | `doc_ingest` | Container of blob events Event Grid could not deliver within 24 hours |
 | `access_targets` | `identity` + root | Read by `infra/access` through the remote state: the agents service principal object ID, the `User` / `Agent` role IDs, the app registration IDs, the group IDs, and `resource_group_id`, `key_vault_id`, `storage_docs_id`, `frontend_storage_id`, `search_service_id`. No secrets |
 
 `github_deploy_client_id` was removed: the workflows' `AZURE_CLIENT_ID` values are the `infra/access` output `github_client_ids` (keys `deploy`, `plan`, `apply`), which `github_settings.tf` writes into the GitHub environments.
@@ -1173,7 +1209,8 @@ Follow it with `tail -f infra/tf-apply.log`; the run ends with `Apply complete! 
 | Images | Terraform does not build images; `*_image` must exist in ACR before the apps can start |
 | Async intake (deploy together) | The facade URLs, `TASK_STORE_*`, `SUPERVISOR_INBOX_SUBSCRIPTION` and `TASK_TOKEN_KEYS` through `/keyvault` create new revisions; old images do not understand them. Roll out new images **and** the new SPA together with the apply (`make acr-build rollout deploy-frontend`): the old SPA expects the answer in the POST response and cannot handle 202 + polling |
 | MCP ingress internal → external | Changes the MCP FQDN (`ca-<prefix>-mcp.<env domain>`, no `.internal.`); the `/mcp` facade's backend follows from `mcp_fqdn` in the same apply |
-| Keyless storage | All three accounts have shared keys disabled: anything still using an account key or SAS (old scripts, Storage Explorer with keys, `az storage ... --auth-mode key`) fails with `KeyBasedAuthenticationNotPermitted`. Use `--auth-mode login` and a data-plane role |
+| Doc ingestion Function (first time) | Two applies: the first creates the Function with `doc_ingest_events_enabled = false`; deploy the code (CD does), re-ingest once, then set it `true` and apply again. Setting it `true` before the code exists fails the apply on the event subscription (endpoint validation) |
+| Keyless storage | All four accounts (docs, web, state, and the Function's `st<prefix>func`) have shared keys disabled: anything still using an account key or SAS (old scripts, Storage Explorer with keys, `az storage ... --auth-mode key`) fails with `KeyBasedAuthenticationNotPermitted`. Use `--auth-mode login` and a data-plane role |
 | Static website step | `terraform_data.frontend_static_website` runs `az storage blob service-properties update --auth-mode login` on the applying machine: it needs the Azure CLI signed in and Storage Blob Data Contributor on `st<prefix>web` (operators get it from `infra/access`). It reruns only when the account is replaced |
 | Data-plane roles for people and CI | Granted by `infra/access` and take a few minutes to propagate before `make ingest`, `make deploy-frontend` or the workflows can use them |
 | MCP Key Vault secrets | `key_vault_secret_policy` drives one `mcp_kv_secret` role assignment per listed secret; create the secret in Key Vault first, or the assignment fails |

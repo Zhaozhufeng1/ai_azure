@@ -65,6 +65,28 @@ variable "memory_job_schedule" {
   }
 }
 
+variable "doc_ingest_events_enabled" {
+  type        = bool
+  description = "Deliver the docs container's blob events to the doc ingestion Function (backend/ingest_docs). Needs the function deployed first (deploy.yml): apply, deploy, then set true and apply again."
+  default     = false
+}
+
+variable "doc_ingest_max_instances" {
+  type        = number
+  description = "Most instances of the doc ingestion Function at once (Flex Consumption): bounds the embedding calls a burst of uploads makes."
+  default     = 2
+  validation {
+    condition     = var.doc_ingest_max_instances >= 1 && var.doc_ingest_max_instances <= 1000
+    error_message = "doc_ingest_max_instances: 1 to 1000."
+  }
+}
+
+variable "doc_ingest_blob_suffixes" {
+  type        = list(string)
+  description = "Blob name suffixes the doc ingestion Function receives events for (text documents)."
+  default     = [".md", ".txt"]
+}
+
 variable "supervisor_image" {
   type        = string
   description = "Container image for the supervisor agent."
@@ -165,7 +187,7 @@ variable "document_groups" {
     # general | confidential | restricted (labels on stored answers).
     sensitivity = optional(string, "confidential")
   }))
-  description = "Entra groups for HR document ACLs. Keys are the group names in backend/ingestion/sample_docs/manifest.json. Grants document access only (no Azure RBAC)."
+  description = "Entra groups for HR document ACLs. Keys are the group names in backend/ingestion_local/sample_docs/manifest.json. Grants document access only (no Azure RBAC)."
   default = {
     "hr-admins" = {
       display_name = "igm-pilot-hr-admins"

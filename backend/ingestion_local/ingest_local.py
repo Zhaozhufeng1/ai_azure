@@ -16,11 +16,11 @@ Documents only: long-term memory (its index and its build) is the memory job,
 backend/memory_job.
 
 Usage:
-  python ingest.py --create-index      # the documents index (SEARCH_INDEX_NAME)
-  python ingest.py --doc-index NAME    # only the documents index NAME
-  python ingest.py            # upload documents
-  python ingest.py --all      # create index + upload documents + verify
-  python ingest.py --verify   # read-only: check the index has documents
+  python ingest_local.py --create-index      # the documents index (SEARCH_INDEX_NAME)
+  python ingest_local.py --doc-index NAME    # only the documents index NAME
+  python ingest_local.py            # upload documents
+  python ingest_local.py --all      # create index + upload documents + verify
+  python ingest_local.py --verify   # read-only: check the index has documents
 
 DOCUMENT_GROUP_IDS is a JSON map of manifest group name -> Entra group object
 ID (`terraform output -raw document_group_ids`; `make ingest` sets it). Tokens
@@ -305,6 +305,10 @@ async def upload_documents(
             "title": entry["title"],
             "content": content,
             "group_ids": entry["group_ids"],
+            # The blob it is uploaded as (upload_to_blob_storage): the event-driven
+            # ingestion (backend/ingest_docs) finds the document by it when the
+            # blob is deleted.
+            "source_blob": entry["path"],
         }
         if vector:
             doc["contentVector"] = vector
@@ -404,7 +408,7 @@ async def main() -> None:
         print("Creating/updating index...")
         await create_index()
 
-    # --verify on its own is read-only; plain `ingest.py` uploads documents.
+    # --verify on its own is read-only; plain `ingest_local.py` uploads documents.
     if args.all or not (args.create_index or args.verify):
         print("Uploading documents to AI Search...")
         await upload_documents(

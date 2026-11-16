@@ -16,6 +16,8 @@ locals {
   mcp_client_id    = module.container_apps.mcp_identity_client_id
   # The scheduled long-term memory job (backend/memory_job).
   memory_job_client_id = module.container_apps.memory_job_client_id
+  # The event-driven doc ingestion Function (backend/ingest_docs).
+  doc_ingest_client_id = module.doc_ingest.client_id
 
   # Foundry project endpoint: https://<account>.services.ai.azure.com/api/projects/<project>
   foundry_host = regex("^https://[^/]+", module.web_search.project_endpoint)
@@ -59,15 +61,22 @@ locals {
       display  = "HR documents blob (outbound)"
       backend  = trimsuffix(module.core.storage_docs_primary_blob_endpoint, "/")
       audience = local.azure_audiences.storage
-      callers  = [local.mcp_client_id]
+      # MCP: the storage_docs tool. Doc ingestion: reads each blob it indexes.
+      callers = [local.mcp_client_id, local.doc_ingest_client_id]
     }
     search = {
       display  = "AI Search (outbound)"
       backend  = trimsuffix(module.search.search_endpoint, "/")
       audience = local.azure_audiences.search
       # MCP: the documents index. Supervisor (reads, deletes) and memory job
-      # (writes): the long-term memory index. RBAC scopes each to its index.
-      callers = [local.mcp_client_id, local.agent_client_ids["supervisor"], local.memory_job_client_id]
+      # (writes): the long-term memory index. Doc ingestion (writes): the
+      # documents index. RBAC scopes each to its index.
+      callers = [
+        local.mcp_client_id,
+        local.agent_client_ids["supervisor"],
+        local.memory_job_client_id,
+        local.doc_ingest_client_id,
+      ]
     }
     foundry = {
       display  = "Foundry web search agent (outbound)"

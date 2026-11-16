@@ -77,7 +77,7 @@
 #                           Default rg-igm-architecture-design
 #   EMBEDDING_DEPLOYMENT    Azure OpenAI deployment used for /openai probes
 #                           (6.5, 6.12, 6.13). Default text-embedding-3-small
-#   SEARCH_ENDPOINT         AI Search endpoint for ingest.py --verify (6.10;
+#   SEARCH_ENDPOINT         AI Search endpoint for ingest_local.py --verify (6.10;
 #                           exported). Default https://srch-igmpilot.search.windows.net
 #   MEMORY_INDEX_NAME       Long-term memory index (6.41, 6.42). No default:
 #                           else `terraform output memory_index_name`; without
@@ -1153,7 +1153,7 @@ phase2() {
 #                                   event fields (Sentinel/alert contract),
 #                                   LLM token metrics, auth events,
 #                                   user-token auth (validate_user_token)
-#   3.11 test_ingestion.py  — document ACL group names in the
+#   3.11 test_ingestion_local.py  — document ACL group names in the
 #                                   manifest -> Entra object IDs
 #                                   (DOCUMENT_GROUP_IDS): public kept,
 #                                   unmapped names fail, non-map rejected,
@@ -1172,6 +1172,12 @@ phase2() {
 #                                   allow-list (403), token forwarded
 #                                   unchanged, kill switch before and after
 #                                   authentication
+#   3.14 test_ingest_docs.py      — event-driven doc ingestion (Azure
+#                                   Function): blob event -> current blob
+#                                   state -> upsert or delete, idempotent
+#                                   and order-independent, ACL fails closed,
+#                                   transient errors raised for a retry,
+#                                   APIM /blob and /search requests
 # ---------------------------------------------------------------------------
 
 phase3() {
@@ -1201,13 +1207,16 @@ phase3() {
         python3 -m pytest backend/tests/test_observability.py -v --tb=short
 
     check "3.11 Ingestion: group names -> object IDs, documents index (19 tests)" \
-        python3 -m pytest backend/tests/test_ingestion.py -v --tb=short
+        python3 -m pytest backend/tests/test_ingestion_local.py -v --tb=short
 
     check "3.12 Task store: asynchronous request state (7 tests)" \
         python3 -m pytest backend/tests/test_task_store.py -v --tb=short
 
     check "3.13 APIM outbound facade policy (6 tests)" \
         python3 -m pytest backend/tests/test_apim_outbound_policy.py -v --tb=short
+
+    check "3.14 Event-driven doc ingestion: blob event -> documents index (38 tests)" \
+        python3 -m pytest backend/tests/test_ingest_docs.py -v --tb=short
 
     summary "Phase 3"
 }
@@ -1492,7 +1501,7 @@ phase6() {
     # `az login` with Search Index Data Reader (or SEARCH_API_KEY).
     # Populate the index first with `make ingest`.
     check "6.10 Ingestion index populated" \
-        python3 backend/ingestion/ingest.py --verify
+        python3 backend/ingestion_local/ingest_local.py --verify
 
     # 6.11 Supervisor cannot be reached around APIM
     # The supervisor's ingress is public, so it also requires APIM's managed

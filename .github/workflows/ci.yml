@@ -84,7 +84,7 @@ jobs:
             pip install -r "backend/agents/${agent}/requirements.txt"
           done
           pip install -r backend/mcp_server/requirements.txt
-          pip install -r backend/ingestion/requirements.txt
+          pip install -r backend/ingestion_local/requirements.txt
           pip install -r backend/audit_envelope/curator/requirements.txt
           pip install ruff==0.17.3 pytest==9.2.0 pytest-asyncio==1.4.1
 
