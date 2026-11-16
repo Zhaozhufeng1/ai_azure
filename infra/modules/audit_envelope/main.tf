@@ -352,6 +352,12 @@ resource "azurerm_container_app_job" "curator" {
     azurerm_role_assignment.curator_pull,
     azurerm_log_analytics_saved_search.turn_envelopes,
   ]
+
+  # Created with curator_image; after that deploy.yml (and make rollout) set
+  # the image to the commit's tag. Without this, every apply would reset it.
+  lifecycle {
+    ignore_changes = [template[0].container[0].image]
+  }
 }
 
 # --- Platform telemetry the envelope reads ---

@@ -5,8 +5,9 @@ name: Deploy to ACA
 # plan or apply. Run by hand, Terraform must already match this commit.
 #
 # Three toggles, any combination:
-#   agents    build and roll out supervisor, research, hr, mcp and the
-#             memory job (its image; it runs on its schedule)
+#   agents    build and roll out supervisor, research, hr, mcp, the
+#             memory job and the turn-envelope curator job (the jobs'
+#             images; they run on their schedules)
 #   frontend  build the SPA and upload it to the static website
 #   ingest    rebuild the search index (waits for the agents only if they run)
 # cd.yml deploys agents and frontend, never ingests. Ingest only, by hand:
@@ -107,6 +108,14 @@ jobs:
             repository: jobs/memory-builder
             dockerfile: backend/memory_job/Dockerfile
             job: true
+          # The audit envelope's turn curator (scheduled job):
+          # caj-<prefix>-turn-curator. Built from its own folder, not backend/
+          # (it does not use the shared library), as make acr-build does.
+          - app: turn-curator
+            repository: audit/turn-curator
+            dockerfile: backend/audit_envelope/curator/Dockerfile
+            context: backend/audit_envelope/curator
+            job: true
     steps:
       - uses: actions/checkout@v4
 
@@ -124,7 +133,7 @@ jobs:
             --image "${{ matrix.service.repository }}:${{ github.sha }}" \
             --image "${{ matrix.service.repository }}:latest" \
             --file "${{ matrix.service.dockerfile }}" \
-            backend/
+            "${{ matrix.service.context || 'backend/' }}"
 
       # Deploy the immutable commit tag: a new image name always creates a new
       # revision, and the revision runs exactly this build.
