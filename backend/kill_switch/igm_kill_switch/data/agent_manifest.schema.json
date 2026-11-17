@@ -155,14 +155,15 @@
       "additionalProperties": false,
       "properties": {
         "route_id": {
-          "description": "'<source>:<target>': agent -> agent or agent -> tool.",
+          "description": "'<source>:<target>': agent -> agent, agent -> tool, or the agent's own answer path (direct, e.g. supervisor:general).",
           "title": "Route Id",
           "type": "string"
         },
         "kind": {
           "enum": [
             "delegation",
-            "tool"
+            "tool",
+            "direct"
           ],
           "title": "Kind",
           "type": "string"

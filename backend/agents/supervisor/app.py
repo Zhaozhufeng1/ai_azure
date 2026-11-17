@@ -7,7 +7,9 @@
 - Builds short-term context per destination from the caller's own labelled
   history (igm_shared.context): each specialist, and the aggregation, gets
   its own standalone rewrite of the message, from the pieces it may receive.
-- Uses the LLM to decide which specialist(s) to delegate to.
+- Uses the LLM to decide which specialist(s) to delegate to: hr (internal
+  policy), research (complex or current questions), or none, in which case it
+  answers a simple general question itself (route supervisor:general).
 - Fans out tasks to specialists via Azure Service Bus (async, decoupled).
 - Collects replies asynchronously using session-based correlation.
 - Aggregates final answer with the LLM.
@@ -22,14 +24,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from igm_kill_switch import KillSwitchEngaged, enforce, this_agent
 from igm_shared import context, conversation_store
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
+from igm_shared.clock import today_line
 from igm_shared.config import get_settings
 from igm_shared.labels import AGGREGATION, USER, Labels, destination, may_send
 from igm_shared.message_bus import TaskMessage, WorkflowOrchestrator
@@ -43,24 +48,51 @@ tracer = get_tracer("supervisor")
 
 CARD = AgentCard(
     name="supervisor",
-    description="Orchestrates specialists to answer HR and research questions.",
+    description="Answers simple general questions and orchestrates specialists for HR "
+    "and research questions.",
     url="/",
     skills=[
         AgentSkill(id="route", name="Route", description="Route requests to specialists."),
         AgentSkill(id="aggregate", name="Aggregate", description="Combine specialist answers."),
+        AgentSkill(id="general", name="General", description="Answer simple general questions."),
     ],
 )
 
+# The supervisor's own answer to simple general questions (no specialist, no
+# tools). Governed like a specialist: its own label policy entry (general
+# only), its own kill switch route supervisor:general, RoutedTo=general.
+GENERAL = "general"
+SPECIALISTS = ("hr", "research")
+
 ROUTER_SYSTEM = (
-    "You are a supervisor that routes a user request to specialists. "
-    "Reply with a comma-separated subset of: hr, research. "
-    "Use 'hr' for internal/HR policy or employee document questions. "
-    "Use 'research' for public/web information. You may choose both. "
-    "If the question is not related to either, reply with 'none'."
+    "You route a user request. Reply with a comma-separated subset of: "
+    "general, hr, research.\n"
+    "- general: a simple question you can answer reliably from general knowledge "
+    "in a few sentences: greetings and small talk, today's date or day of the week, "
+    "definitions, simple arithmetic or unit conversions, well-known facts that do "
+    "not change, and questions about this conversation or this assistant.\n"
+    "- hr: internal company, HR policy, benefits or employee document questions.\n"
+    "- research: complex questions: multi-step reasoning, comparisons or analysis, "
+    "recent or changing information (news, prices, current events), or anything "
+    "that needs sources from the web.\n"
+    "You may choose hr and research together. Use general only on its own. "
+    "If unsure between general and research, choose research."
 )
 
+GENERAL_SYSTEM = (
+    "You are the IGM assistant answering a simple general question directly. "
+    "Answer briefly and accurately from general knowledge and the conversation "
+    "context. Do not invent company-internal facts (policies, people, figures): if "
+    "the question needs them, say the HR assistant can answer HR policy questions. "
+    "If the question needs current or detailed information you do not have, say so "
+    "and suggest asking for research."
+)
 
 GENERIC_FAILURE = "I encountered an issue while processing your request. Please try again later."
+GENERAL_UNAVAILABLE = (
+    "I can't answer general questions right now. "
+    "I can still help with HR policy and research questions."
+)
 
 _ASSISTANT_NAMES = {"hr": "HR assistant", "research": "research assistant"}
 
@@ -79,7 +111,20 @@ def _no_access_message(denied: list[str]) -> str:
     )
 
 
+def _parse_route(decision: str) -> list[str]:
+    """The router's reply as targets: specialists, else ["general"].
+
+    A specialist wins over general (its answer is grounded); a reply naming
+    nothing known (e.g. "none") is a general question, never a silent default
+    to a specialist that would search documents for it.
+    """
+    chosen = set(re.findall(r"\b(?:general|hr|research)\b", str(decision or "").lower()))
+    specialists = [c for c in SPECIALISTS if c in chosen]
+    return specialists or [GENERAL]
+
+
 async def _route(prompt: str) -> list[str]:
+    """Targets for `prompt`; [] when the router itself fails (fail closed)."""
     # /openai admits only the Agent app role: the supervisor's own identity.
     llm = AoaiClient(managed_identity=True)
     try:
@@ -89,19 +134,63 @@ async def _route(prompt: str) -> list[str]:
         # cap can return an empty answer.
         decision = await llm.chat(
             [
-                {"role": "system", "content": ROUTER_SYSTEM},
+                {"role": "system", "content": f"{ROUTER_SYSTEM}\n{today_line()}"},
                 {"role": "user", "content": prompt},
             ],
         )
-        chosen = [p.strip().lower() for p in decision.split(",")]
-        result = [c for c in chosen if c in {"hr", "research"}]
-        return result or ["hr"]  # Default to HR if no clear match
     except Exception as exc:
-        # If routing fails, default to HR specialist; log it, since every
-        # request would otherwise silently go to HR.
+        # No guess: the answer would be routed blind. The user is told to retry.
         add_span_attributes({"routing.error": str(exc)})
-        logger.warning("Routing failed, defaulting to hr: %s", exc)
-        return ["hr"]
+        logger.warning("Routing failed, not answering: %s", exc)
+        return []
+    return _parse_route(decision)
+
+
+async def _answer_general(
+    prompt: str,
+    loaded: context.Loaded,
+    caller_groups: list[str],
+    caller_oid: str,
+    llm: AoaiClient,
+) -> tuple[str, list[dict], Labels]:
+    """The supervisor's own answer to a simple general question.
+
+    Context: only the pieces the "general" destination may receive (its label
+    policy: general sensitivity only). The answer is stored as the reply of
+    agent "general", so follow-ups can use it and it carries general labels.
+    Kill switch: route supervisor:general (or the supervisor agent) declines.
+    """
+    me = this_agent("supervisor")
+    try:
+        await enforce("general", agent=me, route=f"{me}:{GENERAL}", caller_oid=caller_oid)
+    except KillSwitchEngaged:
+        return GENERAL_UNAVAILABLE, [], Labels(USER)
+
+    ctx = context.assemble(GENERAL, loaded, caller_groups)
+    background = f"Conversation context:\n{ctx.text}\n\n" if ctx.text else ""
+    try:
+        content = await llm.chat(
+            [
+                {"role": "system", "content": f"{GENERAL_SYSTEM}\n{today_line()}"},
+                {"role": "user", "content": f"{background}Question: {prompt}"},
+            ]
+        )
+    except Exception as exc:  # noqa: BLE001
+        add_span_attributes({"general.error": str(exc)})
+        logger.warning("General answer failed: %s", exc)
+        return GENERIC_FAILURE, [], Labels(USER)
+    content = str(content or "").strip()
+    if not content:
+        return GENERIC_FAILURE, [], Labels(USER)
+    reply = {
+        "agent": GENERAL,
+        "question": prompt,
+        "question_labels": ctx.labels.to_dict(),
+        "content": content,
+        # No documents: labelled with the policy's default (general).
+        "document_groups": [],
+    }
+    return content, [reply], ctx.labels
 
 
 async def handle_inbox_task(task: TaskMessage) -> dict:
@@ -237,6 +326,15 @@ async def answer_with_memory(
         targets = await _route(standalone)
         span.set_attribute("targets", ",".join(targets))
 
+    if not targets:
+        return GENERIC_FAILURE, [], Labels(USER), []
+    if targets == [GENERAL]:
+        with tracer.start_as_current_span("supervisor.general"):
+            content, replies, used = await _answer_general(
+                prompt, loaded, caller_groups, caller_oid, llm
+            )
+        return content, replies, used, []
+
     questions = await _questions(
         prompt, targets, loaded, caller_groups, aggregation, aggregation_question, llm
     )
@@ -305,7 +403,7 @@ async def answer_with_memory(
                     "If any specialist encountered an error, note it briefly. "
                     "Background from older conversations may be out of date: if it "
                     "conflicts with the current conversation or the answers, follow "
-                    "those.",
+                    f"those.\n{today_line()}",
                 },
                 {
                     "role": "user",

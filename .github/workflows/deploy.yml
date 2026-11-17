@@ -119,6 +119,12 @@ jobs:
             repository: jobs/memory-builder
             dockerfile: backend/memory_job/Dockerfile
             job: true
+          # Automatic containment (manual trigger, started by the Sentinel
+          # playbook): caj-<prefix>-kill-switch. Its next run uses the new image.
+          - app: kill-switch
+            repository: jobs/kill-switch
+            dockerfile: backend/kill_switch/Dockerfile
+            job: true
           # The audit envelope's turn curator (scheduled job):
           # caj-<prefix>-turn-curator. Built from its own folder, not backend/
           # (it does not use the shared library), as make acr-build does.

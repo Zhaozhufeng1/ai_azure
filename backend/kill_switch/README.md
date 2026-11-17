@@ -36,6 +36,7 @@ the APIM outbound facades (`apim.outbound`). The agent manifest has not caught u
 - [Deploy](#deploy)
 - [Operating it](#operating-it)
 - [Drills](#drills)
+- [Automatic containment](#automatic-containment)
 - [Telemetry and detection](#telemetry-and-detection)
 - [Configuration](#configuration)
 - [Layout](#layout)
@@ -222,6 +223,7 @@ listed agent or tool (or `*`).
 | `apim.outbound` | APIM outbound facades `/content-safety`, `/keyvault`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp` ([`passthrough.xml`](../../infra/modules/apim/policies/passthrough.xml), one API per facade in [`infra/apim_outbound.tf`](../../infra/apim_outbound.tf)): before JWT validation (global, route `*:<facade>`) and again after it and the caller allow-list (calling agent from `azp`/`appid`; the route is checked again too) | global, route `*:<facade>`, agent | 503, same headers and body as `apim.agent_facade`; the calling service gets an HTTP error from that backend (see below) |
 | `a2a_tasks` | `agent_app` `POST /a2a/tasks` (the supervisor only, `accept_tasks=True`), after the gateway token, user token and rate limit checks, inside the conversation turn, before input moderation and queuing | global, agent (this) | 503 `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}`, `X-IGM-Kill-Switch`, `Retry-After: 300`, `X-Turn-Id`; nothing is queued; turn outcome `killed` |
 | `fan_out` | `WorkflowOrchestrator.fan_out`, per target, after the delegation policy, before publishing | agent (target), route `supervisor:<target>` | target reported as an error ("Disabled by kill switch (agent:hr, incident ...)"); nothing is published for it |
+| `general` | Supervisor `_answer_general`, after routing to `general`, before its LLM call (point `supervisor.general`) | agent (this), route `supervisor:general` | "I can't answer general questions right now. I can still help with HR policy and research questions." (a `completed` task, no LLM call); HR and research questions are unaffected |
 | `agent_worker` | `AgentWorker._process`, after the stale check, before authorization, in every worker: the specialists' and the supervisor's `InboxWorker` (subscription `supervisor-inbox`). Each worker has an explicit agent name (`AgentWorker(..., agent=...)`; the inbox worker is `supervisor`, not its subscription name), used for the kill switch, its task token key and the delegation check | agent (this), route `<task.source>:<this>` (`gateway:supervisor` for the inbox) | Specialist: error reply with outcome `killed`, message completed (not dead-lettered), `agent.tasks` outcome `killed`, span attribute `kill_switch.blocked`. Inbox worker: the task is stored `failed` with "This assistant is temporarily unavailable. Please try again later." (`KILLED_MESSAGE`), turn outcome `killed`; the handler is not run |
 | `aoai_client` | `AoaiClient.chat` / `embed`, in every agent | agent (this), model (`chat_deployment` / `embedding_deployment`) | `KillSwitchEngaged` raised; no HTTP call is made |
 | `mcp_client` | `McpClient.call_tool`, in the specialists | agent (this), route `<this>:<tool>` (`*:<tool>` when `AGENT_ROLE` is unset) | `KillSwitchEngaged` raised; no HTTP call is made |
@@ -287,7 +289,8 @@ what the turn's [audit envelope](../audit_envelope/README.md) records:
 | `route *:supervisor` | `agent_worker` in the inbox worker | `**Error:** This assistant is temporarily unavailable. Please try again later.` (the POST was accepted; the polled task is `failed`) | `Outcome = killed` |
 | `route *:<facade>` (`*:mcp` through the CLI) | `apim.outbound` | Depends on the backend: `*:mcp` stops every tool call (the specialists reply with errors: partial answer or "I encountered an issue ..."); a supervisor facade fails the POST or the task | `completed` with block events (MCP), or `error` / `incomplete` |
 | `agent hr` / `route supervisor:hr` (or `research`) | `fan_out` (or `agent_worker`) | An answer from the other specialist that mentions the error, if the router chose both; otherwise "I encountered an issue while processing your request. Please try again later." (a `completed` task) | `completed`, with the block events in `SecurityEvents` |
-| `model gpt-5-mini` | `aoai_client` in each agent (and `apim.aoai`) | Routing falls back to `hr`, HR's LLM call is refused, no result: "I encountered an issue ..." (`completed`) | `completed`, block events |
+| `route supervisor:general` | `general` | General questions get "I can't answer general questions right now. ..."; HR and research questions are answered as usual | `completed`, `RoutedTo = general`, block events |
+| `model gpt-5-mini` | `aoai_client` in each agent (and `apim.aoai`) | The router's LLM call is refused, so nothing is routed (fail closed): "I encountered an issue ..." (`completed`) | `completed`, block events |
 | `agent mcp`, `route *:<tool>`, `route hr:ai_search`, `model gpt-4.1-mini` | `mcp.tools_call`, `mcp_client`, `mcp.web_search` (and, for `agent mcp`, MCP's calls through `apim.outbound`) | The affected specialist replies with an error: partial answer or "I encountered an issue ..." (`completed`) | `completed`, block events |
 
 ## Agent manifest
@@ -299,7 +302,8 @@ from the Pydantic models in [`manifest.py`](igm_kill_switch/manifest.py). Each a
 
 `agent_id`, `display_name`, `description`, `owner`, `runtime`, `identity`, `sensitivity_tier`
 (Public / Internal / Confidential / Restricted), `gateway_mode` (`mode1` / `mode2`),
-`control_of_record`, `models`, `routes` (`route_id`, `kind` = `delegation` / `tool`,
+`control_of_record`, `models`, `routes` (`route_id`, `kind` = `delegation` / `tool` / `direct`, where `direct` is the
+agent's own answer path such as `supervisor:general`,
 `description`, `enforced_at`), `enforced_at`, and `continuity` (what the business does while the
 agent is killed). The top level also has `schema_version` (`0.1`), `system`, `control_of_record`,
 and the `models` (`model_id`, `kind`, `used_by`, `fallback`, `enforced_at`) and `tools`
@@ -309,7 +313,7 @@ Current inventory:
 
 | Agent | Runtime | Identity | Tier | Models | Routes | Continuity when killed |
 | --- | --- | --- | --- | --- | --- | --- |
-| `supervisor` | `ca-igmpilot-supervisor` | `id-igmpilot-supervisor` | Confidential | `gpt-5-mini` | `supervisor:hr`, `supervisor:research` | Users get 503; HR questions go to the HR service desk |
+| `supervisor` | `ca-igmpilot-supervisor` | `id-igmpilot-supervisor` | Confidential | `gpt-5-mini` | `supervisor:hr`, `supervisor:research`, `supervisor:general` (direct) | Users get 503; HR questions go to the HR service desk |
 | `hr` | `ca-igmpilot-hr` | `id-igmpilot-hr` | Confidential | `gpt-5-mini` | `hr:ai_search` | Supervisor answers from research only |
 | `research` | `ca-igmpilot-research` | `id-igmpilot-research` | Internal | `gpt-5-mini` | `research:web_search` | Supervisor answers from HR only |
 | `mcp` | `ca-igmpilot-mcp` | `id-igmpilot-mcp` | Restricted | `gpt-4.1-mini` (web search agent) | none | Specialists cannot ground answers |
@@ -513,6 +517,73 @@ follow from [What a kill looks like to the user](#what-a-kill-looks-like-to-the-
    `verify model gpt-5-mini --released` and `verify agent supervisor --released`. Record the
    propagation times and the KQL output.
 
+## Automatic containment
+
+Sentinel can engage a kill without a person, for the analytics rules mapped to one
+([`infra/modules/kill_switch_automation`](../../infra/modules/kill_switch_automation/main.tf)):
+
+```
+analytics rule ─► incident ─► automation rule ─► playbook la-<prefix>-kill-switch (Logic App)
+   ─► Container Apps job caj-<prefix>-kill-switch:
+        python -m igm_kill_switch engage <scope> <target> --reason "auto: Sentinel <title>"
+            --incident SENTINEL-<n> --verify
+   ─► kill-switch-state (new version) ─► every service
+```
+
+- **Mapped rules.** Only *IGM: Web egress blocked across users (automatic containment)*
+  (High): at least `kill_switch_auto_web_egress_min_blocks` (5) `outbound_blocked` events from
+  at least `kill_switch_auto_web_egress_min_users` (2) users in 15 minutes →
+  `route *:web_search`. The per-user rules in `modules/monitoring` are not mapped: a kill
+  stops everyone, which is wrong for one user. Add a mapping in `local.kill_rules`.
+- **The playbook** reads the job's container, starts an execution with the `engage` arguments
+  (through ARM, with its managed identity), waits for the result and comments on the incident
+  (kill, execution, status, the release command). A run that does not end in a confirmed kill
+  fails, which raises *IGM: Automatic containment failed* (High). An incident from an unmapped
+  rule only gets a comment.
+- **The job** runs this CLI in automation mode (`KILL_SWITCH_AUTOMATION_ALLOWED`, set only on the
+  job; [`automation.py`](igm_kill_switch/automation.py)), whatever the playbook asks:
+
+  | Guardrail | Behaviour |
+  | --- | --- |
+  | Allowlist | Only the kills mapped in Terraform; anything else → exit 2, `refused` |
+  | Never automatic | `global` and `agent supervisor`, even if listed |
+  | Never releases | `release` / `release-all` → exit 2; a person releases after root cause and approval |
+  | Idempotent | Already engaged → `{"already_engaged": ...}`, no new version |
+  | Rate limit | At most `kill_switch_auto_max_per_hour` (3) automatic kills (reason `auto:`) in the last hour |
+  | Audit | `reason` starts `auto: Sentinel <incident title>`, `incident_id` = `SENTINEL-<n>`, `engaged_by` = `automation (<job identity object ID>)` |
+
+  The job has no ingress and `replica_retry_limit = 0`: a failed engage is reported, not repeated.
+- **Roles** (least privilege): the job's identity may read and write the `kill-switch-state`
+  named value only (custom role *Kill switch writer*) and read the state (`KillSwitch.Read`);
+  the playbook's identity may start that job and read its executions (*Kill switch job
+  starter*) and comment on incidents (*Microsoft Sentinel Responder*); Sentinel's service
+  principal may run playbooks in the resource group (*Microsoft Sentinel Automation
+  Contributor*). The first and the last two are in
+  [`infra/access/kill_switch_automation.tf`](../../infra/access/kill_switch_automation.tf),
+  applied by an operator: CI cannot grant the power to stop the platform.
+
+**Turning it on** (as `doc_ingest_events_enabled`):
+
+1. Platform apply (CI or `make tf-apply`): the job, its identity, the playbook, the Sentinel
+   connection, the detection and failure rules. The automation rule is not created yet.
+2. Build the image: `deploy.yml` (agents) or `make acr-build` (`jobs/kill-switch`).
+3. `make access-plan access-apply`: the four grants.
+4. Set `kill_switch_automation_enabled = true` in `env/<stage>/stage.tfvars` and apply: the
+   automation rule.
+
+**Drill** (dev): make the rule fire, without real data leaving:
+
+1. As two test users, ask research questions that the outbound check blocks (a term from the
+   outbound term list), at least five in total, within 15 minutes.
+2. Within about 5 minutes (rule frequency) an incident appears; the playbook run starts.
+3. Expect: incident comment "Automatic containment: kill `route *:web_search` … Succeeded";
+   `make kill-switch-status` shows the kill with `reason` `auto: Sentinel …` and
+   `engaged_by` `automation (…)`; *IGM: Kill switch engaged* fires; research answers mention
+   web search is unavailable.
+4. Release by hand: `python -m igm_kill_switch release route '*:web_search' --verify`.
+5. Negative checks: start the job by hand with `release-all` or with `engage global '*'`
+   (`az containerapp job start ... --args ...`): both end `Failed` with `refused`.
+
 ## Telemetry and detection
 
 Security events go through `igm_shared.telemetry.security_event()` to `AppTraces` with
@@ -698,10 +769,11 @@ the [drills](#drills) are the evidence for engaged kills.
   against `task.source`, which a forged message could change. Agent kills and `*:<specialist>`
   do not depend on it. User requests queued by the supervisor carry `source = gateway`, which is
   not a manifest agent, so `gateway:supervisor` cannot be engaged; use `*:supervisor`.
-- **No automatic triggering.** The Sentinel rules detect and evidence kills, but a human engages
-  them. Automatic containment (Sentinel → Logic App → this CLI or the ARM call), the authority
-  matrix and separation of duties for global kills are next steps (agenda items 3 and 5, design
-  facets 7–8).
+- **Automatic triggering covers one rule.** Only web egress blocked across users engages a kill
+  automatically ([Automatic containment](#automatic-containment)); every other kill is a human
+  decision, and global and supervisor kills always are. No approval step yet (a Teams or Outlook
+  connector needs an interactive consent). The full authority matrix and separation of duties for
+  global kills remain open (agenda items 3 and 5, design facets 7–8).
 - **ServiceNow** (agenda item 7): not integrated. `--incident` records the ticket number. Sentinel
   incidents from *Kill switch engaged* can be forwarded to ServiceNow with the Sentinel
   connector once a dev instance is available.

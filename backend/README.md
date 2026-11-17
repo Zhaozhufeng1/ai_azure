@@ -853,9 +853,23 @@ conversation_id)` with the fields the worker set from the verified token, and re
    codenames, figures, internal plans). A rewrite over the target's maximum is never sent
    (`context_withheld` event; the original message is sent instead). Specialists receive only
    their own question, not the context.
-1. `_route(question)`: asks the chat model (system prompt `ROUTER_SYSTEM`) for a
-   comma-separated subset of `hr`, `research`; unknown or empty answers default to `["hr"]`. If the
-   call fails it logs `Routing failed, defaulting to hr` and uses `["hr"]`.
+1. `_route(question)`: asks the chat model (system prompt `ROUTER_SYSTEM`, with today's date
+   from `igm_shared.clock.today_line`) for a comma-separated subset of `general`, `hr`,
+   `research`: `general` for simple questions answerable from general knowledge (small talk,
+   today's date, definitions, simple arithmetic, stable facts, questions about the
+   conversation), `hr` for internal policy and employee documents, `research` for complex
+   questions (multi-step reasoning, comparisons, recent or changing information, anything that
+   needs web sources). A specialist wins over `general`; an answer naming none of them (`none`,
+   empty, prose) is `["general"]`, never a silent default to HR. If the call fails it logs
+   `Routing failed, not answering` and the turn answers with the generic failure (fail closed).
+   - **`general`**: the supervisor answers itself (`_answer_general`, span `supervisor.general`):
+     no fan-out, no specialist, no MCP. Kill switch point `general`, route
+     `supervisor:general` (a `direct` route in the manifest); killed → "I can't answer general
+     questions right now. ...". Context: only the pieces destination `general` may receive
+     (`AGENT_LABEL_POLICY` entry `general`: general sensitivity only, so HR content never
+     reaches it). The answer is returned as the reply of agent `general` (document groups
+     `[]`, general labels), so follow-ups can use it, and goes through the usual output
+     moderation. `RoutedTo = general` in the audit envelope.
    **No `temperature` or `max_tokens`**: GPT-5-family (reasoning) models such as `gpt-5-mini`
    reject `max_tokens` and non-default temperatures with HTTP 400, and `max_completion_tokens`
    also caps hidden reasoning tokens.
@@ -1353,7 +1367,7 @@ Start with the logs: `az containerapp logs show -n <app> -g rg-igm-architecture-
 | `Timed out waiting for specialist response`, no `<sub>: received task` from the specialist | The specialist has no running replica, or its worker cannot open sessions (look for `could not open a Service Bus session`). |
 | 403 from an APIM facade (`/keyvault`, `/tables`, `/mcp`, ...) | The caller's client ID is not in that facade's caller list (`infra/apim_outbound.tf`); 401 means the token's audience or issuer does not match the backend. |
 | A service behind a facade answers 403 | The forwarded token's identity lacks the data role on that resource, or the resource's public network access is disabled (Consumption APIM reaches backends on their public endpoints). |
-| `Routing failed, defaulting to hr` / LLM 400 | Unsupported parameters for the model (for GPT-5: `max_tokens`, `temperature`). |
+| `Routing failed, not answering` / LLM 400 | Unsupported parameters for the model (for GPT-5: `max_tokens`, `temperature`). |
 | 403 from APIM `/openai` | The token lacks the `Agent` app role (only agent identities, the GitHub deploy identity and `ingestion_user_ids` of `infra/access` hold it; users sign in again after an assignment). |
 | 401 `Invalid token: audience ...` | Token for the wrong API, or `API_AUDIENCE`/`API_CLIENT_ID` not set for v2 tokens. |
 | 401 `Request must come through the API gateway` | Called the supervisor directly; go through APIM. |

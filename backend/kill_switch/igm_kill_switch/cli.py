@@ -7,6 +7,10 @@
   verify [SCOPE TARGET] [--released]   prove enforcement (propagation + APIM probes)
   manifest [--schema]                  print the manifest or its JSON Schema
 
+Automatic containment: when KILL_SWITCH_AUTOMATION_ALLOWED is set (the
+kill-switch job, never an operator's session) the CLI only engages the listed
+kills, never releases, and rate-limits itself (see automation.py).
+
 Store: the APIM named value (default; `az login` as an operator with API
 Management Service Contributor on the instance), or --file PATH for local dev.
 """
@@ -19,6 +23,7 @@ import os
 import subprocess
 import sys
 
+from .automation import AutomationPolicy, AutomationRefused
 from .controller import (
     ApimStore,
     Controller,
@@ -152,6 +157,13 @@ def _verify(
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     manifest = load_manifest(args.manifest)
+    automation = AutomationPolicy.from_env()
+    if automation is not None:
+        try:
+            automation.check_command(args.command)
+        except AutomationRefused as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
 
     if args.command == "manifest":
         print(
@@ -185,13 +197,22 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 2
             target = "*" if args.scope == "global" else args.target
+            identity = operator_identity(token) or os.environ.get("USER", "")
             kill = Kill(
                 scope=args.scope,
                 target=target,
                 reason=args.reason,
                 incident_id=args.incident,
-                engaged_by=operator_identity(token) or os.environ.get("USER", ""),
+                engaged_by=f"automation ({identity})" if automation is not None else identity,
             )
+            if automation is not None:
+                try:
+                    if not automation.check_engage(kill, controller.status()):
+                        _print({"already_engaged": kill.label})
+                        return 0
+                except AutomationRefused as exc:
+                    print(f"refused: {exc}", file=sys.stderr)
+                    return 2
             state = controller.engage(kill)
             _print({"engaged": kill.label, "state": state.to_dict()})
             if not args.incident:

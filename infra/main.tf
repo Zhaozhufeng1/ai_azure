@@ -25,6 +25,8 @@ locals {
   agent_label_policy = jsonencode({
     hr       = { default = "confidential", max = "restricted", group = "hr", accepts = ["hr"], egress = "internal" }
     research = { default = "general", max = "general", group = "research", accepts = ["research"], egress = "external" }
+    # The supervisor's own answers to simple general questions: general only.
+    general = { default = "general", max = "general", group = "general", accepts = ["general"], egress = "internal" }
   })
   agents = {
     supervisor = { port = 8080 }
@@ -302,6 +304,8 @@ module "identity" {
   preauthorize_azure_cli = var.preauthorize_azure_cli
   # Members, user assignments and the GitHub identities: infra/access.
   entra_owner_ids = var.entra_owner_ids
+  # The kill-switch job's identity (KillSwitch.Read for --verify).
+  kill_switch_job_principal_id = module.kill_switch_automation.job_principal_id
 }
 
 module "cost" {
@@ -354,6 +358,29 @@ module "kill_switch" {
     module.container_apps.agent_identity_client_ids,
     { mcp = module.container_apps.mcp_identity_client_id },
   )
+}
+
+# Automatic containment: Sentinel incident -> playbook -> kill-switch job
+# (python -m igm_kill_switch engage ...). Roles in infra/access; the automation
+# rule only with kill_switch_automation_enabled (after make access-apply).
+module "kill_switch_automation" {
+  source                       = "./modules/kill_switch_automation"
+  name_prefix                  = local.name_prefix
+  location                     = var.location
+  resource_group_name          = data.azurerm_resource_group.rg.name
+  subscription_id              = var.subscription_id
+  tags                         = var.tags
+  aca_environment_id           = module.container_apps.aca_environment_id
+  acr_id                       = module.core.acr_id
+  acr_login_server             = module.core.acr_login_server
+  image                        = var.kill_switch_job_image
+  apim_name                    = module.apim.apim_name
+  apim_gateway_url             = module.apim.gateway_url
+  sentinel_workspace_id        = module.monitoring.sentinel_workspace_id
+  enabled                      = var.kill_switch_automation_enabled
+  web_egress_min_blocks        = var.kill_switch_auto_web_egress_min_blocks
+  web_egress_min_users         = var.kill_switch_auto_web_egress_min_users
+  max_automatic_kills_per_hour = var.kill_switch_auto_max_per_hour
 }
 
 # Unified Audit Envelope: one stored record per conversation turn
