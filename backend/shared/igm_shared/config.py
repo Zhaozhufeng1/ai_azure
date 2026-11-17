@@ -193,7 +193,9 @@ class Settings(BaseModel):
             '{"hr": {"default": "confidential", "max": "restricted", "group": "hr",'
             ' "accepts": ["hr"], "egress": "internal"},'
             ' "research": {"default": "general", "max": "general", "group": "research",'
-            ' "accepts": ["research"], "egress": "external"}}',
+            ' "accepts": ["research"], "egress": "external"},'
+            ' "general": {"default": "general", "max": "general", "group": "general",'
+            ' "accepts": ["general"], "egress": "internal"}}',
         )
     )
 

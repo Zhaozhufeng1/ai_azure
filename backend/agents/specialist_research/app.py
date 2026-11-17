@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
+from igm_shared.clock import today_line
 from igm_shared.config import get_settings
 from igm_shared.mcp_client import McpClient
 from igm_shared.message_bus import AgentWorker, TaskMessage
@@ -29,7 +30,12 @@ CARD = AgentCard(
     skills=[AgentSkill(id="web-qa", name="Web Q&A", description="Web-grounded answers.")],
 )
 
-SYSTEM = "You are a research assistant. Use the web results to answer, and cite source URLs."
+SYSTEM = (
+    "You are a research assistant for complex questions. Work through the question "
+    "step by step using the web results: compare sources, note where they disagree "
+    "or may be out of date, and cite source URLs. If the results do not answer the "
+    "question, say what is missing."
+)
 
 
 def _web_context(result: dict) -> str:
@@ -74,7 +80,7 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
             llm = AoaiClient(managed_identity=True)
             content = await llm.chat(
                 [
-                    {"role": "system", "content": SYSTEM},
+                    {"role": "system", "content": f"{SYSTEM}\n{today_line()}"},
                     {"role": "user", "content": f"Web results:\n{snippets}\n\nQuestion: {prompt}"},
                 ]
             )

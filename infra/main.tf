@@ -25,6 +25,8 @@ locals {
   agent_label_policy = jsonencode({
     hr       = { default = "confidential", max = "restricted", group = "hr", accepts = ["hr"], egress = "internal" }
     research = { default = "general", max = "general", group = "research", accepts = ["research"], egress = "external" }
+    # The supervisor's own answers to simple general questions: general only.
+    general = { default = "general", max = "general", group = "general", accepts = ["general"], egress = "internal" }
   })
   agents = {
     supervisor = { port = 8080 }

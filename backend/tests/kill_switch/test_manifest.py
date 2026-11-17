@@ -41,8 +41,19 @@ def test_specialists_match_delegation_policy(manifest: Manifest) -> None:
     from igm_shared.config import Settings
 
     specialists = set(json.loads(Settings().delegation_policy))
-    delegations = {r.split(":")[1] for r in manifest.route_ids if r.startswith("supervisor:")}
+    delegations = {
+        r.route_id.split(":")[1]
+        for a in manifest.agents
+        for r in a.routes
+        if a.agent_id == "supervisor" and r.kind == "delegation"
+    }
     assert delegations == specialists
+
+
+def test_general_is_a_direct_route(manifest: Manifest) -> None:
+    """The supervisor's own answer path can be killed on its own, like a delegation."""
+    assert "general" in manifest.direct_targets
+    assert "supervisor:general" in manifest.route_ids
 
 
 def test_models_match_default_deployments(manifest: Manifest) -> None:
@@ -63,6 +74,7 @@ def test_models_match_default_deployments(manifest: Manifest) -> None:
         ("route", "hr:ai_search"),
         ("route", "*:web_search"),
         ("route", "supervisor:research"),
+        ("route", "supervisor:general"),
         ("route", "supervisor:*"),
     ],
 )
@@ -91,6 +103,15 @@ def test_inconsistent_manifest_rejected(manifest: Manifest) -> None:
     data = manifest.model_dump()
     data["agents"][1]["routes"][0]["route_id"] = "hr:sharepoint"
     with pytest.raises(ValueError, match="unknown tool"):
+        Manifest.model_validate(data)
+
+
+def test_direct_route_may_not_shadow_an_agent(manifest: Manifest) -> None:
+    data = manifest.model_dump()
+    data["agents"][0]["routes"].append(
+        {"route_id": "supervisor:hr", "kind": "direct", "enforced_at": ["supervisor.general"]}
+    )
+    with pytest.raises(ValueError, match="shadows"):
         Manifest.model_validate(data)
 
 

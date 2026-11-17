@@ -6,7 +6,7 @@
     {
       "agent_id": "supervisor",
       "display_name": "IGM Supervisor",
-      "description": "Routes a user's question to the specialists over Service Bus and aggregates their answers.",
+      "description": "Routes a user's question to the specialists over Service Bus and aggregates their answers; answers simple general questions itself.",
       "owner": "TBD",
       "runtime": "aca:ca-igmpilot-supervisor",
       "identity": "id-igmpilot-supervisor",
@@ -24,8 +24,14 @@
         {
           "route_id": "supervisor:research",
           "kind": "delegation",
-          "description": "Delegate web questions to the research specialist.",
+          "description": "Delegate complex and web questions to the research specialist.",
           "enforced_at": ["supervisor.fan_out", "research.agent_worker"]
+        },
+        {
+          "route_id": "supervisor:general",
+          "kind": "direct",
+          "description": "The supervisor answers simple general questions itself (no specialist, no tools; general-sensitivity context only).",
+          "enforced_at": ["supervisor.general"]
         }
       ],
       "enforced_at": ["apim.agent_facade", "apim.aoai", "supervisor.a2a_tasks", "supervisor.aoai_client"],

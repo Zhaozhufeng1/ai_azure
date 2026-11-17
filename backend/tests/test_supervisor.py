@@ -240,19 +240,105 @@ class TestSupervisorA2ATasks:
 
         assert result["agent_replies"][0]["document_groups"] is None
 
-    def test_a2a_tasks_defaults_to_hr_on_routing_failure(self) -> None:
-        self._mock_aoai.chat.side_effect = [
-            Exception("LLM unavailable"),  # Routing fails
-            "Fallback answer from HR.",  # Aggregation
-        ]
+    def test_a2a_tasks_fails_closed_on_routing_failure(self) -> None:
+        """No blind default to a specialist: the user is asked to retry."""
+        self._mock_aoai.chat.side_effect = [Exception("LLM unavailable")]
+
+        assert "issue while processing" in self._ask("What is PTO?")["content"]
+        self._mock_orchestrator.fan_out.assert_not_called()
+
+    def test_general_question_answered_by_the_supervisor(self) -> None:
+        """A simple question: no specialist, no Service Bus, no tools."""
+        self._mock_aoai.chat.side_effect = ["general", "Today is Tuesday, 17 November 2026."]
+
+        final = self._ask("What is the date today?")
+
+        assert final["content"] == "Today is Tuesday, 17 November 2026."
+        self._mock_orchestrator.fan_out.assert_not_called()
+        router_system = self._mock_aoai.chat.call_args_list[0][0][0][0]["content"]
+        general_system = self._mock_aoai.chat.call_args_list[1][0][0][0]["content"]
+        assert "Current date (UTC):" in router_system
+        assert "Current date (UTC):" in general_system
+
+    def test_general_answer_is_kept_as_its_own_reply(self) -> None:
+        """Stored as agent "general" (general labels), so follow-ups can use it."""
+        import asyncio
+
+        from agents.supervisor.app import handle_inbox_task
+        from igm_shared.message_bus import TaskMessage
+
+        self._mock_aoai.chat.side_effect = ["general", "Hello! How can I help?"]
+        task = TaskMessage(
+            task_id="t-general",
+            session_id="t-general",
+            source="gateway",
+            target="supervisor",
+            message_type="request",
+            payload={"prompt": "Hi there"},
+            caller_oid="",
+            caller_groups=[],
+        )
+
+        result = asyncio.run(handle_inbox_task(task))
+
+        assert result["content"] == "Hello! How can I help?"
+        assert [r["agent"] for r in result["agent_replies"]] == ["general"]
+        assert result["agent_replies"][0]["document_groups"] == []
+        assert result["context_labels"]["sensitivity"] == "general"
+
+    @pytest.mark.parametrize("decision", ["none", "", "I am not sure"])
+    def test_unknown_route_is_a_general_question(self, decision: str) -> None:
+        """'none' or an unparseable reply never goes to HR by default."""
+        self._mock_aoai.chat.side_effect = [decision, "A short general answer."]
+
+        assert self._ask("Tell me a joke")["content"] == "A short general answer."
+        self._mock_orchestrator.fan_out.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("decision", "targets"),
+        [
+            ("hr", ["hr"]),
+            ("research, hr", ["hr", "research"]),
+            ("hr and research", ["hr", "research"]),
+            ("Research.", ["research"]),
+            ("general", ["general"]),
+            ("general, hr", ["hr"]),
+            ("none", ["general"]),
+            ("", ["general"]),
+            ("hrm", ["general"]),
+        ],
+    )
+    def test_parse_route(self, decision: str, targets: list[str]) -> None:
+        from agents.supervisor.app import _parse_route
+
+        assert _parse_route(decision) == targets
+
+    def test_specialist_wins_over_general(self) -> None:
+        """'general, research' is a research question: its answer is grounded."""
+        self._mock_aoai.chat.side_effect = ["general, research", "Researched answer."]
         self._mock_orchestrator.fan_out.return_value = {
-            "results": {"hr": "HR policy answer."},
+            "results": {"research": "Sourced answer."},
             "errors": {},
-            "session_id": "session-456",
+            "session_id": "s-g",
         }
 
-        assert self._ask("What is PTO?")["status"] == "completed"
-        assert self._mock_orchestrator.fan_out.call_args[1]["targets"] == ["hr"]
+        assert self._ask("Compare EU and US AI regulation")["content"] == "Researched answer."
+        assert self._mock_orchestrator.fan_out.call_args[1]["targets"] == ["research"]
+
+    def test_general_route_killed_declines(self) -> None:
+        """Kill switch route supervisor:general: a plain decline, no LLM answer."""
+        from igm_kill_switch import KillSwitchEngaged
+        from igm_kill_switch.state import Kill
+
+        self._mock_aoai.chat.side_effect = ["general"]
+        killed = KillSwitchEngaged(Kill(scope="route", target="supervisor:general"), "general")
+        with patch("agents.supervisor.app.enforce", AsyncMock(side_effect=killed)) as enforce:
+            content = self._ask("What day is it?")["content"]
+
+        assert "can't answer general questions right now" in content
+        assert enforce.call_args.kwargs["route"] == "supervisor:general"
+        assert self._mock_aoai.chat.call_count == 1  # the router only
+        self._mock_orchestrator.fan_out.assert_not_called()
 
     def test_a2a_tasks_handles_no_results(self) -> None:
         self._mock_aoai.chat.side_effect = ["hr"]

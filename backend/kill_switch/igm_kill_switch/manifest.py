@@ -30,8 +30,11 @@ class _Model(BaseModel):
 
 
 class RouteEntry(_Model):
-    route_id: str = Field(description="'<source>:<target>': agent -> agent or agent -> tool.")
-    kind: Literal["delegation", "tool"]
+    route_id: str = Field(
+        description="'<source>:<target>': agent -> agent, agent -> tool, or the agent's "
+        "own answer path (direct, e.g. supervisor:general)."
+    )
+    kind: Literal["delegation", "tool", "direct"]
     description: str = ""
     enforced_at: list[str] = Field(
         description="Policy enforcement points that check this route (see README)."
@@ -90,6 +93,12 @@ class Manifest(_Model):
                 source, target = split_route(route.route_id)
                 if source != agent.agent_id:
                     raise ValueError(f"Route {route.route_id} listed under {agent.agent_id}")
+                if route.kind == "direct":
+                    # The agent answers itself: the target names that path and
+                    # must not shadow an agent or tool.
+                    if target in agent_ids | self.tool_ids:
+                        raise ValueError(f"Direct route {route.route_id} shadows an agent or tool")
+                    continue
                 known = agent_ids if route.kind == "delegation" else self.tool_ids
                 if target not in known:
                     raise ValueError(f"Route {route.route_id} targets unknown {route.kind}")
@@ -111,6 +120,13 @@ class Manifest(_Model):
     def route_ids(self) -> set[str]:
         return {r.route_id for a in self.agents for r in a.routes}
 
+    @property
+    def direct_targets(self) -> set[str]:
+        """Targets of direct routes (an agent's own answer path, e.g. general)."""
+        return {
+            split_route(r.route_id)[1] for a in self.agents for r in a.routes if r.kind == "direct"
+        }
+
     def validate_kill(self, kill: Kill) -> None:
         """Raise KillStateError unless the kill names something in the manifest."""
         if kill.scope == "global":
@@ -123,7 +139,9 @@ class Manifest(_Model):
             source, target = split_route(kill.target)
             if source != WILDCARD and source not in self.agent_ids:
                 raise KillStateError(f"Unknown route source {source!r}")
-            if target != WILDCARD and target not in self.agent_ids | self.tool_ids:
+            if target != WILDCARD and target not in (
+                self.agent_ids | self.tool_ids | self.direct_targets
+            ):
                 raise KillStateError(f"Unknown route target {target!r}")
             if source == WILDCARD and target == WILDCARD:
                 raise KillStateError("Route '*:*' stops everything: use a global kill")
