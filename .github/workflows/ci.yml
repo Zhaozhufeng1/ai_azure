@@ -17,8 +17,9 @@ name: CI
 # The plan job's one-time setup:
 #   - Remote state: infra/env/dev/backend.hcl (committed; the storage is
 #     created by infra/bootstrap/state-storage.sh). The plan identity needs
-#     Storage Blob Data Contributor on the state container (it takes the
-#     lock): STATE_PRINCIPALS in that script.
+#     Storage Blob Data Contributor on the state container: STATE_PRINCIPALS
+#     in that script. (It plans with -lock=false, see the Plan step, so read
+#     access would do; Contributor lets it lock again if that changes.)
 #   - Stage settings: infra/env/dev/stage.tfvars (committed).
 #   - Repository variable TF_PLAN_ENABLED = "true" once the plan identity
 #     and the dev-plan environment exist.
@@ -228,9 +229,16 @@ jobs:
             exit 1
           fi
 
+      # -lock=false: this plan is read-only and never applied. The workflow's
+      # cancel-in-progress cancels it when a newer push arrives, and a
+      # cancelled plan leaves the state blob leased (infinite lease), which
+      # then fails every later plan and apply with "state blob is already
+      # locked". The tfstate-dev group still keeps it from overlapping CD's
+      # apply; a plan that reads the state during a local apply is at worst
+      # stale.
       - name: Plan
         run: |
-          terraform -chdir=infra plan -input=false -no-color -lock-timeout=5m \
+          terraform -chdir=infra plan -input=false -no-color -lock=false \
             -var-file="env/${STAGE}/stage.tfvars" \
             -out=tfplan
           terraform -chdir=infra show -no-color tfplan > plan.txt
