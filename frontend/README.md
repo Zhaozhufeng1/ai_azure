@@ -60,8 +60,8 @@ The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks 
 | `src/__tests__/` | Vitest tests (see [Testing](#testing)); `setup.ts` loads jest-dom matchers and stubs `scrollIntoView` (missing in jsdom) |
 | `vite.config.ts` | Dev server (port 5173, `/supervisor` proxy) and Vitest config (`jsdom`, globals, setup file, CSS) |
 | `tsconfig.json` | TypeScript config (`ES2020`, `moduleResolution: bundler`, `jsx: react-jsx`, `noEmit`, strict) |
-| `Dockerfile` | Optional container image: Node 20 build stage (`VITE_*` as build arguments), then `nginx:alpine` with `nginx.conf` serving `dist/` on port 80 (used by `docker compose` and `make images`; Azure uses the static website instead) |
-| `nginx.conf` | SPA fallback to `index.html`, and `/supervisor/` proxied to `http://supervisor:8080/` (prefix stripped, 180 s read timeout) for docker compose |
+| `Dockerfile` | Optional container image: Node 20 build stage (`VITE_*` as build arguments), then `nginx:alpine` with `nginx.conf` serving `dist/` on port 80 (built by `make images`; Azure uses the static website instead) |
+| `nginx.conf` | SPA fallback to `index.html`, and `/supervisor/` proxied to `http://supervisor:8080/` (prefix stripped, 180 s read timeout). That host only resolves on a container network with a service named `supervisor` |
 | `.dockerignore` | Keeps `node_modules` and `dist` out of the build context |
 | `.env.example` | Template for `.env.local` |
 
@@ -344,14 +344,11 @@ Or inside `frontend/`:
 | `npm run test:watch` | `vitest` | Tests in watch mode |
 
 The dev server proxies `/supervisor/*` to the supervisor running locally on
-`http://localhost:8100` (the port `docker compose` publishes, `make up`) and **strips the
+`http://localhost:8100` (the supervisor run with `uvicorn ... --port 8100`) and **strips the
 `/supervisor` prefix**, so `/supervisor/a2a/tasks` reaches `http://localhost:8100/a2a/tasks`. That
 mirrors production, where APIM serves the supervisor under `/supervisor`.
 
-`make up` also starts the nginx `frontend` container on port 5173 (see [Docker](#docker)). To use
-the Vite dev server alongside the compose backend, stop that container first
-(`docker compose stop frontend`); otherwise Vite moves to 5174, which is not a registered redirect
-URI.
+Keep port 5173 free: if it is taken, Vite moves to 5174, which is not a registered redirect URI.
 
 Locally there is no APIM: the supervisor must run with `REQUIRE_GATEWAY_TOKEN` unset or `false`
 (the default), or every call is rejected for lacking the gateway token. The supervisor queues
@@ -469,18 +466,17 @@ In `scripts/test.sh` the frontend is covered by:
 
 ## Docker
 
-`docker compose up` (`make up`) builds `frontend/Dockerfile` and publishes nginx on
-`http://localhost:5173`:
+`frontend/Dockerfile` builds an nginx image of the SPA (`make images` tags it
+`igmpilot-frontend:<tag>`):
 
-- `VITE_*` values are baked in at **build** time, so `docker-compose.yml` passes them as build
-  `args` (from your shell or the root `.env`), with defaults `VITE_API_SCOPE=api://igm-pilot-agents/agent_access`
-  and `VITE_API_BASE_URL=/supervisor`. Rebuild (`docker compose build frontend`) after changing them.
-  `frontend/.env.local` is **not** used here: it is in the build context, but the build args become
-  environment variables, which take precedence over `.env` files in Vite, even when empty.
+- `VITE_*` values are baked in at **build** time; pass them as `--build-arg`. Build args become
+  environment variables, which take precedence over `.env` files in Vite, even when empty, so
+  `frontend/.env.local` is ignored for any `VITE_*` passed as a build arg.
 - The build stage copies only `package.json` before `npm install` (no lockfile), so dependency
   versions can drift from `package-lock.json`.
-- nginx (`nginx.conf`) proxies `/supervisor/` to the compose `supervisor` service with the prefix
-  stripped, like the Vite dev proxy, so chat works through `http://localhost:5173`.
+- nginx (`nginx.conf`) proxies `/supervisor/` to `http://supervisor:8080/` with the prefix
+  stripped, like the Vite dev proxy. Run it on a container network where the supervisor is named
+  `supervisor`; otherwise nginx cannot resolve the host and does not start.
 - Sign-in still needs `VITE_AAD_TENANT_ID` / `VITE_AAD_CLIENT_ID` and `http://localhost:5173`
   registered as a redirect URI (it is in the `frontend_redirect_uris` default).
 
@@ -494,9 +490,9 @@ production uses the static website.
 | `AADSTS50011` redirect URI mismatch on sign-in | Page origin not registered | Add it to `frontend_redirect_uris` in `infra/env/<stage>/stage.tfvars`, then `make tf-plan` and `make tf-apply` |
 | `AADSTS50105` on sign-in (user not assigned to the application) | The agents app requires assignment and the user is in no agent user group, so has no `User` role | Add the user to `agent_user_group_members` in `infra/env/<stage>/members.tfvars`, then `make access-plan` and `make access-apply` (the access configuration, `infra/access`; operators only), then sign in again |
 | `AADSTS65001` consent error | Frontend app not pre-authorized for `agent_access` (the scope needs admin consent otherwise) | Check `azuread_application_pre_authorized.frontend_obo` was applied |
-| Every chat request fails with `Request failed: 404` | Opened the static website URL, or `npm run preview`, which have no `/supervisor` route | Use the Front Door URL (or `npm run dev` / `docker compose` locally) |
+| Every chat request fails with `Request failed: 404` | Opened the static website URL, or `npm run preview`, which have no `/supervisor` route | Use the Front Door URL (or `npm run dev` locally) |
 | `Request failed: 401` | Token missing, expired, or for the wrong audience; or a stale build with old `VITE_*` values | Sign out and in; check `VITE_API_SCOPE` and rebuild |
-| Blank page or MSAL `invalid_request` | `VITE_AAD_TENANT_ID` / `VITE_AAD_CLIENT_ID` empty in the build | Fill `.env.local` (for docker compose: your shell or the root `.env`), rebuild, redeploy |
+| Blank page or MSAL `invalid_request` | `VITE_AAD_TENANT_ID` / `VITE_AAD_CLIENT_ID` empty in the build | Fill `.env.local` (for the Docker image: `--build-arg`), rebuild, redeploy |
 | `make deploy-frontend`: "You do not have the required permissions" | No Storage Blob Data Contributor on `stigmpilotweb` | Add your object ID to `operator_ids` in `infra/env/<stage>/members.tfvars`, `make access-plan` and `make access-apply`, wait a few minutes |
 | Upload or Storage Explorer fails with `KeyBasedAuthenticationNotPermitted` | Account keys and SAS are disabled on every storage account | Use Entra: `--auth-mode login`, or sign Storage Explorer in with Entra |
 | Every answer is empty | An SPA build from before the asynchronous API: it expects the answer in the POST, which now returns `202` with empty `content` | Redeploy the current SPA (`make deploy-frontend`, or the `deploy.yml` workflow) |

@@ -74,14 +74,6 @@ check: compile frontend-build tf-validate ## Run all checks
 # ---------------------------------------------------------------------------
 # Run locally
 # ---------------------------------------------------------------------------
-.PHONY: up
-up: ## Start backend (agents + MCP) and the SPA via docker compose
-	docker compose up --build
-
-.PHONY: down
-down: ## Stop local stack
-	docker compose down
-
 .PHONY: dev-frontend
 dev-frontend: ## Run the Vite dev server
 	cd frontend && npm run dev

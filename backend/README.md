@@ -780,7 +780,7 @@ that escapes the supervisor's handler makes the inbox worker store the task as `
 outcome `killed`.
 
 **Agent ID.** `this_agent()` returns `AGENT_ROLE`. Terraform sets it on every container app
-(`supervisor`, `hr`, `research`, `mcp`), as does `docker-compose.yml`. Without it, `agent_app`
+(`supervisor`, `hr`, `research`, `mcp`); set it yourself when running locally. Without it, `agent_app`
 falls back to the card name (`supervisor`, `specialist-hr`, ...), the MCP server to `mcp`, the
 orchestrator's route source to `supervisor`, and `McpClient` / `AoaiClient` skip the agent check.
 
@@ -1112,7 +1112,7 @@ per process; not part of `Settings`):
 | `KILL_SWITCH_REFRESH_SECONDS` | `5` | How long a read state is reused; bounds how long a replica keeps serving after a kill. | — (default) |
 | `KILL_SWITCH_MAX_STALE_SECONDS` | `60` | How long the last good state is used while reads fail; after that, or if it was never read, fail closed. | — (default) |
 | `KILL_SWITCH_FAIL_MODE` | `closed` | `open` keeps serving (last good state, or nothing killed) when the state cannot be read; any other value fails closed with a synthetic global kill. | — (default) |
-| `AGENT_ROLE` | empty | This process's kill switch agent ID (`this_agent()`), also `enforcing_agent` in kill switch events. | `supervisor`, `hr`, `research`, `mcp` (also in `docker-compose.yml`) |
+| `AGENT_ROLE` | empty | This process's kill switch agent ID (`this_agent()`), also `enforcing_agent` in kill switch events. | `supervisor`, `hr`, `research`, `mcp` |
 
 [`../.env.example`](../.env.example) lists these variables with values matching the deployment
 (`gpt-5-mini`, `text-embedding-3-small`, `STORAGE_DOCS_ENDPOINT`, ...); its kill switch values
@@ -1161,7 +1161,7 @@ With an `https://` URL and no token scope, the request goes out without a token;
 401, the service never reads a state, and it fails closed at once (every governed call refused)
 unless `KILL_SWITCH_FAIL_MODE=open`.
 
-Run one service (from `backend/`, ports as in `docker-compose.yml`):
+Run one service (from `backend/`; the frontend's dev proxy expects the supervisor on 8100):
 
 ```bash
 cd backend
@@ -1171,20 +1171,11 @@ uvicorn agents.specialist_hr.app:app --port 8102 --reload
 uvicorn mcp_server.app:app --port 8200 --reload
 ```
 
-Or everything (plus the frontend) with Docker Compose from the repo root:
-
-```bash
-make up    # docker compose up --build
-```
-
-Compose builds each image from `./backend`, reads `.env`, and maps supervisor 8100, research 8101,
-HR 8102, MCP 8200 (container port 8080). Specialists get `MCP_SERVER_URL=http://mcp:8080` (MCP
-directly, no APIM), each service its `AGENT_ROLE` (`supervisor`, `hr`, `research`, `mcp`), and
-all four the `SERVICE_BUS_*` values from the shell or `.env` (empty by default, so the supervisor
-answers 503 until one is set). Compose sets no `TASK_STORE_ENDPOINT`, so the supervisor uses the
-in-process store.
-The frontend (port 5173) is built with its `VITE_*` values as build arguments and served by nginx,
-which proxies `/supervisor/` to the supervisor container (see [../frontend/README.md](../frontend/README.md)).
+Each service reads the root `.env`. Give each its `AGENT_ROLE` (`supervisor`, `hr`, `research`,
+`mcp`), and the specialists `MCP_SERVER_URL=http://localhost:8200` to call the local MCP server
+directly (no APIM). All four need the `SERVICE_BUS_*` values (without them the supervisor answers
+503). Without `TASK_STORE_ENDPOINT` the supervisor uses the in-process store. Run the frontend with
+`make dev-frontend` (see [../frontend/README.md](../frontend/README.md)).
 
 The inbox worker and the specialists only start working when they can reach Service Bus. To
 test the API by hand, `POST /a2a/tasks` returns the task ID (202); poll `GET /a2a/tasks/{id}` with

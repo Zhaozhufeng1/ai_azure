@@ -232,8 +232,7 @@ The in-process point names are prefixed with the agent in the manifest's `enforc
 (`hr.agent_worker`, `supervisor.fan_out`, ...); the `enforcement_point` field of
 `kill_switch_blocked` carries the bare name. Each process knows its agent ID from `AGENT_ROLE`,
 which Terraform sets on every container app (`each.key` for the three agents, `mcp` for the MCP
-server) and `docker-compose.yml` sets locally; without it the agent app falls back to its card
-name.
+server); set it yourself locally. Without it the agent app falls back to its card name.
 
 The `apim.outbound` route is always `*:<facade>`: APIM does not know the caller as a route
 source, so only route kills with source `*` match there. The calling agent is looked up in
@@ -365,8 +364,8 @@ The checks are calls into `igm_kill_switch` from shared code (see
   (`kill_switch_reader`, `mcp_kill_switch_reader`), since the MCP identity holds no `Agent`
   role.
 - **Build and tooling**: the four Dockerfiles copy and install this package; `make install`
-  (`pip install -e backend/kill_switch`), CI (`.github/workflows/ci.yml`) and
-  `docker-compose.yml` (`AGENT_ROLE`) include it; `.env.example` lists the settings;
+  (`pip install -e backend/kill_switch`), and CI (`.github/workflows/ci.yml`) include
+  it; `.env.example` lists the settings;
   `make kill-switch-status` runs `status`; `./scripts/test.sh phase7` runs the tests.
 
 The package must be installed wherever `igm_shared` is: `make install` (or
@@ -481,6 +480,9 @@ authority's approval. Then release, verify the scope with `--released`, and watc
 `kill_switch_blocked` / `agent.tasks` telemetry during the observation period.
 
 ## Drills
+
+For a presenter-led walkthrough of the Azure drill (screens, script, talking points,
+fallbacks), see [`docs/demo-runbooks/kill-switch-demo-runbook.md`](../../docs/demo-runbooks/kill-switch-demo-runbook.md).
 
 Local, without Azure:
 

@@ -24,7 +24,7 @@ connection strings in the apps, no storage account keys (shared key access is di
 storage account); every hop authenticates with an Entra token (user, on-behalf-of or managed
 identity).
 
-> 📄 Design & scope: [`docs/build-scope.md`](docs/build-scope.md) ·
+> 📄 Design & scope: [`docs/plans/build-scope.md`](docs/plans/build-scope.md) ·
 > Infrastructure: [`infra/README.md`](infra/README.md) ·
 > Code: [`backend/README.md`](backend/README.md) ·
 > Kill switch: [`backend/kill_switch/README.md`](backend/kill_switch/README.md) ·
@@ -379,7 +379,7 @@ Details: [`infra/README.md`](infra/README.md) (identities, roles, policies),
   and refusals are logged as structured events and watched by Sentinel
   ([Observability](#observability)).
 
-> See `docs/build-scope.md` for the full security and governance section and open questions.
+> See `docs/plans/build-scope.md` for the full security and governance section and open questions.
 
 ---
 
@@ -662,7 +662,7 @@ Backfill a window with `python curator.py --start … --end …` in `backend/aud
 | `backend/ingestion_local/` | Operators' ingestion: HR sample corpus, `ingest_local.py` | [`backend/ingestion_local/README.md`](backend/ingestion_local/README.md) |
 | `backend/ingest_docs/` | Event-driven ingestion: Azure Function, one blob event → the documents index | [`backend/ingest_docs/README.md`](backend/ingest_docs/README.md) |
 | `backend/tests/` | Pytest suite (464 tests): 298 for the services (phases 2–4: 109, 113, 76), 129 in `kill_switch/` (Phase 7), 37 in `audit_envelope/` (Phase 8) | [`test-plan.md`](test-plan.md) |
-| `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` serve it in Docker Compose only (Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
+| `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` build an optional nginx image (`make images`; Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
 | `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`); `access_migration.tf` (one-off `removed` blocks, delete once `infra/access` has imported the objects) | [`infra/README.md`](infra/README.md) |
 | `infra/env/` | One folder per stage (`dev` = the pilot, `staging`, `prod` = templates): `stage.tfvars` (settings), `backend.hcl` (where the state lives), `access.tfvars`, `access-backend.hcl` (committed); `members.tfvars` (people, gitignored, from `env/members.tfvars.example`) | [`infra/README.md`](infra/README.md#apply) |
 | `infra/access/` | The access configuration (own state, operator only): GitHub OIDC identities (`github.tf`), GitHub environments and variables (`github_settings.tf`), people's memberships and roles (`people.tf`) | [`infra/README.md`](infra/README.md#access-configuration) |
@@ -670,9 +670,8 @@ Backfill a window with `python curator.py --start … --end …` in `backend/aud
 | `scripts/test.sh` | Eight-phase test runner (static checks → unit → integration → app → frontend → end-to-end → kill switch → audit envelope) | [`test-plan.md`](test-plan.md) |
 | `scripts/tf-script.sh` | Unattended `terraform apply -auto-approve` for one stage (`TF_STAGE`, default `dev`), in the background, logging to `infra/tf-apply.log` | [`infra/README.md`](infra/README.md) |
 | `scripts/github-setup.sh` | `scripts/github-setup.sh [stage]`: signs in to `gh`, then `make access-init access-plan`, asks, and `make access-apply` (the GitHub environments and variables) | — |
-| `docs/` | `build-scope.md` (scope and design), `azure-build-scope.md`, the kill switch design and agenda, the audit agenda (`.docx`) | — |
+| `docs/` | `plans/` (`build-scope.md`: scope and design; `conversation-history-and-memory.md`), `demo-runbooks/` (kill switch and audit envelope demos); `addnl/` (decks and agendas, gitignored) | — |
 | `.github/workflows/` | `ci.yml` (checks and a read-only plan), `cd.yml` (plan, manual apply and deploy of `main` to dev), `deploy.yml` (images, rollout, SPA, optional ingestion) | [CI/CD](#cicd) |
-| `docker-compose.yml` | Local stack: MCP, both specialists, supervisor, frontend (sets `AGENT_ROLE`; the kill switch is off unless `.env` sets `KILL_SWITCH_STATE_URL`) | — |
 | `Makefile` | Developer shortcuts (`make help`) | — |
 | `.env.example` | Backend environment template | — |
 | `test-plan.md` | Every `test.sh` check with its latest status | — |
@@ -722,19 +721,17 @@ cp frontend/.env.example frontend/.env.local
 make install
 make frontend-install
 
-# 3. Run the stack (MCP, specialists, supervisor, nginx SPA) with Docker Compose
-make up                                           # = docker compose up --build
+# 3. Run the services you need with uvicorn (see backend/README.md#running-locally)
+cd backend && uvicorn agents.supervisor.app:app --port 8100 --reload
 
-# 4. Or run the frontend with the Vite dev server (stop the compose one first: same port)
-docker compose stop frontend
+# 4. Run the frontend with the Vite dev server
 make dev-frontend                                 # http://localhost:5173
 ```
 
-Local ports: supervisor `8100`, research `8101`, hr `8102`, MCP `8200` (backend containers listen
-on 8080), frontend `5173` (nginx on 80 in the container, or the Vite dev server). Both frontends
-proxy `/supervisor/*` straight to the supervisor with the prefix stripped. The compose frontend
-bakes `VITE_*` in at build time from the shell or the root `.env` (not `frontend/.env.local`), so
-rebuild it after changing them.
+Local ports: supervisor `8100`, research `8101`, hr `8102`, MCP `8200`, frontend `5173` (Vite dev
+server). The dev server proxies `/supervisor/*` straight to the supervisor with the prefix
+stripped. Set `AGENT_ROLE` (`supervisor`, `hr`, `research`, `mcp`) for each service you start;
+the kill switch is off unless `.env` sets `KILL_SWITCH_STATE_URL`.
 
 With `AZURE_TENANT_ID` empty, tokens are accepted unverified, no OBO exchange happens, task tokens
 travel unsealed (`TASK_TOKEN_KEYS={}`), and Content Safety is skipped unless configured. Every
@@ -790,7 +787,6 @@ Common `make` targets (`make help` lists all):
 | `make frontend-install` | `npm install` in `frontend/` |
 | `make compile` | Byte-compile all backend Python |
 | `make check` | `compile` + `frontend-build` + `tf-validate` |
-| `make up` / `make down` | Start / stop the local stack (backend + nginx SPA on `5173`) |
 | `make dev-frontend` | Vite dev server |
 | `make ingest_local` | `ingest_local.py --all`: create index, upload documents (with embeddings) and blobs; settings (including `DOCUMENT_GROUP_IDS`) from Terraform outputs unless set. You must be in `ingestion_user_ids` (`Agent` app role) and `operator_ids` (data roles) |
 | `make fmt` / `make tf-validate` | Terraform format; validate (`init -backend=false`) |
@@ -1095,7 +1091,7 @@ is put back by the next `make access-apply`. Then add the apply identity to `ent
 Terraform locally and run CD by hand with `skip_terraform`.
 
 Registering the agents in **Agent 365 / AI Foundry** is still a manual, admin-level step
-(see `docs/build-scope.md`).
+(see `docs/plans/build-scope.md`).
 
 ---
 
