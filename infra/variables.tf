@@ -329,3 +329,26 @@ variable "kill_switch_auto_max_per_hour" {
   description = "Most automatic kills the job engages per hour; beyond that it refuses and an operator decides."
   default     = 3
 }
+
+variable "kill_switch_auto_approval" {
+  type        = bool
+  description = "Ask the approvers (Outlook approval email) before an automatic kill is engaged."
+  default     = true
+}
+
+variable "kill_switch_approvers" {
+  type        = list(string)
+  description = "Individual email addresses of the approvers of automatic kills: the approval email goes to them and only their answers count (a distribution-list address would receive it, but its members' answers would not match). Required before kill_switch_automation_enabled when approval is on."
+  default     = []
+}
+
+variable "kill_switch_approval_timeout" {
+  type        = string
+  description = "How long the playbook waits for an approval (ISO 8601). No answer = nothing engaged and the failed-containment alert fires."
+  default     = "PT15M"
+
+  validation {
+    condition     = can(regex("^PT([0-9]+H)?([0-9]+M)?$", var.kill_switch_approval_timeout)) && var.kill_switch_approval_timeout != "PT"
+    error_message = "kill_switch_approval_timeout: an ISO 8601 duration in hours and/or minutes, e.g. PT15M or PT1H."
+  }
+}

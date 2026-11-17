@@ -3,7 +3,9 @@
 #   detection rule (here)  --incident-->  automation rule (here, behind `enabled`)
 #     --> playbook la-<prefix>-kill-switch (Logic App, system identity)
 #           maps the incident's analytics rule to one kill (kill_map below),
-#           starts the job with that kill, waits for it, comments on the incident
+#           emails the approvers (Approve / Reject, `approval_timeout`; no answer
+#           = nothing engaged), then starts the job with that kill, waits for
+#           it, and comments on the incident
 #     --> job caj-<prefix>-kill-switch (manual trigger, own identity)
 #           python -m igm_kill_switch engage <scope> <target> --reason "auto: ..."
 #           --incident SENTINEL-<n> --verify
@@ -23,9 +25,16 @@
 # Sentinel's permission to run the playbook, in infra/access (operators only:
 # whoever holds them can switch the platform off).
 #
-# Two steps, as doc_ingest's events: apply (resources), `make access-apply`
-# (grants), then set kill_switch_automation_enabled = true and apply again
-# (the automation rule, which needs Sentinel's permission on the playbook).
+# Approval: Office 365 Outlook "Send approval email" through the API connection
+# con-<prefix>-office365. That connector has no managed identity option: an
+# operator authorizes it once in the portal with the sending mailbox account
+# (Azure keeps that delegated token). Until then, or if the token expires,
+# approval fails and nothing is engaged (the failed-containment alert fires).
+#
+# Three steps, as doc_ingest's events: apply (resources), `make access-apply`
+# (grants) and authorize the Outlook connection, then set
+# kill_switch_automation_enabled = true and apply again (the automation rule,
+# which needs Sentinel's permission on the playbook).
 
 terraform {
   required_providers {
@@ -67,6 +76,18 @@ variable "web_egress_min_users" {
   description = "Distinct users among those blocks (one user probing is a user problem, not a component one)."
 }
 variable "max_automatic_kills_per_hour" { type = number }
+variable "approval_required" {
+  type        = bool
+  description = "Ask the approvers before engaging (Outlook approval email)."
+}
+variable "approvers" {
+  type        = list(string)
+  description = "Individual approver email addresses: the approval email goes to them, and only their answers count."
+}
+variable "approval_timeout" {
+  type        = string
+  description = "How long to wait for an answer (ISO 8601 duration). No answer = nothing engaged."
+}
 
 data "azurerm_resource_group" "rg" {
   name = var.resource_group_name
@@ -115,7 +136,11 @@ locals {
   # Analytics rule -> the one kill it may engage. The automation rule runs the
   # playbook only for these rules; the job's allowlist is built from the values.
   kill_rules = {
-    (azurerm_sentinel_alert_rule_scheduled.web_egress.id) = { scope = "route", target = "*:web_search" }
+    (azurerm_sentinel_alert_rule_scheduled.web_egress.id) = {
+      scope    = "route"
+      target   = "*:web_search"
+      approval = var.approval_required
+    }
   }
   # Incidents report rule IDs in varying case: the playbook compares lower case.
   kill_map = { for id, kill in local.kill_rules : lower(id) => kill }
@@ -230,9 +255,14 @@ locals {
     type     = "ManagedServiceIdentity"
     audience = "https://management.azure.com/"
   }
+  office365_api = "/subscriptions/${var.subscription_id}/providers/Microsoft.Web/locations/${var.location}/managedApis/office365"
   sentinel_host = {
     connection = { name = "@parameters('$connections')['azuresentinel']['connectionId']" }
   }
+  office365_host = {
+    connection = { name = "@parameters('$connections')['office365']['connectionId']" }
+  }
+  incident    = "triggerBody()?['object']?['properties']"
   incident_id = "@triggerBody()?['object']?['id']"
 
   # Logic App expressions start with @; HCL interpolates only ${...}.
@@ -240,9 +270,11 @@ locals {
     "$schema"      = "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#"
     contentVersion = "1.0.0.0"
     parameters = {
-      "$connections" = { type = "Object", defaultValue = {} }
-      killMap        = { type = "Object", defaultValue = {} }
-      jobId          = { type = "String", defaultValue = "" }
+      "$connections"  = { type = "Object", defaultValue = {} }
+      killMap         = { type = "Object", defaultValue = {} }
+      jobId           = { type = "String", defaultValue = "" }
+      approvers       = { type = "Array", defaultValue = [] }
+      approvalTimeout = { type = "String", defaultValue = "PT15M" }
     }
     triggers = {
       Microsoft_Sentinel_incident = {
@@ -260,10 +292,21 @@ locals {
         runAfter = {}
         inputs   = { variables = [{ name = "status", type = "string", value = "NotStarted" }] }
       }
+      # NotRequired | Approve | Reject | NoAnswer | ApprovalFailed | UnknownApprover
+      Initialize_decision = {
+        type     = "InitializeVariable"
+        runAfter = { Initialize_status = ["Succeeded"] }
+        inputs   = { variables = [{ name = "decision", type = "string", value = "NotRequired" }] }
+      }
+      Initialize_approver = {
+        type     = "InitializeVariable"
+        runAfter = { Initialize_decision = ["Succeeded"] }
+        inputs   = { variables = [{ name = "approver", type = "string", value = "" }] }
+      }
       # The incident's analytics rules that have a kill mapped.
       Matching_rules = {
         type     = "Query"
-        runAfter = { Initialize_status = ["Succeeded"] }
+        runAfter = { Initialize_approver = ["Succeeded"] }
         inputs = {
           from  = "@coalesce(triggerBody()?['object']?['properties']?['relatedAnalyticRuleIds'], createArray())"
           where = "@contains(parameters('killMap'), toLower(item()))"
@@ -279,66 +322,137 @@ locals {
             runAfter = {}
             inputs   = "@parameters('killMap')[toLower(first(body('Matching_rules')))]"
           }
-          # The job's current container (image set by deploy.yml, env from
-          # Terraform), so the execution only changes the arguments.
-          Get_job = {
-            type     = "Http"
-            runAfter = { Kill = ["Succeeded"] }
-            inputs = {
-              method         = "GET"
-              uri            = "${local.arm}@{parameters('jobId')}?api-version=${local.jobs_api}"
-              authentication = local.msi
-            }
-          }
-          Start_job = {
-            type     = "Http"
-            runAfter = { Get_job = ["Succeeded"] }
-            inputs = {
-              method         = "POST"
-              uri            = "${local.arm}@{parameters('jobId')}/start?api-version=${local.jobs_api}"
-              authentication = local.msi
-              body = {
-                containers = [
-                  "@setProperty(first(body('Get_job')?['properties']?['template']?['containers']), 'args', createArray('engage', outputs('Kill')?['scope'], outputs('Kill')?['target'], '--reason', concat('auto: Sentinel ', string(triggerBody()?['object']?['properties']?['title'])), '--incident', concat('SENTINEL-', string(triggerBody()?['object']?['properties']?['incidentNumber'])), '--verify'))",
-                ]
-              }
-            }
-          }
-          Wait_for_execution = {
-            type       = "Until"
-            runAfter   = { Start_job = ["Succeeded"] }
-            expression = "@contains(createArray('Succeeded', 'Failed', 'Stopped', 'Degraded'), variables('status'))"
-            limit      = { count = 60, timeout = "PT20M" }
+          # Ask the approvers when the mapped kill requires it. The email
+          # waits up to approval_timeout; no answer means nothing is engaged.
+          Ask_approval = {
+            type       = "If"
+            runAfter   = { Kill = ["Succeeded"] }
+            expression = { and = [{ equals = ["@outputs('Kill')?['approval']", true] }] }
             actions = {
-              Delay = {
-                type     = "Wait"
+              Send_approval_email = {
+                type     = "ApiConnectionWebhook"
                 runAfter = {}
-                inputs   = { interval = { count = 15, unit = "Second" } }
+                limit    = { timeout = var.approval_timeout }
+                inputs = {
+                  host = local.office365_host
+                  path = "/approvalmail/$subscriptions"
+                  body = {
+                    NotificationUrl = "@{listCallbackUrl()}"
+                    Message = {
+                      To                         = "@{join(parameters('approvers'), ';')}"
+                      Subject                    = "[IGM kill switch] Approve automatic containment: @{outputs('Kill')?['scope']} @{outputs('Kill')?['target']} (incident @{${local.incident}?['incidentNumber']})"
+                      Options                    = "Approve, Reject"
+                      Importance                 = "High"
+                      HideHTMLMessage            = false
+                      ShowHTMLConfirmationDialog = true
+                      Body                       = "<p>Sentinel raised incident <b>@{${local.incident}?['incidentNumber']}</b> (@{${local.incident}?['severity']}): <b>@{${local.incident}?['title']}</b>.</p><p>Automatic containment wants to engage the kill switch <code>@{outputs('Kill')?['scope']} @{outputs('Kill')?['target']}</code> for <b>every user</b> until an operator releases it.</p><p><a href=\"@{${local.incident}?['incidentUrl']}\">Open the incident</a></p><p><b>Approve</b> engages it now. <b>Reject</b> engages nothing. <b>No answer within @{parameters('approvalTimeout')}</b> engages nothing and raises the 'Automatic containment failed' alert so an operator decides.</p>"
+                    }
+                  }
+                }
               }
-              Get_execution = {
+              # Only a listed approver's answer counts (an approval link can be forwarded).
+              Record_answer = {
+                type     = "SetVariable"
+                runAfter = { Send_approval_email = ["Succeeded"] }
+                inputs = {
+                  name  = "decision"
+                  value = "@{if(contains(parameters('approvers'), toLower(coalesce(body('Send_approval_email')?['UserEmailAddress'], ''))), coalesce(body('Send_approval_email')?['SelectedOption'], 'NoAnswer'), 'UnknownApprover')}"
+                }
+              }
+              Record_approver = {
+                type     = "SetVariable"
+                runAfter = { Record_answer = ["Succeeded"] }
+                inputs = {
+                  name  = "approver"
+                  value = "@{coalesce(body('Send_approval_email')?['UserEmailAddress'], '')}"
+                }
+              }
+              Record_no_answer = {
+                type     = "SetVariable"
+                runAfter = { Send_approval_email = ["TimedOut"] }
+                inputs   = { name = "decision", value = "NoAnswer" }
+              }
+              Record_approval_error = {
+                type     = "SetVariable"
+                runAfter = { Send_approval_email = ["Failed"] }
+                inputs   = { name = "decision", value = "ApprovalFailed" }
+              }
+            }
+            else = { actions = {} }
+          }
+          Approved = {
+            type     = "If"
+            runAfter = { Ask_approval = ["Succeeded", "Failed"] }
+            expression = {
+              or = [
+                { equals = ["@variables('decision')", "NotRequired"] },
+                { equals = ["@variables('decision')", "Approve"] },
+              ]
+            }
+            actions = {
+              # The job's current container (image set by deploy.yml, env from
+              # Terraform), so the execution only changes the arguments.
+              Get_job = {
                 type     = "Http"
-                runAfter = { Delay = ["Succeeded"] }
+                runAfter = {}
                 inputs = {
                   method         = "GET"
-                  uri            = "${local.arm}@{parameters('jobId')}/executions/@{body('Start_job')?['name']}?api-version=${local.jobs_api}"
+                  uri            = "${local.arm}@{parameters('jobId')}?api-version=${local.jobs_api}"
                   authentication = local.msi
                 }
               }
-              Set_status = {
-                type     = "SetVariable"
-                runAfter = { Get_execution = ["Succeeded"] }
+              Start_job = {
+                type     = "Http"
+                runAfter = { Get_job = ["Succeeded"] }
                 inputs = {
-                  name  = "status"
-                  value = "@{coalesce(body('Get_execution')?['properties']?['status'], 'Unknown')}"
+                  method         = "POST"
+                  uri            = "${local.arm}@{parameters('jobId')}/start?api-version=${local.jobs_api}"
+                  authentication = local.msi
+                  body = {
+                    containers = [
+                      "@setProperty(first(body('Get_job')?['properties']?['template']?['containers']), 'args', createArray('engage', outputs('Kill')?['scope'], outputs('Kill')?['target'], '--reason', concat('auto: Sentinel ', string(triggerBody()?['object']?['properties']?['title']), if(empty(variables('approver')), '', concat(' (approved by ', variables('approver'), ')'))), '--incident', concat('SENTINEL-', string(triggerBody()?['object']?['properties']?['incidentNumber'])), '--verify'))",
+                    ]
+                  }
+                }
+              }
+              Wait_for_execution = {
+                type       = "Until"
+                runAfter   = { Start_job = ["Succeeded"] }
+                expression = "@contains(createArray('Succeeded', 'Failed', 'Stopped', 'Degraded'), variables('status'))"
+                limit      = { count = 60, timeout = "PT20M" }
+                actions = {
+                  Delay = {
+                    type     = "Wait"
+                    runAfter = {}
+                    inputs   = { interval = { count = 15, unit = "Second" } }
+                  }
+                  Get_execution = {
+                    type     = "Http"
+                    runAfter = { Delay = ["Succeeded"] }
+                    inputs = {
+                      method         = "GET"
+                      uri            = "${local.arm}@{parameters('jobId')}/executions/@{body('Start_job')?['name']}?api-version=${local.jobs_api}"
+                      authentication = local.msi
+                    }
+                  }
+                  Set_status = {
+                    type     = "SetVariable"
+                    runAfter = { Get_execution = ["Succeeded"] }
+                    inputs = {
+                      name  = "status"
+                      value = "@{coalesce(body('Get_execution')?['properties']?['status'], 'Unknown')}"
+                    }
+                  }
                 }
               }
             }
+            else = { actions = {} }
           }
           # Runs whatever happened above: the analyst always sees the outcome.
           Comment_result = {
             type = "ApiConnection"
             runAfter = {
-              Wait_for_execution = ["Succeeded", "Failed", "TimedOut", "Skipped"]
+              Approved = ["Succeeded", "Failed", "TimedOut", "Skipped"]
             }
             inputs = {
               host   = local.sentinel_host
@@ -346,14 +460,21 @@ locals {
               path   = "/Incidents/Comment"
               body = {
                 incidentArmId = local.incident_id
-                message       = "<p><b>Automatic containment</b>: kill <code>@{outputs('Kill')?['scope']} @{outputs('Kill')?['target']}</code>. Kill-switch job execution <code>@{coalesce(body('Start_job')?['name'], 'not started')}</code>: <b>@{variables('status')}</b>.</p><p>Status: <code>python -m igm_kill_switch status</code>. A person releases the kill after root cause and approval: <code>python -m igm_kill_switch release @{outputs('Kill')?['scope']} '@{outputs('Kill')?['target']}' --verify</code>.</p>"
+                message       = "<p><b>Automatic containment</b>: kill <code>@{outputs('Kill')?['scope']} @{outputs('Kill')?['target']}</code>. Approval: <b>@{variables('decision')}</b>@{if(empty(variables('approver')), '', concat(' by ', variables('approver')))}. Kill-switch job execution <code>@{coalesce(body('Start_job')?['name'], 'not started')}</code>: <b>@{variables('status')}</b>.</p><p>Status: <code>python -m igm_kill_switch status</code>. A person releases the kill after root cause and approval: <code>python -m igm_kill_switch release @{outputs('Kill')?['scope']} '@{outputs('Kill')?['target']}' --verify</code>.</p>"
               }
             }
           }
           Fail_unless_succeeded = {
-            type       = "If"
-            runAfter   = { Comment_result = ["Succeeded", "Failed"] }
-            expression = { and = [{ not = { equals = ["@variables('status')", "Succeeded"] } }] }
+            type     = "If"
+            runAfter = { Comment_result = ["Succeeded", "Failed"] }
+            # A rejection is a person's decision, not a failure; anything
+            # else that did not end in a confirmed kill raises the alert.
+            expression = {
+              and = [
+                { not = { equals = ["@variables('status')", "Succeeded"] } },
+                { not = { equals = ["@variables('decision')", "Reject"] } },
+              ]
+            }
             actions = {
               Containment_failed = {
                 type     = "Terminate"
@@ -362,7 +483,7 @@ locals {
                   runStatus = "Failed"
                   runError = {
                     code    = "ContainmentFailed"
-                    message = "Kill-switch job status: @{variables('status')}"
+                    message = "Approval: @{variables('decision')}; kill-switch job status: @{variables('status')}"
                   }
                 }
               }
@@ -410,6 +531,27 @@ resource "azapi_resource" "sentinel_connection" {
   }
 }
 
+# The approval email. Office 365 Outlook has no managed identity option: after
+# the first apply an operator authorizes it once (portal: API connections ->
+# con-<prefix>-office365 -> Edit API connection -> Authorize -> Save) with the
+# mailbox that sends the approval emails (a shared or service mailbox, not a
+# person's). Unauthorized, approval fails closed: nothing is engaged.
+resource "azapi_resource" "office365_connection" {
+  type      = "Microsoft.Web/connections@2016-06-01"
+  name      = "con-${var.name_prefix}-office365"
+  location  = var.location
+  parent_id = data.azurerm_resource_group.rg.id
+  tags      = var.tags
+
+  schema_validation_enabled = false
+  body = {
+    properties = {
+      displayName = "Office 365 Outlook (kill-switch approval emails)"
+      api         = { id = local.office365_api }
+    }
+  }
+}
+
 resource "azapi_resource" "playbook" {
   type      = "Microsoft.Logic/workflows@2019-05-01"
   name      = "la-${var.name_prefix}-kill-switch"
@@ -436,10 +578,17 @@ resource "azapi_resource" "playbook" {
                 authentication = { type = "ManagedServiceIdentity" }
               }
             }
+            office365 = {
+              connectionId   = azapi_resource.office365_connection.id
+              connectionName = azapi_resource.office365_connection.name
+              id             = local.office365_api
+            }
           }
         }
-        killMap = { value = local.kill_map }
-        jobId   = { value = azurerm_container_app_job.kill_switch.id }
+        killMap         = { value = local.kill_map }
+        jobId           = { value = azurerm_container_app_job.kill_switch.id }
+        approvers       = { value = [for a in var.approvers : lower(a)] }
+        approvalTimeout = { value = var.approval_timeout }
       }
     }
   }
@@ -476,6 +625,13 @@ resource "azurerm_sentinel_automation_rule" "containment" {
     logic_app_id = azapi_resource.playbook.id
     tenant_id    = data.azurerm_client_config.current.tenant_id
   }
+
+  lifecycle {
+    precondition {
+      condition     = !var.approval_required || length(var.approvers) > 0
+      error_message = "kill_switch_approvers is empty: list the approvers before enabling automatic containment (or set kill_switch_auto_approval = false)."
+    }
+  }
 }
 
 # --- Evidence and a failed-containment alert ---
@@ -502,7 +658,7 @@ resource "azurerm_sentinel_alert_rule_scheduled" "containment_failed" {
   name                       = "${var.name_prefix}-kill-switch-automation-failed"
   log_analytics_workspace_id = var.sentinel_workspace_id
   display_name               = "IGM: Automatic containment failed"
-  description                = "The kill-switch playbook ran for an incident but the kill was not confirmed (job failed, timed out or never started). The component is NOT contained: engage the kill by hand (python -m igm_kill_switch engage ...) and check the playbook run history."
+  description                = "The kill-switch playbook ran for an incident but the kill was not confirmed: no approver answered in time, the approval email failed (Outlook connection not authorized or expired), the answer came from someone not listed, or the job failed, timed out or never started. The component is NOT contained: decide, engage the kill by hand if needed (python -m igm_kill_switch engage ...), and check the playbook run history and the incident comment."
   severity                   = "High"
   enabled                    = true
   query_frequency            = "PT5M"

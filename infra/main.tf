@@ -381,6 +381,9 @@ module "kill_switch_automation" {
   web_egress_min_blocks        = var.kill_switch_auto_web_egress_min_blocks
   web_egress_min_users         = var.kill_switch_auto_web_egress_min_users
   max_automatic_kills_per_hour = var.kill_switch_auto_max_per_hour
+  approval_required            = var.kill_switch_auto_approval
+  approvers                    = var.kill_switch_approvers
+  approval_timeout             = var.kill_switch_approval_timeout
 }
 
 # Unified Audit Envelope: one stored record per conversation turn
