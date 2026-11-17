@@ -132,5 +132,18 @@ output "access_targets" {
     storage_docs_id     = module.core.storage_docs_id
     frontend_storage_id = module.core.frontend_storage_id
     search_service_id   = module.search.search_service_id
+    # Automatic containment: who may write the kill state and start the job.
+    kill_switch_automation = {
+      named_value_id        = module.kill_switch.state_named_value_id
+      job_id                = module.kill_switch_automation.job_id
+      job_principal_id      = module.kill_switch_automation.job_principal_id
+      playbook_principal_id = module.kill_switch_automation.playbook_principal_id
+      sentinel_workspace_id = module.monitoring.sentinel_workspace_id
+    }
   })
+}
+
+output "kill_switch_job_name" {
+  description = "The kill-switch job started by the containment playbook."
+  value       = module.kill_switch_automation.job_name
 }

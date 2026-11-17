@@ -149,6 +149,11 @@ CURATOR_JOB = caj-$(NAME_PREFIX)-turn-curator
 MEMORY_JOB_DOCKERFILE = memory_job/Dockerfile
 MEMORY_JOB_REPO = jobs/memory-builder
 MEMORY_JOB = caj-$(NAME_PREFIX)-memory-builder
+# Kill-switch job (automatic containment, infra/modules/kill_switch_automation):
+# built from backend/. Repository matches kill_switch_job_image.
+KILL_SWITCH_JOB_DOCKERFILE = kill_switch/Dockerfile
+KILL_SWITCH_JOB_REPO = jobs/kill-switch
+KILL_SWITCH_JOB = caj-$(NAME_PREFIX)-kill-switch
 
 .PHONY: images
 images: ## Build backend images, the curator and the memory job locally (linux/amd64, as Container Apps runs) + frontend
@@ -159,6 +164,8 @@ images: ## Build backend images, the curator and the memory job locally (linux/a
 	docker build --platform linux/amd64 -t "$(REGISTRY)/$(CURATOR_REPO):$(TAG)" $(CURATOR_DIR)
 	docker build --platform linux/amd64 -f "$(BACKEND)/$(MEMORY_JOB_DOCKERFILE)" \
 		-t "$(REGISTRY)/$(MEMORY_JOB_REPO):$(TAG)" $(BACKEND)
+	docker build --platform linux/amd64 -f "$(BACKEND)/$(KILL_SWITCH_JOB_DOCKERFILE)" \
+		-t "$(REGISTRY)/$(KILL_SWITCH_JOB_REPO):$(TAG)" $(BACKEND)
 	docker build -t igmpilot-frontend:$(TAG) frontend
 
 .PHONY: push
@@ -169,6 +176,7 @@ push: ## Push locally built backend, curator and memory job images to the regist
 	done
 	docker push "$(REGISTRY)/$(CURATOR_REPO):$(TAG)"
 	docker push "$(REGISTRY)/$(MEMORY_JOB_REPO):$(TAG)"
+	docker push "$(REGISTRY)/$(KILL_SWITCH_JOB_REPO):$(TAG)"
 
 .PHONY: acr-build
 acr-build: ## Build + push backend, curator and memory job images in ACR (no local Docker): tags TAG and git SHA
@@ -184,10 +192,13 @@ acr-build: ## Build + push backend, curator and memory job images in ACR (no loc
 		$(CURATOR_DIR) || exit 1; \
 	az acr build --registry $(ACR_NAME) \
 		--image "$(MEMORY_JOB_REPO):$(TAG)" --image "$(MEMORY_JOB_REPO):$$sha" \
-		--file "$(BACKEND)/$(MEMORY_JOB_DOCKERFILE)" $(BACKEND)
+		--file "$(BACKEND)/$(MEMORY_JOB_DOCKERFILE)" $(BACKEND) || exit 1; \
+	az acr build --registry $(ACR_NAME) \
+		--image "$(KILL_SWITCH_JOB_REPO):$(TAG)" --image "$(KILL_SWITCH_JOB_REPO):$$sha" \
+		--file "$(BACKEND)/$(KILL_SWITCH_JOB_DOCKERFILE)" $(BACKEND)
 
 .PHONY: rollout
-rollout: ## Roll the container apps, the curator and the memory job to REGISTRY/<repo>:TAG
+rollout: ## Roll the container apps, the curator, the memory job and the kill-switch job to REGISTRY/<repo>:TAG
 	suffix="r$$(date +%m%d%H%M)"; \
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
@@ -198,7 +209,11 @@ rollout: ## Roll the container apps, the curator and the memory job to REGISTRY/
 	az containerapp job update -n "$(CURATOR_JOB)" -g $(RESOURCE_GROUP) \
 		--image "$(REGISTRY)/$(CURATOR_REPO):$(TAG)" --query name -o tsv || exit 1; \
 	az containerapp job update -n "$(MEMORY_JOB)" -g $(RESOURCE_GROUP) \
-		--image "$(REGISTRY)/$(MEMORY_JOB_REPO):$(TAG)" --query name -o tsv
+		--image "$(REGISTRY)/$(MEMORY_JOB_REPO):$(TAG)" --query name -o tsv || exit 1; \
+	if az containerapp job show -n "$(KILL_SWITCH_JOB)" -g $(RESOURCE_GROUP) --query name -o tsv >/dev/null 2>&1; then \
+		az containerapp job update -n "$(KILL_SWITCH_JOB)" -g $(RESOURCE_GROUP) \
+			--image "$(REGISTRY)/$(KILL_SWITCH_JOB_REPO):$(TAG)" --query name -o tsv; \
+	fi
 
 .PHONY: min-replicas
 min-replicas: ## Keep 1 replica of each specialist (they pull from Service Bus; terraform apply resets to 0)

@@ -230,6 +230,11 @@ output "fragment_name" {
   value       = azurerm_api_management_policy_fragment.kill_switch.name
 }
 
+output "state_named_value_id" {
+  description = "The kill-switch-state named value (scope of the kill switch writer role, infra/access)."
+  value       = azurerm_api_management_named_value.state.id
+}
+
 output "state_url" {
   description = "KILL_SWITCH_STATE_URL for the services."
   value       = "${trimsuffix(var.apim_gateway_url, "/")}/governance/kill-switch"

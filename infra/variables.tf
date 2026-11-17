@@ -297,3 +297,35 @@ variable "entra_owner_ids" {
   type        = list(string)
   description = "Owners of the Entra groups and service principals this configuration creates: the operators and the CI apply identity (object IDs). Explicit, so a CI run never makes itself the only owner. Set in env/<stage>/stage.tfvars; the CI apply identity's ID comes from infra/access (output github_object_ids.apply)."
 }
+
+# --- Automatic containment (modules/kill_switch_automation) ---
+
+variable "kill_switch_job_image" {
+  type        = string
+  description = "Container image of the kill-switch job (backend/kill_switch/Dockerfile)."
+  default     = "crigmpilot.azurecr.io/jobs/kill-switch:latest"
+}
+
+variable "kill_switch_automation_enabled" {
+  type        = bool
+  description = "Create the Sentinel automation rule that runs the containment playbook. Set after `make access-apply` has granted its roles."
+  default     = false
+}
+
+variable "kill_switch_auto_web_egress_min_blocks" {
+  type        = number
+  description = "Outbound-check blocks within 15 minutes that trigger automatic containment of web search."
+  default     = 5
+}
+
+variable "kill_switch_auto_web_egress_min_users" {
+  type        = number
+  description = "Distinct users among those blocks (a single user is a user problem, not a component one)."
+  default     = 2
+}
+
+variable "kill_switch_auto_max_per_hour" {
+  type        = number
+  description = "Most automatic kills the job engages per hour; beyond that it refuses and an operator decides."
+  default     = 3
+}

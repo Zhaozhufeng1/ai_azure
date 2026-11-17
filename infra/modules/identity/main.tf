@@ -8,6 +8,8 @@ variable "mcp_principal_id" { type = string }
 variable "memory_job_principal_id" { type = string }
 # The doc ingestion Function's managed identity (doc_ingest module).
 variable "doc_ingest_principal_id" { type = string }
+# The kill-switch job's managed identity (kill_switch_automation module).
+variable "kill_switch_job_principal_id" { type = string }
 variable "openai_account_id" { type = string }
 variable "search_service_id" { type = string }
 variable "search_index_name" { type = string }
@@ -153,6 +155,14 @@ resource "azuread_application_app_role" "kill_switch_reader" {
 resource "azuread_app_role_assignment" "mcp_kill_switch_reader" {
   app_role_id         = azuread_application_app_role.kill_switch_reader.role_id
   principal_object_id = var.mcp_principal_id
+  resource_object_id  = azuread_service_principal.agents.object_id
+}
+
+# The kill-switch job (automatic containment) reads the state to verify the
+# kill it engaged. Writing the state is granted in infra/access, not here.
+resource "azuread_app_role_assignment" "kill_switch_job_reader" {
+  app_role_id         = azuread_application_app_role.kill_switch_reader.role_id
+  principal_object_id = var.kill_switch_job_principal_id
   resource_object_id  = azuread_service_principal.agents.object_id
 }
 
