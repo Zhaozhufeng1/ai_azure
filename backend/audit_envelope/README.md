@@ -298,8 +298,10 @@ API rejects `TimeGenerated` values more than 2 days old, so backfill is limited 
 The image ([`curator/Dockerfile`](curator/Dockerfile)): `python:3.11-slim`, the three packages
 of [`requirements.txt`](curator/requirements.txt) (`azure-identity`, `azure-monitor-query`,
 `azure-monitor-ingestion`), `curator.py`, run as `nobody`. It is built from this folder only,
-as `audit/turn-curator` in `crigmpilot` (`make acr-build`); `make rollout` points the job at the
-new tag. Terraform's default image is `crigmpilot.azurecr.io/audit/turn-curator:latest`.
+as `audit/turn-curator` in `crigmpilot`: by CD (`deploy.yml` with `agents`, which also points
+the job at the commit's tag) or by hand (`make acr-build`, then `make rollout` points the job at
+the new tag). Terraform creates the job with `crigmpilot.azurecr.io/audit/turn-curator:latest`
+and then ignores its image, so an apply never resets what was deployed.
 
 ## Layout
 
