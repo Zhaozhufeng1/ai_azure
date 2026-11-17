@@ -8,7 +8,7 @@ Steps:
      carries the Agent app role: yours via `az login` if you are listed in
      the Terraform `ingestion_user_ids`, or the GitHub deploy identity's).
   3. Create/update the documents index (SEARCH_INDEX_NAME) from its own copy of
-     the doc_index_schema.json template.
+     the shared definition (igm_shared.doc_index).
   4. Upload documents with their security-trimming `group_ids`.
   5. Upload documents to Azure Blob Storage (for MCP server document retrieval).
 
@@ -23,7 +23,7 @@ Usage:
   python ingest_local.py --verify   # read-only: check the index has documents
 
 DOCUMENT_GROUP_IDS is a JSON map of manifest group name -> Entra group object
-ID (`terraform output -raw document_group_ids`; `make ingest` sets it). Tokens
+ID (`terraform output -raw document_group_ids`; `make ingest_local` sets it). Tokens
 carry object IDs, so an unmapped name would match no user: ingestion stops
 unless --allow-unmapped-groups.
 """
@@ -34,7 +34,6 @@ import argparse
 import asyncio
 import json
 import os
-import re
 import sys
 from pathlib import Path
 from urllib.parse import quote
@@ -45,9 +44,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 
 from igm_shared.aoai_client import AoaiClient  # noqa: E402
 from igm_shared.config import get_settings  # noqa: E402
+from igm_shared.doc_index import SEARCH_API_VERSION as API_VERSION  # noqa: E402
+from igm_shared.doc_index import IndexNameError, vector_dimensions  # noqa: E402
+from igm_shared.doc_index import create_index as _create_index  # noqa: E402
+from igm_shared.doc_index import index_name as doc_index_name  # noqa: E402
 
 HERE = Path(__file__).parent
-API_VERSION = "2024-07-01"
 MANIFEST = HERE / "sample_docs" / "manifest.json"
 # ACL value for documents every signed-in user may read (not an Entra group).
 PUBLIC_GROUP = "public"
@@ -110,13 +112,6 @@ def load_manifest(allow_unmapped_groups: bool = False) -> list[dict]:
     return manifest
 
 
-def _vector_dimensions() -> int:
-    """Dimensions of `contentVector` in doc_index_schema.json (must match the embedding model)."""
-    schema = json.loads((HERE / "doc_index_schema.json").read_text())
-    field = next(f for f in schema["fields"] if f["name"] == "contentVector")
-    return int(field["dimensions"])
-
-
 def _headers() -> dict[str, str]:
     """Search auth headers: API key if configured, otherwise an Entra token."""
     s = get_settings()
@@ -131,57 +126,10 @@ def _headers() -> dict[str, str]:
     return headers
 
 
-DOC_SCHEMA = "doc_index_schema.json"
-
-# Azure AI Search index names: lowercase letters, digits and dashes, starting
-# and ending with a letter or digit, no "--", at most 128 characters.
-_INDEX_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9]|-(?!-)){0,126}[a-z0-9]$|^[a-z0-9]$")
-
-
-class IndexNameError(ValueError):
-    """An index name Azure would reject."""
-
-
-def index_schema(name: str) -> dict:
-    """The definition of documents index `name`: a fresh copy of the template.
-
-    doc_index_schema.json is a template: read again for every index, only the
-    copy's "name" set, so each index has its own definition (same fields).
-    """
-    schema_path = HERE / DOC_SCHEMA
-    if not schema_path.exists():
-        print(f"Error: Schema file not found at {schema_path}")
-        sys.exit(1)
-    schema = json.loads(schema_path.read_text())
-    schema["name"] = name
-    return schema
-
-
-def doc_index_name(name: str) -> str:
-    """`name`, checked before any request (a typo touches no index)."""
-    name = name.strip()
-    if not _INDEX_NAME.match(name):
-        raise IndexNameError(
-            f"Invalid index name {name!r} "
-            "(lowercase letters, digits and single dashes; at most 128 characters)"
-        )
-    return name
-
-
 async def create_index(name: str | None = None) -> None:
     """Create or update the documents index `name` (default SEARCH_INDEX_NAME)."""
     s = get_settings()
-    name = doc_index_name(name or s.search_index)
-    url = f"{s.search_endpoint}/indexes/{name}?api-version={API_VERSION}"
-    async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.put(url, json=index_schema(name), headers=_headers())
-        if resp.status_code == 201:
-            print(f"Index '{name}' created.")
-        elif resp.status_code == 204:
-            print(f"Index '{name}' updated.")
-        else:
-            print(f"Index operation returned {resp.status_code}: {resp.text}")
-            resp.raise_for_status()
+    await _create_index(s.search_endpoint, name or s.search_index, _headers())
 
 
 async def upload_to_blob_storage(allow_unmapped_groups: bool = False) -> None:
@@ -270,7 +218,7 @@ async def upload_documents(
         token = ""
         print(f"  Warning: could not get a token for APIM ({exc}); embeddings will fail.")
     llm = AoaiClient(bearer_token=token)
-    dimensions = _vector_dimensions()
+    dimensions = vector_dimensions()
     missing: list[str] = []
 
     docs = []
@@ -293,7 +241,7 @@ async def upload_documents(
         if vector is not None and len(vector) != dimensions:
             print(
                 f"    Embedding has {len(vector)} dimensions but the index expects {dimensions}: "
-                f"check AOAI_EMBEDDING_DEPLOYMENT and doc_index_schema.json."
+                f"check AOAI_EMBEDDING_DEPLOYMENT and igm_shared/data/doc_index_schema.json."
             )
             vector = None
         if vector is None:
@@ -305,9 +253,8 @@ async def upload_documents(
             "title": entry["title"],
             "content": content,
             "group_ids": entry["group_ids"],
-            # The blob it is uploaded as (upload_to_blob_storage): the event-driven
-            # ingestion (backend/ingest_docs) finds the document by it when the
-            # blob is deleted.
+            # The blob it is uploaded as (upload_to_blob_storage): a delete finds
+            # a blob's documents by it (igm_shared/data/doc_index_schema.json).
             "source_blob": entry["path"],
         }
         if vector:

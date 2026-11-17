@@ -5,17 +5,16 @@ control (`group_ids`). It also uploads the same documents to Blob Storage for th
 `storage_docs` tool. The HR specialist answers only from this index (through the MCP `ai_search`
 tool), so **until ingestion has run, HR questions fail** (Phase 6 checks 6.10 and 6.14).
 
-This is the operators' path, from the repo. Documents uploaded to the `hr-docs` container are
-also indexed automatically, one blob event at a time, by the Azure Function in
-[`backend/ingest_docs`](../ingest_docs/README.md). The two share no code, only this index
-definition.
+This is the operators' path, from the repo. It does not depend on the event-driven path
+([`backend/ingest_docs`](../ingest_docs/README.md), an Azure Function), nor that one on this:
+their only contract is the documents index definition, `igm_shared.doc_index`
+([`../shared/igm_shared/data/doc_index_schema.json`](../shared/igm_shared/data/doc_index_schema.json)).
 
 ## Contents
 
 | File | Purpose |
 | --- | --- |
 | [`ingest_local.py`](ingest_local.py) | The pipeline (CLI, below). |
-| [`doc_index_schema.json`](doc_index_schema.json) | Documents index template (each index gets its own copy, `name` set to `SEARCH_INDEX_NAME` or `--doc-index`). |
 | [`sample_docs/manifest.json`](sample_docs/manifest.json) | One entry per document: `id`, `title`, `path`, `group_ids`. |
 | `sample_docs/handbook/`, `policies/`, `confidential/` | Four short Markdown HR documents. |
 | [`requirements.txt`](requirements.txt) | `httpx`, `pydantic`, `azure-identity`, `azure-search-documents`, `azure-storage-blob`. `ingest_local.py` also imports `igm_shared` (it adds `../shared` to `sys.path`) for `AoaiClient` and `Settings`. Importing it loads the whole package (`igm_shared/__init__.py` imports `agent_app`, `message_bus`, ...), so the shared library's dependencies **and the kill switch package `igm_kill_switch`** must be installed too (`make install`, or `pip install -e ../shared -e ../kill_switch`); otherwise the run stops with `ModuleNotFoundError`. |
@@ -23,7 +22,7 @@ definition.
 ## What `ingest_local.py` does
 
 ```
-1. create_index           doc_index_schema.json ──► AI Search   PUT /indexes/hr-docs
+1. create_index           igm_shared.doc_index ──► AI Search    PUT /indexes/hr-docs
                                                                 (direct: Entra token or api-key)
 2. upload_documents       load_manifest: manifest.json + DOCUMENT_GROUP_IDS
                             group names ──► object IDs ("public" kept; unmapped ──► exit 1)
@@ -49,7 +48,8 @@ Steps 2 and 3 first load the manifest and resolve its group names to Entra objec
 uploaded.
 
 1. **Create/update the index** (`create_index`): `PUT {SEARCH_ENDPOINT}/indexes/{SEARCH_INDEX_NAME}?api-version=2024-07-01`
-   with its own copy of `doc_index_schema.json`. Prints `created` (201) or `updated` (204).
+   with its own copy of the shared definition (`igm_shared.doc_index.create_index`). Prints
+   `created` (201) or `updated` (204).
 2. **Upload documents** (`upload_documents`): for each manifest entry, read the file, request an
    embedding through APIM (`AoaiClient.embed`, deployment `AOAI_EMBEDDING_DEPLOYMENT`), and upload
    `{"@search.action": "mergeOrUpload", "id", "title", "content", "group_ids", "source_blob", "contentVector"}`
@@ -67,11 +67,11 @@ uploaded.
    - Kill switch: APIM `/openai` refuses a call with 503 while a global kill or a kill of the
      model (`text-embedding-3-small`) is engaged; the embedding then counts as failed. In
      process, `AoaiClient.embed` checks the same kill switch only if `KILL_SWITCH_STATE_URL` is set
-     in your environment (`make ingest` does not set it), and with no `AGENT_ROLE` only global and
+     in your environment (`make ingest_local` does not set it), and with no `AGENT_ROLE` only global and
      model kills apply. If you set it, also set `KILL_SWITCH_TOKEN_SCOPE`
      (`api://igm-pilot-agents/.default`), or the state cannot be read and every embedding is
      refused (fail closed).
-   - Each vector must have as many dimensions as `contentVector` in `doc_index_schema.json` (1536);
+   - Each vector must have as many dimensions as `contentVector` in the shared definition (1536);
      a mismatch is reported (check `AOAI_EMBEDDING_DEPLOYMENT`) and treated as a missing embedding.
    - Documents without an embedding are still uploaded (keyword search works), but the run then
      **exits 1** listing them, unless `--allow-missing-embeddings` is given.
@@ -109,11 +109,11 @@ Run from `backend/ingestion_local` (the Makefile does `cd backend/ingestion_loca
 `--create-index` and `--all` create the documents index `SEARCH_INDEX_NAME` (default `hr-docs`).
 `--doc-index NAME` creates or updates only the documents index `NAME` (the name is checked first:
 lowercase letters, digits and single dashes, at most 128 characters) and exits; it is not
-combinable with `--all`/`--create-index`. From the repo root: `make doc-index DOC_INDEX=<name>`
-(required, no default).
+combinable with `--all`/`--create-index`. `make doc-index DOC_INDEX=<name>` (required, no
+default) does the same without this folder: `python -m igm_shared.doc_index NAME`.
 
-`doc_index_schema.json` is a template: each index gets its own copy, read from the file for that
-index, with only `name` set (`index_schema`).
+The schema is a template: each index gets its own copy, read from the file for that index,
+with only `name` set (`igm_shared.doc_index.index_schema`).
 
 **Documents only.** Ingestion never creates or writes a long-term memory index: that is the memory
 job ([`../memory_job/`](../memory_job/README.md): `make memory-index` creates the index, a scheduled
@@ -123,7 +123,7 @@ Add `--allow-missing-embeddings` to accept documents without vectors (keyword se
 instead of failing. Add `--allow-unmapped-groups` to upload manifest group names that
 `DOCUMENT_GROUP_IDS` does not map (local dev only: a name matches no real user).
 
-`make ingest` installs `requirements.txt` (not `igm_shared` or `igm_kill_switch`: run
+`make ingest_local` installs `requirements.txt` (not `igm_shared` or `igm_kill_switch`: run
 `make install` once first), then runs `python ingest_local.py --all` with
 `SEARCH_ENDPOINT`, `APIM_BASE_URL`, `STORAGE_DOCS_ENDPOINT` and `DOCUMENT_GROUP_IDS` taken from
 the Terraform outputs (`search_endpoint`, `apim_gateway_url`,
@@ -133,6 +133,9 @@ read-only and is what `scripts/test.sh` check 6.10 runs.
 
 ## Index schema
 
+Defined once in [`igm_shared/data/doc_index_schema.json`](../shared/igm_shared/data/doc_index_schema.json)
+and read through `igm_shared.doc_index` (test-plan 3.15):
+
 | Field | Type | Attributes |
 | --- | --- | --- |
 | `id` | `Edm.String` | key, filterable |
@@ -140,7 +143,7 @@ read-only and is what `scripts/test.sh` check 6.10 runs.
 | `content` | `Edm.String` | searchable |
 | `group_ids` | `Collection(Edm.String)` | filterable, retrievable (ACL) |
 | `contentVector` | `Collection(Edm.Single)` | searchable, 1536 dimensions (`text-embedding-3-small`), profile `default-profile` (HNSW `hnsw-algo`) |
-| `source_blob` | `Edm.String` | filterable, retrievable: the name of the blob the document came from, within `hr-docs` (e.g. `policies/pto-policy.md`); the event-driven ingestion deletes by it when the blob is deleted |
+| `source_blob` | `Edm.String` | filterable, retrievable: the name of the blob the document came from, within `hr-docs` (e.g. `policies/pto-policy.md`); a blob's documents are found (and deleted) by it |
 
 The vector size of an existing index field cannot be changed: if an index was created with a
 different size, delete it (or use a new `SEARCH_INDEX_NAME`) before `--create-index`.
@@ -175,12 +178,12 @@ Membership is managed by the access configuration (`infra/access`; `document_gro
 members added in the portal are removed on the next `make access-apply`. A user's token picks up
 a new group at their next sign-in (new token). To add an ACL group: add it to `document_groups`
 (platform configuration), `make tf-plan` and `make tf-apply`, add its members and
-`make access-plan` / `make access-apply`, use its key in the manifest, then `make ingest`. These
+`make access-plan` / `make access-apply`, use its key in the manifest, then `make ingest_local`. These
 groups grant document access only, unlike `azure_ad_groups` (Contributor).
 
 ## Prerequisites
 
-Environment (exported, or filled from Terraform outputs by `make ingest`; see
+Environment (exported, or filled from Terraform outputs by `make ingest_local`; see
 [`../../.env.example`](../../.env.example)):
 
 | Variable | Needed for |
@@ -217,7 +220,7 @@ From the repository root (settings from the Terraform outputs of `STAGE`, defaul
 state):
 
 ```bash
-make ingest
+make ingest_local
 ```
 
 Or by hand:

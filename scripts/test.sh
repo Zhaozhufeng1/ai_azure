@@ -1158,9 +1158,8 @@ phase2() {
 #                                   (DOCUMENT_GROUP_IDS): public kept,
 #                                   unmapped names fail, non-map rejected,
 #                                   shipped sample manifest resolves;
-#                                   documents index only (--doc-index name
-#                                   checked, own schema copy per index; no
-#                                   memory index: that is the memory job)
+#                                   no schema copy in the folder (3.15), no
+#                                   memory index: that is the memory job
 #   3.12 test_task_store.py       — asynchronous requests' task state: save,
 #                                   load, update, owner and status kept,
 #                                   long answers clipped, stale detection,
@@ -1178,6 +1177,11 @@ phase2() {
 #                                   and order-independent, ACL fails closed,
 #                                   transient errors raised for a retry,
 #                                   APIM /blob and /search requests
+#   3.15 test_doc_index.py        — the documents index definition
+#                                   (igm_shared.doc_index), the only
+#                                   contract between the two ingestion
+#                                   folders: fields, vector size, own copy
+#                                   per index, index names, create/update
 # ---------------------------------------------------------------------------
 
 phase3() {
@@ -1206,7 +1210,7 @@ phase3() {
     check "3.10 Observability: redaction, security events, metrics, user-token auth (20 tests)" \
         python3 -m pytest backend/tests/test_observability.py -v --tb=short
 
-    check "3.11 Ingestion: group names -> object IDs, documents index (19 tests)" \
+    check "3.11 Ingestion: group names -> object IDs, documents index (11 tests)" \
         python3 -m pytest backend/tests/test_ingestion_local.py -v --tb=short
 
     check "3.12 Task store: asynchronous request state (7 tests)" \
@@ -1215,8 +1219,11 @@ phase3() {
     check "3.13 APIM outbound facade policy (6 tests)" \
         python3 -m pytest backend/tests/test_apim_outbound_policy.py -v --tb=short
 
-    check "3.14 Event-driven doc ingestion: blob event -> documents index (38 tests)" \
+    check "3.14 Event-driven doc ingestion: blob event -> documents index (37 tests)" \
         python3 -m pytest backend/tests/test_ingest_docs.py -v --tb=short
+
+    check "3.15 Documents index definition, shared by both ingestion paths (20 tests)" \
+        python3 -m pytest backend/tests/test_doc_index.py -v --tb=short
 
     summary "Phase 3"
 }
@@ -1499,7 +1506,7 @@ phase6() {
     # 6.10 Ingestion pipeline
     # Read-only: checks the index exists and has documents. Requires
     # `az login` with Search Index Data Reader (or SEARCH_API_KEY).
-    # Populate the index first with `make ingest`.
+    # Populate the index first with `make ingest_local`.
     check "6.10 Ingestion index populated" \
         python3 backend/ingestion_local/ingest_local.py --verify
 

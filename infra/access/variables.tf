@@ -61,7 +61,7 @@ variable "github_repository_variables" {
 
 variable "operator_ids" {
   type        = list(string)
-  description = "Operators (user object IDs): owners of the Entra objects, Key Vault Crypto Officer, and the data-plane roles for `make ingest` and `make deploy-frontend`. Required, so a missing members file fails instead of removing everyone."
+  description = "Operators (user object IDs): owners of the Entra objects, Key Vault Crypto Officer, and the data-plane roles for `make ingest_local` and `make deploy-frontend`. Required, so a missing members file fails instead of removing everyone."
 
   validation {
     condition     = length(var.operator_ids) > 0
@@ -90,5 +90,5 @@ variable "env_group_members" {
 variable "ingestion_user_ids" {
   type        = list(string)
   default     = []
-  description = "Users given the Agent role to call APIM /openai directly (`make ingest`)."
+  description = "Users given the Agent role to call APIM /openai directly (`make ingest_local`)."
 }

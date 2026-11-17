@@ -1,7 +1,7 @@
 # --- Document access groups (HR document ACLs) ---
 # The ingestion manifest tags each document with group names (hr-admins,
 # people-managers); user tokens carry Entra group object IDs. These groups are
-# what those names mean: `make ingest` maps names to IDs with the
+# what those names mean: `make ingest_local` maps names to IDs with the
 # document_group_ids output, and AI Search / Blob ACLs store the IDs.
 #
 # Separate from azure_ad_groups (main.tf), which grant Contributor on the

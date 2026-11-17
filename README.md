@@ -652,14 +652,15 @@ Backfill a window with `python curator.py --start … --end …` in `backend/aud
 | Path | Purpose | Docs |
 |---|---|---|
 | `backend/` | All Python services (one shared library, three agents, MCP server, ingestion, kill switch, audit envelope curator, tests) | [`backend/README.md`](backend/README.md) |
-| `backend/shared/igm_shared/` | Shared library: `config`, `auth`, `azure_auth`, `a2a`, `agent_app`, `task_intake` (`submit_task`, `InboxWorker`), `task_store` (task state in Table Storage, in-process without `TASK_STORE_ENDPOINT`), `aoai_client`, `mcp_client`, `message_bus`, `obo`, `task_token`, `delegation`, `content_safety`, `rate_limiter`, `telemetry`, `turn_context`, `redaction`, `key_vault` | [`backend/README.md`](backend/README.md) |
+| `backend/shared/igm_shared/` | Shared library: `config`, `auth`, `azure_auth`, `a2a`, `agent_app`, `task_intake` (`submit_task`, `InboxWorker`), `task_store` (task state in Table Storage, in-process without `TASK_STORE_ENDPOINT`), `aoai_client`, `mcp_client`, `message_bus`, `obo`, `task_token`, `delegation`, `content_safety`, `rate_limiter`, `telemetry`, `turn_context`, `redaction`, `key_vault`, `doc_index` (the documents index definition, shared by both ingestion paths) | [`backend/README.md`](backend/README.md) |
 | `backend/kill_switch/` | Package `igm_kill_switch` (state model, enforcer, guards, APIM controller, agent manifest) and its CLI `python -m igm_kill_switch`; installed into every image | [`backend/kill_switch/README.md`](backend/kill_switch/README.md) |
 | `backend/audit_envelope/` | Turn-envelope curator (`curator/`, own Dockerfile, image `audit/turn-curator`), envelope JSON Schema, `scripts/run_kql.py` | [`backend/audit_envelope/README.md`](backend/audit_envelope/README.md) |
 | `backend/agents/supervisor/` | Accepts requests (`202`), then in its inbox worker routes, seals tokens, fans out over Service Bus, aggregates and stores the answer | [`backend/README.md`](backend/README.md) |
 | `backend/agents/specialist_hr/` | Service Bus worker: answers from AI Search (group-trimmed) via MCP `ai_search` | [`backend/README.md`](backend/README.md) |
 | `backend/agents/specialist_research/` | Service Bus worker: answers from the web via MCP `web_search` (Grounding with Bing Search) | [`backend/README.md`](backend/README.md) |
 | `backend/mcp_server/` | MCP tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs` | [`backend/mcp_server/README.md`](backend/mcp_server/README.md) |
-| `backend/ingestion_local/` | AI Search index schema, HR sample corpus, `ingest_local.py` | [`backend/ingestion_local/README.md`](backend/ingestion_local/README.md) |
+| `backend/ingestion_local/` | Operators' ingestion: HR sample corpus, `ingest_local.py` | [`backend/ingestion_local/README.md`](backend/ingestion_local/README.md) |
+| `backend/ingest_docs/` | Event-driven ingestion: Azure Function, one blob event → the documents index | [`backend/ingest_docs/README.md`](backend/ingest_docs/README.md) |
 | `backend/tests/` | Pytest suite (464 tests): 298 for the services (phases 2–4: 109, 113, 76), 129 in `kill_switch/` (Phase 7), 37 in `audit_envelope/` (Phase 8) | [`test-plan.md`](test-plan.md) |
 | `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` serve it in Docker Compose only (Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
 | `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`); `access_migration.tf` (one-off `removed` blocks, delete once `infra/access` has imported the objects) | [`infra/README.md`](infra/README.md) |
@@ -791,7 +792,7 @@ Common `make` targets (`make help` lists all):
 | `make check` | `compile` + `frontend-build` + `tf-validate` |
 | `make up` / `make down` | Start / stop the local stack (backend + nginx SPA on `5173`) |
 | `make dev-frontend` | Vite dev server |
-| `make ingest` | `ingest_local.py --all`: create index, upload documents (with embeddings) and blobs; settings (including `DOCUMENT_GROUP_IDS`) from Terraform outputs unless set. You must be in `ingestion_user_ids` (`Agent` app role) and `operator_ids` (data roles) |
+| `make ingest_local` | `ingest_local.py --all`: create index, upload documents (with embeddings) and blobs; settings (including `DOCUMENT_GROUP_IDS`) from Terraform outputs unless set. You must be in `ingestion_user_ids` (`Agent` app role) and `operator_ids` (data roles) |
 | `make fmt` / `make tf-validate` | Terraform format; validate (`init -backend=false`) |
 | `make tf-init` / `make tf-plan` / `make tf-apply` | For `STAGE` (default `dev`): `init` against the stage's remote state (`env/<stage>/backend.hcl`); plan from `env/<stage>/stage.tfvars`, saved to `infra/env/<stage>/<stage>.tfplan`; apply that saved plan. `TF_DATA_DIR=.terraform-<stage>` is exported for every target |
 | `make access-init` / `make access-plan` / `make access-apply` | The same for the access configuration (`infra/access`, operators only): `access-plan` needs `env/<stage>/members.tfvars` and `GITHUB_TOKEN`, and saves `<stage>-access.tfplan` |
@@ -820,7 +821,7 @@ make tf-plan                                      # review it
 make tf-apply                                     # applies exactly that plan
 make access-plan access-apply                     # first deploy, or after a people change
 make acr-build rollout deploy-frontend
-make ingest                                       # first deploy, or after document changes
+make ingest_local                                 # first deploy, or after document changes
 ./scripts/test.sh phase6
 AUDIT_ENVELOPE_WAIT=1 ./scripts/test.sh phase8
 ```
@@ -880,7 +881,7 @@ make access-apply
   after the platform apply. One-off for the existing dev stage: `infra/access_migration.tf`
   (`removed` blocks) and the gitignored `infra/access/imports_migration.tf` (imports) moved these
   objects over without recreating them; delete both once applied.
-- To run `make ingest` yourself, add your object ID to `ingestion_user_ids` (gives you the `Agent`
+- To run `make ingest_local` yourself, add your object ID to `ingestion_user_ids` (gives you the `Agent`
   app role for `/openai`), `make access-apply`, then sign in again (`az login`).
 - The first apply may fail creating the Key Vault task-token keys (one per agent,
   `task-token-supervisor` included) with 403: the *Key Vault Crypto Officer* role (from
@@ -896,7 +897,7 @@ make access-apply
   `preauthorize_azure_cli` (default `true`: lets `az account get-access-token --resource
   api://igm-pilot-agents` return a user token for testing), `cost_alert_emails`,
   `frontend_redirect_uris`. See [`infra/README.md`](infra/README.md).
-- The access configuration gives each operator (`operator_ids`) the roles `make ingest` needs
+- The access configuration gives each operator (`operator_ids`) the roles `make ingest_local` needs
   (Storage Blob Data Contributor on the docs account, Search Service Contributor and Search Index
   Data Contributor); the `Agent` app role for its embeddings comes from `ingestion_user_ids`.
 - Terraform keeps every agent at `min_replicas = 1` (see step 4); MCP stays at 0.
@@ -1042,7 +1043,7 @@ through the Front Door URL
 ### 6. Load the search index and verify
 
 ```bash
-make ingest                                       # create hr-docs, embed and upload documents
+make ingest_local                                 # create hr-docs, embed and upload documents
 
 export AGENT_TOKEN=$(az account get-access-token \
   --resource api://igm-pilot-agents \
@@ -1052,7 +1053,7 @@ export AGENT_TOKEN=$(az account get-access-token \
 make kill-switch-status                           # expect no kills engaged
 ```
 
-`make ingest` stores the object IDs of the Terraform-managed document groups
+`make ingest_local` stores the object IDs of the Terraform-managed document groups
 (`document_group_ids` output) in each document's `group_ids`; an unmapped group name stops it.
 `test.sh` gets the same Azure CLI token itself when `AGENT_TOKEN` is unset; get a fresh one after
 group membership changes. The checks that ask a question submit it and poll for the answer, as
@@ -1195,13 +1196,13 @@ request into `main`.
 | The chatbot shows no answer right after a deploy | SPA and images out of step: an SPA built before the asynchronous intake expects the answer in the `POST` response and doesn't poll | Deploy Terraform, images and the SPA together |
 | An agent or MCP call through a facade gets 403 | The caller's client ID is not in that facade's allow-list (`infra/apim_outbound.tf`), or the token's audience doesn't match the backend | Add the caller to the facade in `apim_outbound.tf` and apply; call with a token for the backend's own audience |
 | Storage `KeyBasedAuthenticationNotPermitted`, or Storage Explorer / SAS fails | Shared key access is disabled on every storage account | Use Entra sign-in (`--auth-mode login`, Storage Explorer with Entra) and a data role |
-| Specialist error mentions a Search 404 | Index `hr-docs` not created | `make ingest` |
+| Specialist error mentions a Search 404 | Index `hr-docs` not created | `make ingest_local` |
 | "… because you lack permission or access to the <assistant>", with a `delegation_denied` security event | Caller not in the specialist's user group, or a token issued before they were added | Add them to `agent_user_group_members` and `make access-apply`; sign in again (or `unset AGENT_TOKEN`) for a token with the new groups |
-| HR answers miss restricted documents for a group member | Same stale-token issue, or documents ingested before the groups existed | New token; re-run `make ingest` |
+| HR answers miss restricted documents for a group member | Same stale-token issue, or documents ingested before the groups existed | New token; re-run `make ingest_local` |
 | App still runs old code after a rollout | Image not rebuilt, or pushed to the wrong name (zsh `:l`) | Check `lastUpdateTime` of `:latest`; rebuild with `"${1}:latest"`; roll out with a new suffix |
 | `/openai` 400 `Unsupported parameter: 'max_tokens'` | GPT-5-family models reject `max_tokens` and non-default `temperature` | Don't pass them (use `max_completion_tokens` only with enough headroom for reasoning tokens) |
 | `/openai` 403 for an agent (supervisor or specialist) | Missing `Agent` app role for its managed identity | Re-run `terraform apply` (assignment `agent_role`) |
-| `/openai` 403 with a user token (`AGENT_TOKEN`, `curl`) | Expected: only the `Agent` app role is admitted; users reach the LLM through the agents | For `make ingest`, add yourself to `ingestion_user_ids`, `make access-apply`, `az login` again |
+| `/openai` 403 with a user token (`AGENT_TOKEN`, `curl`) | Expected: only the `Agent` app role is admitted; users reach the LLM through the agents | For `make ingest_local`, add yourself to `ingestion_user_ids`, `make access-apply`, `az login` again |
 | Sign-in or `az account get-access-token --resource api://igm-pilot-agents` fails with `AADSTS50105` | The agents app requires assignment and the user is not assigned (no `User` or `Agent` role) | Add them to `agent_user_group_members` (or `ingestion_user_ids`) and `make access-apply` |
 | `make access-plan` stops: `members.tfvars not found` or `GITHUB_TOKEN not set` | Every member list is authoritative, so it refuses to plan without the file; the GitHub environments need an admin token | Copy `infra/env/members.tfvars.example` to `infra/env/<stage>/members.tfvars`; `export GITHUB_TOKEN=$(gh auth token)` |
 | `terraform` by hand plans against the wrong state, or asks to init | `TF_DATA_DIR` not set: plain `infra/.terraform` belongs to no stage | `export TF_DATA_DIR=.terraform-dev` (or use the `make` targets) |

@@ -1,5 +1,6 @@
 """Event-driven document ingestion (backend/ingest_docs): one blob event ->
-the documents index. Separate from ingest_local.py and the memory job."""
+the documents index. Independent of the other ingestion code: its only
+contract is the shared index definition (test_doc_index.py)."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from igm_shared import doc_index
 
 BACKEND = Path(__file__).resolve().parents[1]
 # A unique module name: backend/ingest_docs (the folder) would shadow "ingest_docs".
@@ -346,13 +348,6 @@ class TestSettings:
             ingest_docs.IngestSettings.from_env()
 
 
-class TestIndexSchema:
-    schema = json.loads((BACKEND / "ingestion_local" / "doc_index_schema.json").read_text())
-    fields = {f["name"]: f for f in schema["fields"]}
-
-    def test_vector_dimensions_match(self) -> None:
-        assert self.fields["contentVector"]["dimensions"] == ingest_docs.DEFAULT_VECTOR_DIMENSIONS
-
-    def test_source_blob_is_filterable(self) -> None:
-        # Deletes find a blob's documents by it.
-        assert self.fields["source_blob"]["filterable"] is True
+class TestIndexDefinition:
+    def test_vector_size_from_the_shared_definition(self) -> None:
+        assert ingest_docs.DEFAULT_VECTOR_DIMENSIONS == doc_index.vector_dimensions()

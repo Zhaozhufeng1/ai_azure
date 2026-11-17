@@ -6,7 +6,7 @@
   - Requires the Agent app role in the token's `roles` claim. Holders: the
     agents' managed identities (supervisor, specialists), the GitHub deploy
     identity (CI ingestion), and users listed in Terraform `ingestion_user_ids`
-    (local `make ingest`). Any other token, including an ordinary user token
+    (local `make ingest_local`). Any other token, including an ordinary user token
     for the chatbot, gets 403: users reach the LLM only through the agents.
   - No gateway rate limit: on the Consumption SKU `rate-limit` counts per
     subscription key and `rate-limit-by-key` is unavailable. Limits are the

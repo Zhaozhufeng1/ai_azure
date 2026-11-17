@@ -17,13 +17,18 @@ hr-docs container ──BlobCreated / BlobDeleted──▶ Event Grid system top
 There's no queue: Event Grid's retries and its dead-letter container are
 enough for one-document events. See "Why no queue" below.
 
-The three ingestion paths are separate and share no code:
+This folder depends on no other ingestion folder, and none on it. Its only
+contract with the operators' path is the documents index definition,
+`igm_shared.doc_index`
+([`igm_shared/data/doc_index_schema.json`](../shared/igm_shared/data/doc_index_schema.json)):
+the fields, and the vector size it checks embeddings against.
 
 | Path | What | When |
 |---|---|---|
 | **`backend/ingest_docs`** (this one) | Any blob in `hr-docs` → the documents index | On every blob event |
-| [`backend/ingestion_local/ingest_local.py`](../ingestion_local/README.md) | The repo's sample corpus → blobs + index; creates the index definition | By hand (`make ingest`) |
+| [`backend/ingestion_local`](../ingestion_local/README.md) | The repo's sample corpus → blobs + index | By hand (`make ingest_local`) |
 | [`backend/memory_job`](../memory_job/README.md) | Users' conversations → the long-term memory index | Daily schedule |
+| `igm_shared.doc_index` | The documents index definition, and creating it | By hand (`make doc-index`) |
 
 ## Files
 
@@ -32,7 +37,7 @@ The three ingestion paths are separate and share no code:
 | [`ingest_docs.py`](ingest_docs.py) | The logic: event → current blob state → index. No Azure Functions import, so it's unit-tested directly. |
 | [`function_app.py`](function_app.py) | The Function: an Event Grid trigger `ingest_docs` that calls `DocIngestor.handle_event`. |
 | [`host.json`](host.json) | Functions host settings: extension bundle 4.x, 10-minute timeout, no log sampling. |
-| [`requirements.txt`](requirements.txt) | `azure-functions`, `httpx`. `igm_shared` and `igm_kill_switch` are added at packaging time (deploy.yml). |
+| [`requirements.txt`](requirements.txt) | `azure-functions`, `httpx`. `igm_shared` (the index definition, `AoaiClient`, tokens) and `igm_kill_switch` are added at packaging time (deploy.yml). |
 
 ## What one event does
 
@@ -48,7 +53,7 @@ match it, so a redelivery or a late event can't undo a newer change.
 
 ### The blob's metadata is its access control
 
-Set by whoever uploads the blob, the way `ingest_local.py` does:
+Set by whoever uploads the blob:
 
 | Metadata | Required | Meaning |
 |---|---|---|
@@ -65,7 +70,7 @@ the people and pipelines that publish HR documents.
 - `group_ids` missing, empty, or not object IDs / `public`
 - `document_id` with characters an index key can't have
 - not UTF-8 text, or empty
-- more than `MAX_DOCUMENT_CHARS` (24,000 by default): one embedding takes about 8,000 tokens, and documents aren't chunked, as in `ingest_local.py`
+- more than `MAX_DOCUMENT_CHARS` (24,000 by default): one embedding takes about 8,000 tokens, and documents aren't chunked
 - an embedding whose size isn't the index's (1,536)
 
 The Function logs these as warnings: `Document rejected: blob=... <reason>`.
@@ -125,14 +130,18 @@ Set by Terraform as app settings (`infra/modules/doc_ingest`):
 
 ## Setup (once)
 
-1. **Add `source_blob` to the index.** The index definition gained a filterable
-   `source_blob` field, which deletes use. Adding a field is a non-breaking
-   update. Run it as an operator, since the Function can't change the index:
+1. **Create or update the index** from the shared definition, which has the
+   filterable `source_blob` field deletes use (adding a field is a
+   non-breaking update). Run it as an operator, since the Function can't
+   change the index:
 
    ```bash
-   make doc-index DOC_INDEX=hr-docs     # or: python backend/ingestion_local/ingest_local.py --create-index
-   make ingest                          # sets source_blob on the existing sample documents
+   make doc-index DOC_INDEX=hr-docs     # python -m igm_shared.doc_index hr-docs
    ```
+
+   Documents indexed before the field existed have no `source_blob`, so
+   deleting their blob leaves them in the index. Re-upload those blobs once
+   events are on (step 4), and the Function sets it.
 
 2. **Create the Function** (Terraform, with events still off):
 
@@ -178,15 +187,16 @@ Logs: Application Insights, `traces | where message startswith "Document "`.
 ## Tests
 
 ```bash
-python -m pytest backend/tests/test_ingest_docs.py -q    # 38 tests (test-plan 3.14)
+python -m pytest backend/tests/test_ingest_docs.py -q    # 37 tests (test-plan 3.14)
+python -m pytest backend/tests/test_doc_index.py -q      # the shared index definition (3.15)
 ```
 
 They use fakes for the blob source, the index and the embedder, and
 `httpx.MockTransport` for the `/blob` and `/search` requests. Nothing calls Azure.
 
-## Note on `make ingest`
+## Other writers to the same index
 
-`ingest_local.py --all` uploads the sample blobs **and** indexes them. With
-events on, each upload also triggers this Function, so the sample documents
-are embedded twice. That's harmless: the same `document_id` and `source_blob`
-are upserted again.
+Anything else that uploads to `hr-docs` and indexes the same documents (such
+as `make ingest_local` for the sample corpus) triggers this Function too, so those
+documents are embedded twice. That's harmless as long as the writer uses the
+same `document_id` and `source_blob`: the same document is upserted again.

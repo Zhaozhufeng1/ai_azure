@@ -56,7 +56,7 @@ resource "azuread_app_role_assignment" "chatbot_user" {
   resource_object_id  = local.t.agents_sp_object_id
 }
 
-# People who run `make ingest` (embeddings through APIM /openai with their own
+# People who run `make ingest_local` (embeddings through APIM /openai with their own
 # token): the Agent role.
 resource "azuread_app_role_assignment" "ingestion_user" {
   for_each = toset(var.ingestion_user_ids)
@@ -67,7 +67,7 @@ resource "azuread_app_role_assignment" "ingestion_user" {
 }
 
 # Operators' data-plane roles: create the task-token keys when applying
-# locally, run `make ingest` (docs blob, search) and `make deploy-frontend`.
+# locally, run `make ingest_local` (docs blob, search) and `make deploy-frontend`.
 locals {
   operator_roles = {
     kv_crypto      = { scope = local.t.key_vault_id, role = "Key Vault Crypto Officer" }
