@@ -524,6 +524,7 @@ Sentinel can engage a kill without a person, for the analytics rules mapped to o
 
 ```
 analytics rule ─► incident ─► automation rule ─► playbook la-<prefix>-kill-switch (Logic App)
+   ─► approval email to the approvers (Approve / Reject, 15 min; no answer = nothing engaged)
    ─► Container Apps job caj-<prefix>-kill-switch:
         python -m igm_kill_switch engage <scope> <target> --reason "auto: Sentinel <title>"
             --incident SENTINEL-<n> --verify
@@ -535,11 +536,28 @@ analytics rule ─► incident ─► automation rule ─► playbook la-<prefix
   at least `kill_switch_auto_web_egress_min_users` (2) users in 15 minutes →
   `route *:web_search`. The per-user rules in `modules/monitoring` are not mapped: a kill
   stops everyone, which is wrong for one user. Add a mapping in `local.kill_rules`.
-- **The playbook** reads the job's container, starts an execution with the `engage` arguments
-  (through ARM, with its managed identity), waits for the result and comments on the incident
-  (kill, execution, status, the release command). A run that does not end in a confirmed kill
-  fails, which raises *IGM: Automatic containment failed* (High). An incident from an unmapped
-  rule only gets a comment.
+- **Approval** (`kill_switch_auto_approval`, on by default): before engaging, the playbook sends
+  an Office 365 Outlook approval email (Approve / Reject) to `kill_switch_approvers`, with the
+  incident, the kill and a link to the incident, and waits `kill_switch_approval_timeout`
+  (15 minutes):
+
+  | Answer | Result |
+  | --- | --- |
+  | Approve, by a listed approver | The kill is engaged; `reason` ends `(approved by <address>)` |
+  | Reject | Nothing is engaged; the run succeeds (a person decided) |
+  | No answer in time | Nothing is engaged; the run fails → *Automatic containment failed* |
+  | Answer from an address not listed (a forwarded email) | Treated as no approval (`UnknownApprover`); the run fails |
+  | Email could not be sent (connection not authorized or expired) | `ApprovalFailed`; nothing is engaged; the run fails |
+
+  List **individual** addresses: the answer is matched against them, so a distribution-list
+  address would receive the email but its members' answers would not count. The automation rule
+  cannot be enabled while approval is on and the list is empty (Terraform precondition).
+- **The playbook** then reads the job's container, starts an execution with the `engage`
+  arguments (through ARM, with its managed identity), waits for the result and comments on the
+  incident (approval decision and approver, kill, execution, status, the release command). A
+  run that does not end in a confirmed kill, other than a rejection, fails, which raises
+  *IGM: Automatic containment failed* (High). An incident from an unmapped rule only gets a
+  comment.
 - **The job** runs this CLI in automation mode (`KILL_SWITCH_AUTOMATION_ALLOWED`, set only on the
   job; [`automation.py`](igm_kill_switch/automation.py)), whatever the playbook asks:
 
@@ -561,6 +579,11 @@ analytics rule ─► incident ─► automation rule ─► playbook la-<prefix
   Contributor*). The first and the last two are in
   [`infra/access/kill_switch_automation.tf`](../../infra/access/kill_switch_automation.tf),
   applied by an operator: CI cannot grant the power to stop the platform.
+- **The one stored credential.** The Office 365 Outlook connector has no managed identity
+  option: the API connection `con-<prefix>-office365` holds the delegated token of the mailbox
+  that sends the approval emails (kept by Azure, never in this repository). Use a shared or
+  service mailbox, not a person's. If the token expires (password change, long inactivity),
+  approvals fail closed (`ApprovalFailed`) and the alert says so; authorize again.
 
 **Turning it on** (as `doc_ingest_events_enabled`):
 
@@ -568,20 +591,26 @@ analytics rule ─► incident ─► automation rule ─► playbook la-<prefix
    connection, the detection and failure rules. The automation rule is not created yet.
 2. Build the image: `deploy.yml` (agents) or `make acr-build` (`jobs/kill-switch`).
 3. `make access-plan access-apply`: the four grants.
-4. Set `kill_switch_automation_enabled = true` in `env/<stage>/stage.tfvars` and apply: the
-   automation rule.
+4. Authorize the Outlook connection once: portal → API connections → `con-<prefix>-office365` →
+   Edit API connection → Authorize (sign in as the sending mailbox) → Save.
+5. Set `kill_switch_approvers` (individual addresses) and `kill_switch_automation_enabled = true`
+   in `env/<stage>/stage.tfvars` and apply: the automation rule.
 
 **Drill** (dev): make the rule fire, without real data leaving:
 
 1. As two test users, ask research questions that the outbound check blocks (a term from the
    outbound term list), at least five in total, within 15 minutes.
-2. Within about 5 minutes (rule frequency) an incident appears; the playbook run starts.
-3. Expect: incident comment "Automatic containment: kill `route *:web_search` … Succeeded";
-   `make kill-switch-status` shows the kill with `reason` `auto: Sentinel …` and
-   `engaged_by` `automation (…)`; *IGM: Kill switch engaged* fires; research answers mention
-   web search is unavailable.
+2. Within about 5 minutes (rule frequency) an incident appears; the playbook run starts and the
+   approvers receive the approval email.
+3. Approve. Expect: incident comment "Automatic containment: kill `route *:web_search`.
+   Approval: Approve by … Succeeded"; `make kill-switch-status` shows the kill with `reason`
+   `auto: Sentinel … (approved by …)` and `engaged_by` `automation (…)`; *IGM: Kill switch
+   engaged* fires; research answers mention web search is unavailable.
 4. Release by hand: `python -m igm_kill_switch release route '*:web_search' --verify`.
-5. Negative checks: start the job by hand with `release-all` or with `engage global '*'`
+5. Approval checks: repeat and **Reject** (comment "Approval: Reject", no kill, no alert); repeat
+   and **do not answer** (after 15 minutes: comment "Approval: NoAnswer", no kill,
+   *Automatic containment failed* fires).
+6. Negative checks: start the job by hand with `release-all` or with `engage global '*'`
    (`az containerapp job start ... --args ...`): both end `Failed` with `refused`.
 
 ## Telemetry and detection
@@ -771,9 +800,10 @@ the [drills](#drills) are the evidence for engaged kills.
   not a manifest agent, so `gateway:supervisor` cannot be engaged; use `*:supervisor`.
 - **Automatic triggering covers one rule.** Only web egress blocked across users engages a kill
   automatically ([Automatic containment](#automatic-containment)); every other kill is a human
-  decision, and global and supervisor kills always are. No approval step yet (a Teams or Outlook
-  connector needs an interactive consent). The full authority matrix and separation of duties for
-  global kills remain open (agenda items 3 and 5, design facets 7–8).
+  decision, and global and supervisor kills always are. Automatic kills need an approver's answer
+  by email (Outlook; one interactive authorization of the connection). The full authority matrix
+  and separation of duties for global kills remain open (agenda items 3 and 5, design facets
+  7–8).
 - **ServiceNow** (agenda item 7): not integrated. `--incident` records the ticket number. Sentinel
   incidents from *Kill switch engaged* can be forwarded to ServiceNow with the Sentinel
   connector once a dev instance is available.
