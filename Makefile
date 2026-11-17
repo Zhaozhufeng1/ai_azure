@@ -42,7 +42,7 @@ install: ## Install shared lib + all backend deps (into current venv)
 	pip install -e $(BACKEND)/kill_switch
 	for a in $(AGENTS); do pip install -r $(BACKEND)/agents/$$a/requirements.txt; done
 	pip install -r $(BACKEND)/mcp_server/requirements.txt
-	pip install -r $(BACKEND)/ingestion/requirements.txt
+	pip install -r $(BACKEND)/ingestion_local/requirements.txt
 
 .PHONY: frontend-install
 frontend-install: ## Install frontend deps
@@ -91,25 +91,25 @@ dev-frontend: ## Run the Vite dev server
 # set in the environment wins. Runs as your `az login` user (needs the
 # ingestion_* roles from infra/modules/identity).
 TF_OUT = terraform -chdir=$(CURDIR)/infra output -raw
-# Document ingestion only (backend/ingestion): the documents index and the HR
+# Document ingestion only (backend/ingestion_local): the documents index and the HR
 # documents. Long-term memory is the memory job (below), never ingestion.
 
 ingest: ## Create the documents index + load HR sample docs (settings from terraform outputs)
-	cd $(BACKEND)/ingestion && \
+	cd $(BACKEND)/ingestion_local && \
 	python -m pip install -q -r requirements.txt && \
 	SEARCH_ENDPOINT="$${SEARCH_ENDPOINT:-$$($(TF_OUT) search_endpoint 2>/dev/null)}" \
 	APIM_BASE_URL="$${APIM_BASE_URL:-$$($(TF_OUT) apim_gateway_url 2>/dev/null)}" \
 	STORAGE_DOCS_ENDPOINT="$${STORAGE_DOCS_ENDPOINT:-$$($(TF_OUT) storage_docs_primary_blob_endpoint 2>/dev/null)}" \
 	DOCUMENT_GROUP_IDS="$${DOCUMENT_GROUP_IDS:-$$($(TF_OUT) document_group_ids 2>/dev/null)}" \
-	python ingest.py --all
+	python ingest_local.py --all
 
 .PHONY: doc-index
 doc-index: ## Create/update only one documents index (DOC_INDEX=<name>, required)
 	@test -n "$(DOC_INDEX)" || { echo 'DOC_INDEX not set (no default): make doc-index DOC_INDEX=<name>'; exit 2; }
-	cd $(BACKEND)/ingestion && \
+	cd $(BACKEND)/ingestion_local && \
 	python -m pip install -q -r requirements.txt && \
 	SEARCH_ENDPOINT="$${SEARCH_ENDPOINT:-$$($(TF_OUT) search_endpoint 2>/dev/null)}" \
-	python ingest.py --doc-index $(DOC_INDEX)
+	python ingest_local.py --doc-index $(DOC_INDEX)
 
 # ---------------------------------------------------------------------------
 # Long-term memory job (backend/memory_job): a scheduled Container Apps job

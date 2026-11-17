@@ -1,6 +1,6 @@
 # Long-term memory job
 
-This folder builds users' long-term memory, separately from document ingestion (`backend/ingestion`)
+This folder builds users' long-term memory, separately from document ingestion (`backend/ingestion_local`)
 and from the agents. It does two things:
 
 | What | Who runs it | Identity | Command |

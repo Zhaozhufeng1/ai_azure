@@ -670,7 +670,7 @@ the [drills](#drills) are the evidence for engaged kills.
   of data.
 - **The `ingest` job of `.github/workflows/deploy.yml` does not install this package.** It
   installs only `backend/shared`, and `import igm_shared` imports `agent_app`, which imports
-  `igm_kill_switch`, so `ingest.py` fails to import there. Add
+  `igm_kill_switch`, so `ingest_local.py` fails to import there. Add
   `pip install -e backend/kill_switch` to that job (CI and `make install` already do).
 - **Mid-request model kills in the supervisor degrade rather than stop.** Routing and
   aggregation swallow LLM errors, so a model kill that lands after the inbox worker's check lets
