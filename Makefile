@@ -22,7 +22,7 @@ ACCESS_VARS = -var-file=../$(STAGE_DIR)/access.tfvars -var-file=../$(STAGE_DIR)/
 # One Terraform data directory per stage, .terraform-<stage> (dev too), so a
 # stage can never plan against another stage's state. Relative to the
 # configuration: infra/.terraform-<stage> and infra/access/.terraform-<stage>.
-# Exported for every target that runs terraform, including make ingest.
+# Exported for every target that runs terraform, including make ingest_local.
 # Running terraform by hand: export TF_DATA_DIR=.terraform-<stage> first.
 export TF_DATA_DIR := .terraform-$(STAGE)
 
@@ -86,7 +86,7 @@ down: ## Stop local stack
 dev-frontend: ## Run the Vite dev server
 	cd frontend && npm run dev
 
-.PHONY: ingest
+.PHONY: ingest_local
 # Settings default to the deployed values (terraform outputs); anything already
 # set in the environment wins. Runs as your `az login` user (needs the
 # ingestion_* roles from infra/modules/identity).
@@ -94,7 +94,7 @@ TF_OUT = terraform -chdir=$(CURDIR)/infra output -raw
 # Document ingestion only (backend/ingestion_local): the documents index and the HR
 # documents. Long-term memory is the memory job (below), never ingestion.
 
-ingest: ## Create the documents index + load HR sample docs (settings from terraform outputs)
+ingest_local: ## Create the documents index + load HR sample docs (settings from terraform outputs)
 	cd $(BACKEND)/ingestion_local && \
 	python -m pip install -q -r requirements.txt && \
 	SEARCH_ENDPOINT="$${SEARCH_ENDPOINT:-$$($(TF_OUT) search_endpoint 2>/dev/null)}" \
@@ -104,12 +104,13 @@ ingest: ## Create the documents index + load HR sample docs (settings from terra
 	python ingest_local.py --all
 
 .PHONY: doc-index
-doc-index: ## Create/update only one documents index (DOC_INDEX=<name>, required)
-	@test -n "$(DOC_INDEX)" || { echo 'DOC_INDEX not set (no default): make doc-index DOC_INDEX=<name>'; exit 2; }
-	cd $(BACKEND)/ingestion_local && \
-	python -m pip install -q -r requirements.txt && \
+# The definition is igm_shared.doc_index, shared by both ingestion paths
+# (backend/ingestion_local, backend/ingest_docs), so neither is needed here.
+doc-index: ## Create/update documents indexes (DOC_INDEX="a [b ...]", required; as your az login)
+	@test -n "$(strip $(DOC_INDEX))" || { echo 'DOC_INDEX not set (no default): make doc-index DOC_INDEX=<name>'; exit 2; }
+	cd $(BACKEND)/shared && \
 	SEARCH_ENDPOINT="$${SEARCH_ENDPOINT:-$$($(TF_OUT) search_endpoint 2>/dev/null)}" \
-	python ingest_local.py --doc-index $(DOC_INDEX)
+	python -m igm_shared.doc_index $(DOC_INDEX)
 
 # ---------------------------------------------------------------------------
 # Long-term memory job (backend/memory_job): a scheduled Container Apps job

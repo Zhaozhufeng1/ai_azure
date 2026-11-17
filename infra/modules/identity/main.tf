@@ -412,7 +412,7 @@ resource "azuread_app_role_assignment" "memory_job_agent_role" {
 # container (blob and metadata), write the documents index (upsert, find by
 # source_blob, delete), the Agent app role (/openai embeddings through APIM,
 # and the kill switch). No Search service role: it cannot change the index
-# definition (operators: make doc-index / ingest_local.py --create-index).
+# definition (operators: make doc-index, igm_shared.doc_index).
 resource "azurerm_role_assignment" "doc_ingest_storage_docs" {
   scope                = "${var.storage_docs_id}/blobServices/default/containers/hr-docs"
   role_definition_name = "Storage Blob Data Reader"

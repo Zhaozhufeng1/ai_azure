@@ -6,10 +6,9 @@ container of the docs storage account. No queue in between: Event Grid
 retries a failed delivery (up to 24 hours) and then dead-letters the event to
 a blob container (infra/modules/doc_ingest).
 
-Separate from the other two pipelines, and shares no code with them:
-  backend/ingestion_local/ingest_local.py  operators: the sample corpus from the repo,
-                                     and the index definition
-  backend/memory_job                 users' long-term memory (another index)
+Independent of the other ingestion code: the only contract is the documents
+index definition, igm_shared.doc_index (its fields and vector size). The
+index is created by operators (`make doc-index`), never by the Function.
 
 What one event does
 -------------------
@@ -57,10 +56,10 @@ from typing import Any, Protocol
 from urllib.parse import quote, unquote
 
 import httpx
+from igm_shared.doc_index import SEARCH_API_VERSION, vector_dimensions
 
 logger = logging.getLogger("ingest_docs")
 
-SEARCH_API_VERSION = "2024-07-01"
 # Entra (OAuth) requests to Blob Storage need x-ms-version 2017-11-09 or later.
 STORAGE_API_VERSION = "2023-11-03"
 STORAGE_SCOPE = "https://storage.azure.com/.default"
@@ -71,10 +70,9 @@ PUBLIC_GROUP = "public"
 BLOB_CREATED = "Microsoft.Storage.BlobCreated"
 BLOB_DELETED = "Microsoft.Storage.BlobDeleted"
 
-# contentVector dimensions in backend/ingestion_local/doc_index_schema.json
-# (text-embedding-3-small). A test keeps the two equal.
-DEFAULT_VECTOR_DIMENSIONS = 1536
-# Whole document, one embedding (as ingest_local.py): text-embedding-3-small
+# The index's vector size (igm_shared/data/doc_index_schema.json).
+DEFAULT_VECTOR_DIMENSIONS = vector_dimensions()
+# Whole document, one embedding (no chunking): text-embedding-3-small
 # takes 8,191 tokens, about 4 characters each in English.
 DEFAULT_MAX_CHARS = 24_000
 
@@ -145,7 +143,7 @@ def parse_group_ids(raw: str | None) -> list[str]:
     """The blob's ACL: Entra group object IDs and/or "public". Fail closed.
 
     Group *names* are refused: tokens carry object IDs, so a name would match
-    no user (ingest_local.py resolves names before it uploads).
+    no user (an uploader resolves names to object IDs before it uploads).
     """
     groups = [g.strip() for g in (raw or "").split(",") if g.strip()]
     if not groups:

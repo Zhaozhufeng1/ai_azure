@@ -25,3 +25,7 @@ dependencies = [
 
 [tool.setuptools.packages.find]
 include = ["igm_shared*"]
+
+# The documents index definition (igm_shared.doc_index).
+[tool.setuptools.package-data]
+igm_shared = ["data/*.json"]

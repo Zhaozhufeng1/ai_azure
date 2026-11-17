@@ -7,7 +7,7 @@
 # operator_ids is required, so a missing file fails instead of removing everyone.
 
 # Operators: own the Entra objects, Key Vault Crypto Officer, and the data-plane
-# roles for `make ingest` and `make deploy-frontend`.
+# roles for `make ingest_local` and `make deploy-frontend`.
 operator_ids = ["00000000-0000-0000-0000-000000000000"]
 
 # Who may read restricted HR documents. Keys are the document groups
@@ -28,5 +28,5 @@ agent_user_group_members = {
 env_group_members = {}
 
 # Who may call APIM /openai directly (Agent app role), e.g. to run
-# `make ingest` locally. Everyone else reaches the LLM only through the agents.
+# `make ingest_local` locally. Everyone else reaches the LLM only through the agents.
 ingestion_user_ids = ["00000000-0000-0000-0000-000000000000"]

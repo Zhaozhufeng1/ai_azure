@@ -103,7 +103,7 @@ output "mcp_api_scope" {
 }
 
 output "document_group_ids" {
-  description = "Manifest group name -> Entra group object ID (JSON). make ingest passes it as DOCUMENT_GROUP_IDS."
+  description = "Manifest group name -> Entra group object ID (JSON). make ingest_local passes it as DOCUMENT_GROUP_IDS."
   value       = module.identity.document_group_ids
 }
 
