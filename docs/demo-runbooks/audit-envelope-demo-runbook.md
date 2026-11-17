@@ -7,7 +7,7 @@ metrics, across every service the turn touched. The demo follows one turn from t
 its live timeline, then to the assembled envelope and the stored record. It ends with the
 security view in Sentinel.
 
-Background and every detail: [`backend/audit_envelope/README.md`](../backend/audit_envelope/README.md).
+Background and every detail: [`backend/audit_envelope/README.md`](../../backend/audit_envelope/README.md).
 This runbook only covers running the demo.
 
 ## Contents
@@ -258,7 +258,7 @@ diagnostics, and metrics. Platform logs expire after 30 days. Today an analyst w
 stitch it together by hand for every question."
 
 Show the data flow diagram from the
-[README](../backend/audit_envelope/README.md#data-flow): the turn ID flows from the browser
+[README](../../backend/audit_envelope/README.md#data-flow): the turn ID flows from the browser
 through APIM, the supervisor, Service Bus and the specialists to MCP. A batch job then stores
 one record per turn.
 
@@ -332,7 +332,7 @@ IgmTurnEnvelopes(ago(30m), now())
 ```
 
 Expand the row and walk through the column groups (full list:
-[Envelope columns](../backend/audit_envelope/README.md#envelope-columns)):
+[Envelope columns](../../backend/audit_envelope/README.md#envelope-columns)):
 
 | Group | Columns to click | Say |
 | --- | --- | --- |
@@ -514,7 +514,7 @@ Key points:
 - Nothing needs releasing. The demo writes only ordinary turns. The `demo-*` turn IDs make them
   easy to exclude from reports: `| where TurnId !startswith "demo-"`.
 - If the blocked prompt raised a Sentinel incident, close it as *Benign Positive – demo*.
-- Record the run in [`test-plan.md`](../test-plan.md#phase-8-unified-audit-envelope). The
+- Record the run in [`test-plan.md`](../../test-plan.md#phase-8-unified-audit-envelope). The
   README says no Phase 8 run against the asynchronous deployment is recorded yet, so this demo
   provides evidence for it. Record:
 
@@ -533,7 +533,7 @@ Key points:
 | `X-Turn-Id` comes back different from the one sent | The ID failed APIM's pattern (`^[A-Za-z0-9._:-]{1,64}$`) and was replaced. Use the returned one, and shorten `$RUN` |
 | `IgmTurnTimeline` returns nothing | Ingestion is still running (1–3 min): run it again. After 5 min, check the turn records: `AppTraces \| where Properties.event_category == "turn" and Properties.turn_id == "<id>"` |
 | The timeline or `Spans` shows only the supervisor | A specialist runs a stale image without the turn hooks. Show a seed turn instead, and after the demo run `make acr-build rollout` |
-| Seed turns not in `IgmTurnEnvelope` after 25 min | Check the curator executions (Pre-flight). If they failed, see the README [troubleshooting](../backend/audit_envelope/README.md#troubleshooting). In the meantime, show the seed turn with `IgmTurnEnvelopes(ago(2h), now()) \| where TurnId == "<id>"`: it is the same record, without `CuratedAt` |
+| Seed turns not in `IgmTurnEnvelope` after 25 min | Check the curator executions (Pre-flight). If they failed, see the README [troubleshooting](../../backend/audit_envelope/README.md#troubleshooting). In the meantime, show the seed turn with `IgmTurnEnvelopes(ago(2h), now()) \| where TurnId == "<id>"`: it is the same record, without `CuratedAt` |
 | A turn shows `Outcome = incomplete` | The inbox worker never logged `turn_completed` (task store write failed, message dead-lettered, worker down). `IgmTurnTimeline("<id>")` shows the worker's errors. You can use it in the demo as an example of an honest record |
 | `RoutedTo` is only `hr` | The router (an LLM) chose one specialist. Fine for the demo. Use a question that clearly needs the web, or show `seed-1` if it routed to both |
 | The blocked prompt was answered (`202`) | Content Safety did not flag it. Show `seed-blocked` only if it is `blocked_input`. Otherwise skip step 2 of Act 5 and show the hunting query's other rows |
