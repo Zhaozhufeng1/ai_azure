@@ -13,7 +13,8 @@
 # queue absorbs bursts; host.json sets the polling, the concurrency per
 # instance and the retries. A message that fails maxDequeueCount times moves
 # to doc-events-poison. Event Grid dead-letters only events it could not write
-# to the queue (the "deadletter" container). The handler is idempotent (it
+# to the queue (container "deadletter" in its own account st<prefix>evdl). The
+# handler is idempotent (it
 # reads the blob's current state), so redeliveries and out-of-order events are
 # safe.
 #
@@ -115,11 +116,28 @@ resource "azapi_resource" "package" {
   body      = { properties = { publicAccess = "None" } }
 }
 
-# Events Event Grid could not deliver within its retry window (24 hours).
+# Events Event Grid could not deliver within its retry window (24 hours), in
+# an account of their own. Event Grid checks the dead-letter identity when it
+# creates the subscription and refuses a container-scoped role ("Managed
+# Identity Authorization Error ... deadletter endpoint", 2026-11-18), and
+# Blob Data Contributor on st<prefix>func would let it replace the Function's
+# code package. This account holds nothing else, so its account-scoped role
+# reaches only dead-lettered events.
+resource "azapi_resource" "deadletter_account" {
+  type      = "Microsoft.Storage/storageAccounts@2023-01-01"
+  name      = "st${var.name_prefix}evdl"
+  location  = var.location
+  parent_id = data.azurerm_resource_group.rg.id
+  tags      = var.tags
+  body      = local.runtime_storage_body
+
+  response_export_values = ["properties.primaryEndpoints.blob"]
+}
+
 resource "azapi_resource" "deadletter" {
   type      = "Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01"
   name      = "deadletter"
-  parent_id = "${azapi_resource.runtime.id}/blobServices/default"
+  parent_id = "${azapi_resource.deadletter_account.id}/blobServices/default"
   body      = { properties = { publicAccess = "None" } }
 }
 
@@ -265,8 +283,9 @@ resource "azurerm_eventgrid_system_topic" "docs" {
   }
 }
 
+# Write dead-lettered events: the dead-letter account (account scope, see above).
 resource "azurerm_role_assignment" "eventgrid_deadletter" {
-  scope                = "${azapi_resource.runtime.id}/blobServices/default/containers/${azapi_resource.deadletter.name}"
+  scope                = azapi_resource.deadletter_account.id
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = azurerm_eventgrid_system_topic.docs.identity[0].principal_id
 }
@@ -325,7 +344,7 @@ resource "azurerm_eventgrid_system_topic_event_subscription" "docs_to_queue" {
   }
 
   storage_blob_dead_letter_destination {
-    storage_account_id          = azapi_resource.runtime.id
+    storage_account_id          = azapi_resource.deadletter_account.id
     storage_blob_container_name = azapi_resource.deadletter.name
   }
 
@@ -340,5 +359,5 @@ output "principal_id" { value = azurerm_user_assigned_identity.doc_ingest.princi
 output "client_id" { value = azurerm_user_assigned_identity.doc_ingest.client_id }
 output "events_queue" { value = local.events_queue }
 output "deadletter_container_url" {
-  value = "${azapi_resource.runtime.output.properties.primaryEndpoints.blob}${azapi_resource.deadletter.name}"
+  value = "${azapi_resource.deadletter_account.output.properties.primaryEndpoints.blob}${azapi_resource.deadletter.name}"
 }

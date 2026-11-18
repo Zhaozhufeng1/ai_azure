@@ -92,9 +92,12 @@ host moves it to `doc-events-poison`. To replay, upload the blob again or set
 its metadata again (a new BlobCreated event), or move the poison messages back
 to `doc-events`.
 
-Event Grid's own dead-letter container (`terraform output
-doc_ingest_deadletter_url`) only gets events it could not write to the queue
-within 24 hours, for example while its queue role is missing.
+Event Grid's own dead-letter container (`deadletter` in its own account
+`st<prefix>evdl`; `terraform output doc_ingest_deadletter_url`) only gets events
+it could not write to the queue within 24 hours, for example while its queue
+role is missing. It has an account of its own because Event Grid accepts only an
+account-scoped role for dead-lettering, and that role must not reach the
+Function's runtime account (its code package).
 
 ### Queue settings (`host.json`)
 

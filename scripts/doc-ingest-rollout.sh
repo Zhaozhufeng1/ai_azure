@@ -66,6 +66,7 @@ INDEX="$(tfvar search_index_name)"
 FUNC="func-${PREFIX}-doc-ingest"
 DOCS_ACCOUNT="st${PREFIX}docs"
 FUNC_ACCOUNT="st${PREFIX}func"
+DEADLETTER_ACCOUNT="st${PREFIX}evdl"
 TOPIC="egst-${PREFIX}-docs"
 SUBSCRIPTION="docs-to-doc-ingest"
 QUEUE="doc-events"
@@ -301,11 +302,11 @@ step_verify() {
     log "Dead-letter container"
     az storage blob list \
         --auth-mode login \
-        --account-name "$FUNC_ACCOUNT" \
+        --account-name "$DEADLETTER_ACCOUNT" \
         --container-name deadletter \
         --query '[].name' \
         --output tsv 2>/dev/null \
-        || echo "(cannot read $FUNC_ACCOUNT/deadletter as you: no data role there)"
+        || echo "(cannot read $DEADLETTER_ACCOUNT/deadletter as you: no data role there)"
     echo "Verify passed."
 }
 

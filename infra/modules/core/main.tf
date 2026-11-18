@@ -196,6 +196,15 @@ resource "azurerm_monitor_diagnostic_setting" "state_tables" {
   enabled_log {
     category = "StorageDelete"
   }
+  # Azure lists every category; state the metrics, off, or each plan removes them.
+  metric {
+    category = "Capacity"
+    enabled  = false
+  }
+  metric {
+    category = "Transaction"
+    enabled  = false
+  }
 }
 
 # The same for the rating records (feedback container): who read or changed them.
@@ -212,6 +221,15 @@ resource "azurerm_monitor_diagnostic_setting" "state_blobs" {
   }
   enabled_log {
     category = "StorageDelete"
+  }
+  # Azure lists every category; state the metrics, off, or each plan removes them.
+  metric {
+    category = "Capacity"
+    enabled  = false
+  }
+  metric {
+    category = "Transaction"
+    enabled  = false
   }
 }
 

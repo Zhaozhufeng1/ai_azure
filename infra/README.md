@@ -517,14 +517,15 @@ st<prefix>docs / hr-docs --BlobCreated, BlobDeleted--> Event Grid system topic
 | Resource | Name | Notes |
 |---|---|---|
 | `azurerm_user_assigned_identity.doc_ingest` | `id-<prefix>-doc-ingest` | The Function's identity (data roles in `identity`; runtime storage role here) |
-| `azapi_resource.runtime` | `st<prefix>func` | Keyless, as `core`. Host state (`AzureWebJobsStorage`, identity-based), container `app-package` (the deployed zip) and container `deadletter` |
+| `azapi_resource.runtime` | `st<prefix>func` | Keyless, as `core`. Host state (`AzureWebJobsStorage`, identity-based) and container `app-package` (the deployed zip) |
+| `azapi_resource.deadletter_account` + `azapi_resource.deadletter` | `st<prefix>evdl`, container `deadletter` | Keyless, as `core`. Only Event Grid's dead-lettered events. An account of its own: Event Grid accepts only an account-scoped dead-letter role, which must not reach `st<prefix>func` (the Function's code package) |
 | `azapi_resource.queue` | `doc-events`, `doc-events-poison` | On `st<prefix>func`. Event Grid writes one blob event per message; the Function pulls them. Messages that fail `maxDequeueCount` times (`host.json`) move to the poison queue |
 | `azurerm_role_assignment.runtime_blob_owner` | — | Storage Blob Data Owner on `st<prefix>func` for the Function identity |
 | `azurerm_role_assignment.runtime_queue_contributor` | — | Storage Queue Data Contributor on `st<prefix>func` for the Function identity (the queue trigger and the poison queue) |
 | `azapi_resource.plan` | `asp-<prefix>-doc-ingest` | Flex Consumption (`FC1`, Linux). `azapi`: not in azurerm 3.x |
 | `azapi_resource.function_app` | `func-<prefix>-doc-ingest` | Python 3.11, 2,048 MB instances, at most `doc_ingest_max_instances`. App settings point every call at the APIM facades; no keys. Basic publishing credentials (SCM, FTP) disabled: `deploy.yml` publishes with its Entra identity |
-| `azurerm_eventgrid_system_topic.docs` | `egst-<prefix>-docs` | System topic on `st<prefix>docs`, always created. Its system-assigned identity has Storage Queue Data Message Sender on the `st<prefix>func` account (`eventgrid_queue_sender`; Event Grid refuses a queue-scoped assignment) and Storage Blob Data Contributor on the `deadletter` container (`eventgrid_deadletter`) |
-| `azurerm_eventgrid_system_topic_event_subscription.docs_to_queue` | `docs-to-doc-ingest` | Only with `doc_ingest_events_enabled`. `BlobCreated` / `BlobDeleted` under `hr-docs` with a suffix in `doc_ingest_blob_suffixes` (case-insensitive) to the queue `doc-events`, written with the topic's identity (`delivery_identity`, no account key), message time-to-live 7 days. Events it cannot write within 24 hours are dead-lettered to `st<prefix>func/deadletter` |
+| `azurerm_eventgrid_system_topic.docs` | `egst-<prefix>-docs` | System topic on `st<prefix>docs`, always created. Its system-assigned identity has Storage Queue Data Message Sender on the `st<prefix>func` account (`eventgrid_queue_sender`; Event Grid refuses a queue-scoped assignment) and Storage Blob Data Contributor on the `st<prefix>evdl` account (`eventgrid_deadletter`; a container-scoped one is refused too) |
+| `azurerm_eventgrid_system_topic_event_subscription.docs_to_queue` | `docs-to-doc-ingest` | Only with `doc_ingest_events_enabled`. `BlobCreated` / `BlobDeleted` under `hr-docs` with a suffix in `doc_ingest_blob_suffixes` (case-insensitive) to the queue `doc-events`, written with the topic's identity (`delivery_identity`, no account key), message time-to-live 7 days. Events it cannot write within 24 hours are dead-lettered to `st<prefix>evdl/deadletter` |
 
 **Outputs:** `function_app_name`, `principal_id`, `client_id`, `events_queue`, `deadletter_container_url`.
 
