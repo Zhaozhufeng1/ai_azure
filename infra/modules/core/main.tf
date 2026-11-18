@@ -142,10 +142,16 @@ resource "azapi_resource" "feedback_table" {
 # Blob protection for the rating records: every overwrite keeps the previous
 # version, and a deleted blob or container can be restored for
 # feedback_soft_delete_days. Only the feedback container holds blobs here.
-resource "azapi_resource" "state_blob_service" {
-  type      = "Microsoft.Storage/storageAccounts/blobServices@2023-01-01"
-  name      = "default"
-  parent_id = azapi_resource.state.id
+# Every account has its blob service ("default"), so it is updated
+# (azapi_update_resource), not created: azapi_resource fails with "Resource
+# already exists". Destroying this resource leaves the settings as they are.
+locals {
+  state_blob_service_id = "${azapi_resource.state.id}/blobServices/default"
+}
+
+resource "azapi_update_resource" "state_blob_service" {
+  type        = "Microsoft.Storage/storageAccounts/blobServices@2023-01-01"
+  resource_id = local.state_blob_service_id
   body = {
     properties = {
       isVersioningEnabled = true
@@ -164,10 +170,13 @@ resource "azapi_resource" "state_blob_service" {
 resource "azapi_resource" "feedback_container" {
   type      = "Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01"
   name      = "feedback"
-  parent_id = azapi_resource.state_blob_service.id
+  parent_id = local.state_blob_service_id
   body = {
     properties = { publicAccess = "None" }
   }
+
+  # Created once its account protects blobs.
+  depends_on = [azapi_update_resource.state_blob_service]
 }
 
 # Who read, wrote or deleted what in the state tables (task state and
@@ -192,7 +201,7 @@ resource "azurerm_monitor_diagnostic_setting" "state_tables" {
 # The same for the rating records (feedback container): who read or changed them.
 resource "azurerm_monitor_diagnostic_setting" "state_blobs" {
   name                       = "ds-${var.name_prefix}-state-blobs"
-  target_resource_id         = azapi_resource.state_blob_service.id
+  target_resource_id         = local.state_blob_service_id
   log_analytics_workspace_id = azurerm_log_analytics_workspace.law.id
 
   enabled_log {
