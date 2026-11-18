@@ -236,6 +236,16 @@ resource "azurerm_log_analytics_saved_search" "turn_timeline" {
   query                      = file("${path.module}/kql/turn_timeline.kql")
 }
 
+resource "azurerm_log_analytics_saved_search" "recent_turns" {
+  name                       = "${var.name_prefix}-fn-recent-turns"
+  log_analytics_workspace_id = var.log_analytics_id
+  category                   = "IGM Audit"
+  display_name               = "Recent turns with their prompts (live)"
+  function_alias             = "IgmRecentTurns"
+  function_parameters        = ["caller_oid:string", "lookback:timespan=3h"]
+  query                      = file("${path.module}/kql/turn_recent.kql")
+}
+
 # Shows under Sentinel > Hunting.
 resource "azurerm_log_analytics_saved_search" "hunt_flagged_turns" {
   name                       = "${var.name_prefix}-hunt-flagged-turns"

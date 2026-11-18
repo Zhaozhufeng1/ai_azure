@@ -1,0 +1,39 @@
+// IgmRecentTurns(caller_oid:string, lookback:timespan = 3h)
+//
+// Recent conversation turns, newest first, each with the redacted prompt that
+// started it: finds a turn ID by what was asked (the chatbot does not show it).
+// Straight from the source tables, so a turn appears 1-3 minutes after it
+// starts, without waiting for the curator. caller_oid = "" lists every caller.
+//
+// The entry agent's POST logs the turn record (turn_started) and the "Task from"
+// log (prompt_redacted) in the same request, so they share OperationId. The
+// outcome comes from turn_completed (the inbox worker, or the POST if the turn
+// ended there); empty while the turn is still running.
+let turns = AppTraces
+    | where TimeGenerated > ago(lookback)
+    | where tostring(Properties.event_category) == "turn"
+        and tostring(Properties.event_type) == "turn_started"
+    | where isempty(caller_oid) or tostring(Properties.caller_oid) == caller_oid
+    | project StartedAt = TimeGenerated, OperationId,
+              TurnId = tostring(Properties.turn_id),
+              ConversationId = tostring(Properties.conversation_id),
+              CallerOid = tostring(Properties.caller_oid);
+let prompts = AppTraces
+    | where TimeGenerated > ago(lookback)
+    | where tostring(Properties.event_category) == "conversation" and Message startswith "Task from "
+        and isnotempty(Properties.prompt_redacted)
+    | summarize Prompt = take_any(tostring(Properties.prompt_redacted)) by OperationId;
+let completions = AppTraces
+    | where TimeGenerated > ago(lookback)
+    | where tostring(Properties.event_category) == "turn"
+        and tostring(Properties.event_type) == "turn_completed"
+    | summarize arg_max(TimeGenerated, Properties) by OperationId, TurnId = tostring(Properties.turn_id)
+    | project OperationId, TurnId, EndedAt = TimeGenerated,
+              Outcome = tostring(Properties.outcome),
+              DurationMs = todouble(Properties.duration_ms);
+turns
+| join kind=leftouter prompts on OperationId
+| join kind=leftouter completions on OperationId, TurnId
+| project StartedAt, TurnId, ConversationId, CallerOid, Outcome, EndedAt, DurationMs, Prompt,
+          TraceId = OperationId
+| order by StartedAt desc
