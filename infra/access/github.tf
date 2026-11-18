@@ -98,6 +98,10 @@ resource "azurerm_role_definition" "terraform_plan_reader" {
       "Microsoft.Search/searchServices/listAdminKeys/action",
       "Microsoft.Search/searchServices/listQueryKeys/action",
       "Microsoft.ContainerRegistry/registries/listCredentials/action",
+      # Reading an Event Grid event subscription (doc ingestion) asks for its
+      # full destination URL and its delivery attributes.
+      "Microsoft.EventGrid/systemTopics/eventSubscriptions/getFullUrl/action",
+      "Microsoft.EventGrid/systemTopics/eventSubscriptions/getDeliveryAttributes/action",
     ]
   }
 
