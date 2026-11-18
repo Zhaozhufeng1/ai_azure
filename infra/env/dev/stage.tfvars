@@ -76,3 +76,14 @@ kill_switch_automation_enabled = true
 # The Outlook connection con-igmpilot-office365 must be authorized once in the
 # portal, or every approval fails and nothing is engaged.
 kill_switch_approvers = ["zach.zhao@atos.net"]
+
+# --- Eval platform (Arize Phoenix; backend/eval/README.md) ---
+# 1. make phoenix-image, then phoenix_enabled = true and apply (Phoenix, its
+#    PostgreSQL store, the evals workbook). Its database is never destroyed.
+# 2. make access-plan access-apply with phoenix_members (members.tfvars).
+# 3. make phoenix-ingest-key, then phoenix_export_enabled = true and apply:
+#    the agents export their workflow traces, the curator copies ratings.
+phoenix_enabled        = false
+phoenix_export_enabled = false
+# Who may open the UI (Entra sign-in still required); empty = VNet only.
+phoenix_allowed_ip_ranges = []

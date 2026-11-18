@@ -58,10 +58,11 @@ Infrastructure is in [../infra](../infra/README.md); the test plan is in
 | [`mcp_server/`](mcp_server) | MCP-style tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs`. See [mcp_server/README.md](mcp_server/README.md). |
 | [`kill_switch/`](kill_switch) | Agent / Route / Model / Global kill switch: enforcement package `igm_kill_switch` (state and matching rules, in-process enforcer, choke-point guards), operator CLI (`python -m igm_kill_switch`), agent manifest. Installed into every image next to `igm_shared` ([`kill_switch/pyproject.toml`](kill_switch/pyproject.toml)). Tests in [`tests/kill_switch/`](tests/kill_switch) (Phase 7), Terraform in `infra/modules/kill_switch`. See [kill_switch/README.md](kill_switch/README.md) and [Kill switch in the services](#kill-switch-in-the-services). |
 | [`audit_envelope/`](audit_envelope) | Unified Audit Envelope: the curator job (one record per conversation turn in `IgmTurnEnvelope_CL`), its JSON Schema and a KQL runner. Its hooks in the services are `igm_shared.turn_context` and `telemetry`. Tests in [`tests/audit_envelope/`](tests/audit_envelope) (Phase 8), Terraform in `infra/modules/audit_envelope`. See [audit_envelope/README.md](audit_envelope/README.md) and [Conversation turns](#conversation-turns-audit-envelope-hooks). |
+| [`eval/`](eval) | Eval platform on Arize Phoenix: the runner `igm-eval` (datasets, experiments with release gates, LLM judges, online evals), the golden dataset, and the Phoenix image (`eval/phoenix/`). The services' side is `igm_shared.eval_tracing`. Tests in [`tests/eval/`](tests/eval), Terraform in `infra/modules/phoenix`. See [eval/README.md](eval/README.md). |
 | [`ingestion_local/`](ingestion_local) | Operators' document ingestion: uploads the sample HR corpus to blobs and the `hr-docs` index. Documents only. See [ingestion_local/README.md](ingestion_local/README.md). |
 | [`ingest_docs/`](ingest_docs) | Event-driven document ingestion: an Azure Function that indexes each blob event of the `hr-docs` container. See [ingest_docs/README.md](ingest_docs/README.md). |
 | [`memory_job/`](memory_job) | Long-term memory: the scheduled job that builds it (`caj-<prefix>-memory-builder`, own identity) and the operators' `create-index`. See [memory_job/README.md](memory_job/README.md). |
-| [`tests/`](tests) | pytest suite (738 tests: 547 top-level, 147 in `tests/kill_switch/`, 44 in `tests/audit_envelope/`), run by [`../scripts/test.sh`](../scripts/test.sh) phases 2–4, 7 and 8 and by CI (`.github/workflows/ci.yml`). |
+| [`tests/`](tests) | pytest suite (798 tests: 563 top-level, 147 in `tests/kill_switch/`, 54 in `tests/audit_envelope/`, 34 in `tests/eval/`), run by [`../scripts/test.sh`](../scripts/test.sh) phases 2–4, 7 and 8 (not `tests/eval/`, nor the new eval tracing and Phoenix rating tests) and in full by CI (`.github/workflows/ci.yml`). |
 
 Each agent and the MCP server has its own `Dockerfile` and `requirements.txt`. Each Dockerfile
 installs `/app/shared`, then `/app/kill_switch`, then the service's `requirements.txt` (build
@@ -625,16 +626,20 @@ when cleared), `caller_oid`; no text).
    the blob's ETag (`If-Match`, or `If-None-Match: *` for a new one); a concurrent change is
    read again, three tries.
 4. **Write the table row** (PartitionKey = turn ID, RowKey = oid): the rating, the user, the
-   redacted question and answer, `answer_sensitivity`, `record_blob`, and `trace_status`
-   (`pending` for a new row; the curator's `trace_status`, `trace_blob`, `trace_at` are carried
-   over on a later rating). A cleared rating is kept as `none`.
+   redacted question and answer, `answer_sensitivity`, `record_blob`, `trace_status`
+   (`pending` for a new row; the curator's `trace_status`, `trace_blob`, `trace_at`, `trace_id`
+   are carried over on a later rating), and `phoenix_status = pending`, set on every change so
+   the curator copies the new rating to Phoenix. A cleared rating is kept as `none`.
 5. **Show it on the turn row** (`conversation_store.set_turn_rating()`: `feedback`,
    `feedback_at`), which `GET /conversations/{id}` returns as each turn's `rating`.
 
 If step 3 or 4 fails (`FeedbackStoreError`), the turn row is not changed and the route answers
 503. The turn's audit envelope is added later by the turn curator
 ([`audit_envelope/curator/feedback_traces.py`](audit_envelope/curator/feedback_traces.py)):
-`<oid>/<turn>.trace.json`, `trace_status` `complete` (or `missing` a day after the turn).
+`<oid>/<turn>.trace.json`, `trace_status` `complete` (or `missing` a day after the turn), and
+`trace_id`. When the eval platform is on, the curator then copies the rating to the turn's
+Phoenix trace ([`phoenix_feedback.py`](audit_envelope/curator/phoenix_feedback.py)):
+`phoenix_status` `synced` (`phoenix_at`, `phoenix_trace_url`) or `missing`.
 
 Also: `ratings()` lists every kept row and `record(oid, turn_id)` reads one record (operators and
 analysis; not exposed by the API); `record_blob_name()` / `trace_blob_name()` give the blob
@@ -712,6 +717,29 @@ security event. Per replica only (no shared store).
 - `client_ip_of(request)`: first `X-Forwarded-For` hop, else the peer address.
 
 See [Telemetry contract](#telemetry-contract) for names.
+
+With `PHOENIX_COLLECTOR_ENDPOINT` and `PHOENIX_API_KEY` set, `setup_telemetry` also adds
+`eval_tracing.phoenix_span_processor()`. The App Insights trace exporter is wrapped in
+`eval_tracing.without_content`.
+
+### `eval_tracing`
+
+Agent workflow traces for the eval platform (Arize Phoenix, [`eval/README.md`](eval/README.md)).
+
+- Marking: `mark(span, kind, name=, root=)` with kinds `AGENT`, `CHAIN`, `LLM`, `EMBEDDING` and
+  `TOOL`, plus `set_input`, `set_output`, `set_llm_request`, `set_llm_response` and
+  `set_tool_call`. These set OpenInference attributes, always through `redact()`.
+- Spans marked so far:
+  - `AgentWorker._process` (`AGENT`; the gateway's inbox task is the turn's root);
+  - delegation publishes;
+  - `workflow.fan_out`, `supervisor.route` and `supervisor.general`;
+  - the specialists' `*.process` spans;
+  - `AoaiClient.chat` and `AoaiClient.embed`;
+  - `McpClient.call_tool` (a new `tool.<name>` span).
+- `PhoenixSpanExporter` sends only marked spans that carry a turn ID. It redacts every string
+  again (and drops a span it cannot redact), removes caller identities, makes `session.id` the
+  conversation, drops the root's HTTP parent, and sets the Phoenix project.
+- `without_content(exporter)`: App Insights never receives input/output, messages or tool data.
 
 ### `redaction`
 

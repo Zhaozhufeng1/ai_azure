@@ -35,7 +35,13 @@ from . import context, conversation_store, labels, task_store
 from .auth import CallerContext, verify_token
 from .config import get_settings
 from .content_safety import format_categories, moderate_text
-from .message_bus import AgentWorker, MessageBusPublisher, TaskHandler, TaskMessage
+from .message_bus import (
+    GATEWAY_SOURCE,
+    AgentWorker,
+    MessageBusPublisher,
+    TaskHandler,
+    TaskMessage,
+)
 from .obo import OboError, exchange_token
 from .redaction import redact
 from .task_token import TaskTokenError, open_sealed, seal
@@ -93,7 +99,7 @@ async def submit_task(
     message = TaskMessage(
         task_id=record.task_id,
         session_id=record.task_id,
-        source="gateway",
+        source=GATEWAY_SOURCE,
         target=agent,
         message_type="request",
         payload={

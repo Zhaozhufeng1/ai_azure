@@ -14,6 +14,7 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from igm_shared import eval_tracing
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
@@ -55,6 +56,8 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
         span.set_attribute("task.id", task.task_id)
         span.set_attribute("session.id", task.session_id)
         span.set_attribute("prompt.length", len(prompt))
+        eval_tracing.mark(span, eval_tracing.CHAIN, name="hr.answer")
+        eval_tracing.set_input(span, prompt)
 
         try:
             # Already an MCP token (the supervisor did the OBO exchange).
@@ -86,6 +89,7 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
             )
 
             span.set_attribute("processing.success", True)
+            eval_tracing.set_output(span, content)
             return {"content": content, "document_groups": document_groups}
 
         except Exception as exc:

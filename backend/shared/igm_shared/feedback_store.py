@@ -11,8 +11,12 @@ and the retention purge never remove it:
     the turn: conversation_id, accepted_at, question_redacted and
       answer_redacted (see Redaction below), answer_sensitivity
     record_blob, and trace_status: "pending" until the audit envelope curator
-      copies the turn's envelope (trace_blob, trace_at), then "complete", or
-      "missing" when no envelope appeared within a day of the turn.
+      copies the turn's envelope (trace_blob, trace_at, trace_id), then
+      "complete", or "missing" when no envelope appeared within a day of the turn.
+    phoenix_status: "pending" after every rating change until the curator
+      has copied the rating to the eval platform (Phoenix) as the trace's
+      user_feedback annotation, then "synced" (phoenix_at, phoenix_trace_url),
+      or "missing" when Phoenix has no trace for the turn.
 
   Blob container FEEDBACK_CONTAINER (default "feedback"):
     <oid>/<turn>.record.json  written here: the user, the question and answer
@@ -330,7 +334,10 @@ async def rate_turn(
         "record_blob": blob,
         # Kept as the curator left them; a new row waits for the turn's envelope.
         "trace_status": str(existing.get("trace_status", PENDING)),
-        **{k: existing[k] for k in ("trace_blob", "trace_at") if k in existing},
+        **{k: existing[k] for k in ("trace_blob", "trace_at", "trace_id") if k in existing},
+        # Every change is copied to the eval platform as the trace's
+        # user_feedback annotation (curator, phoenix_feedback.py).
+        "phoenix_status": PENDING,
     }
     await _put_row(row)
     await conversation_store.set_turn_rating(turn, rating, now)

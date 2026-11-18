@@ -14,6 +14,8 @@ Runs as a scheduled Container Apps job (infra/modules/audit_envelope). Each run:
      IgmTurnEnvelope function read them.
   5. Copies the stored envelopes of rated turns into their rating records
      (feedback_traces.py), when FEEDBACK_TABLE_ENDPOINT is set.
+  6. Copies the ratings to the eval platform as Phoenix trace annotations
+     (phoenix_feedback.py), when PHOENIX_URL and PHOENIX_API_KEY are set.
 
 Backfill (up to 2 days back: older TimeGenerated values are not accepted):
     python curator.py --start 2026-11-01T00:00:00Z --end 2026-11-01T06:00:00Z
@@ -31,6 +33,7 @@ Settings (environment):
     AZURE_CLIENT_ID             the job's user-assigned managed identity
     FEEDBACK_TABLE_ENDPOINT, FEEDBACK_BLOB_ENDPOINT, FEEDBACK_TABLE,
     FEEDBACK_CONTAINER          rated turns (step 5): see feedback_traces.py
+    PHOENIX_URL, PHOENIX_API_KEY  ratings to Phoenix (step 6): see phoenix_feedback.py
 """
 
 from __future__ import annotations
@@ -234,6 +237,30 @@ def attach_feedback_traces(now: datetime) -> int:
             counts[feedback_traces.MISSING],
             counts[feedback_traces.PENDING],
         )
+    return copy_feedback_to_phoenix(now)
+
+
+def copy_feedback_to_phoenix(now: datetime) -> int:
+    """Step 6: copy the ratings to the eval platform (phoenix_feedback.py)."""
+    import phoenix_feedback
+
+    try:
+        counts = phoenix_feedback.run_from_environment(now)
+    except Exception:
+        # Retried next run: the rows stay "pending".
+        logger.exception("Rated turns: could not copy their ratings to Phoenix")
+        return 1
+    if counts is not None:
+        logger.info(
+            "Rated turns: %d rating(s) copied to Phoenix, %d without a trace, "
+            "%d pending, %d failed",
+            counts[phoenix_feedback.SYNCED],
+            counts[phoenix_feedback.MISSING],
+            counts[phoenix_feedback.PENDING],
+            counts["failed"],
+        )
+        if counts["failed"]:
+            return 1
     return 0
 
 

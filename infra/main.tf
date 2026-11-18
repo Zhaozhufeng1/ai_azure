@@ -150,7 +150,13 @@ module "container_apps" {
   document_group_sensitivity    = module.identity.document_group_sensitivity
   agent_label_policy            = local.agent_label_policy
   supervisor_inbox_subscription = module.messaging.servicebus_supervisor_inbox_name
-  tags                          = var.tags
+  # Agent workflow traces to the eval platform (off until phoenix_export_enabled).
+  phoenix_url            = local.phoenix_url
+  phoenix_api_key_secret = local.phoenix_api_key_secret
+  phoenix_project_name   = var.phoenix_project_name
+  key_vault_id           = module.core.key_vault_id
+  key_vault_uri          = module.core.key_vault_url
+  tags                   = var.tags
 }
 
 # Event-driven document ingestion (backend/ingest_docs): blob events of the
@@ -412,6 +418,11 @@ module "audit_envelope" {
   state_blob_endpoint     = module.core.state_blob_endpoint
   feedback_table_name     = module.core.feedback_table_name
   feedback_container_name = module.core.feedback_container_name
+  # Turn links to Phoenix traces; ratings copied to Phoenix (curator step 6).
+  phoenix_url            = local.phoenix_url
+  phoenix_api_key_secret = local.phoenix_api_key_secret
+  key_vault_id           = module.core.key_vault_id
+  key_vault_uri          = module.core.key_vault_url
   # Its diagnostic settings target the container apps by name.
   depends_on = [module.container_apps]
 }
@@ -425,4 +436,37 @@ module "waf" {
   frontend_web_host   = trimsuffix(replace(module.core.frontend_storage_primary_web_endpoint, "https://", ""), "/")
   log_analytics_id    = module.core.log_analytics_id
   tags                = var.tags
+}
+
+# Eval platform: Arize Phoenix with its own store of agent workflow traces
+# (redacted, kept forever), Entra sign-in, and the evals workbook. Two steps:
+# phoenix_enabled deploys it; after `make phoenix-ingest-key` stored the
+# agents' key in Key Vault, phoenix_export_enabled turns the export on.
+locals {
+  phoenix_url = var.phoenix_enabled ? module.phoenix[0].url : ""
+  # The Key Vault secret `make phoenix-ingest-key` writes.
+  phoenix_api_key_secret = var.phoenix_enabled && var.phoenix_export_enabled ? "phoenix-ingest-key" : ""
+}
+
+module "phoenix" {
+  source = "./modules/phoenix"
+  count  = var.phoenix_enabled ? 1 : 0
+
+  name_prefix                 = local.name_prefix
+  location                    = var.location
+  resource_group_name         = data.azurerm_resource_group.rg.name
+  tags                        = var.tags
+  aca_environment_id          = module.container_apps.aca_environment_id
+  aca_env_default_domain      = module.container_apps.aca_env_default_domain
+  aca_subnet_cidrs            = module.network.subnet_container_apps_cidrs
+  acr_id                      = module.core.acr_id
+  acr_login_server            = module.core.acr_login_server
+  vnet_id                     = module.network.vnet_id
+  subnet_private_endpoints_id = module.network.subnet_private_endpoints_id
+  log_analytics_id            = module.core.log_analytics_id
+  action_group_id             = module.monitoring.action_group_id
+  entra_owner_ids             = var.entra_owner_ids
+  image                       = var.phoenix_image
+  allowed_ip_ranges           = var.phoenix_allowed_ip_ranges
+  postgres_sku                = var.phoenix_postgres_sku
 }

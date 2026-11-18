@@ -32,4 +32,5 @@ union
         | project TimeGenerated, Source = "console", Role = ContainerAppName_s, Event = Log_s,
                   Detail = ContainerGroupName_s)
 | extend TurnId = turn_id, TraceId = traceId
+| extend PhoenixTraceUrl = iff(isempty("${phoenix_url}") or isempty(TraceId), "", strcat("${phoenix_url}/redirects/traces/", TraceId))
 | order by TimeGenerated asc

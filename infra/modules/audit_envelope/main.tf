@@ -49,6 +49,26 @@ variable "state_blob_endpoint" { type = string }
 variable "feedback_table_name" { type = string }
 variable "feedback_container_name" { type = string }
 
+# Eval platform (infra/modules/phoenix): the KQL functions link each turn to
+# its trace (PhoenixTraceUrl), and the curator copies the ratings to it
+# (phoenix_feedback.py) with the Phoenix key from Key Vault. "" turns each off.
+variable "phoenix_url" {
+  type    = string
+  default = ""
+}
+variable "phoenix_api_key_secret" {
+  type    = string
+  default = ""
+}
+variable "key_vault_id" {
+  type    = string
+  default = ""
+}
+variable "key_vault_uri" {
+  type    = string
+  default = ""
+}
+
 variable "container_apps" {
   description = "Short names of the container apps (ca-<prefix>-<name>) whose metrics the envelope reads."
   type        = list(string)
@@ -139,6 +159,8 @@ locals {
     { name = "CuratorVersion", type = "string", description = "Curator version" },
     { name = "TruncatedColumns", type = "dynamic", description = "Columns trimmed to the column size limit, as Column:kept/total" },
   ]
+
+  phoenix_sync = var.phoenix_url != "" && var.phoenix_api_key_secret != ""
 
   container_app_ids = {
     for app in var.container_apps : app => join("/", [
@@ -231,7 +253,7 @@ resource "azurerm_log_analytics_saved_search" "turn_envelope" {
   category                   = "IGM Audit"
   display_name               = "Turn envelopes, stored (latest per turn)"
   function_alias             = "IgmTurnEnvelope"
-  query                      = file("${path.module}/kql/turn_envelope_latest.kql")
+  query                      = templatefile("${path.module}/kql/turn_envelope_latest.kql", { phoenix_url = var.phoenix_url })
   depends_on                 = [azapi_resource.envelope_table]
 }
 
@@ -242,7 +264,7 @@ resource "azurerm_log_analytics_saved_search" "turn_timeline" {
   display_name               = "Turn timeline (live, one turn)"
   function_alias             = "IgmTurnTimeline"
   function_parameters        = ["turn_id:string", "lookback:timespan=1d"]
-  query                      = file("${path.module}/kql/turn_timeline.kql")
+  query                      = templatefile("${path.module}/kql/turn_timeline.kql", { phoenix_url = var.phoenix_url })
 }
 
 resource "azurerm_log_analytics_saved_search" "recent_turns" {
@@ -252,7 +274,7 @@ resource "azurerm_log_analytics_saved_search" "recent_turns" {
   display_name               = "Recent turns with their prompts (live)"
   function_alias             = "IgmRecentTurns"
   function_parameters        = ["caller_oid:string", "lookback:timespan=3h"]
-  query                      = file("${path.module}/kql/turn_recent.kql")
+  query                      = templatefile("${path.module}/kql/turn_recent.kql", { phoenix_url = var.phoenix_url })
 }
 
 # Shows under Sentinel > Hunting.
@@ -314,6 +336,14 @@ resource "azurerm_role_assignment" "curator_feedback_container" {
   principal_id         = azurerm_user_assigned_identity.curator.principal_id
 }
 
+# Ratings to Phoenix: the Phoenix key secret only.
+resource "azurerm_role_assignment" "curator_phoenix_key" {
+  count                = local.phoenix_sync ? 1 : 0
+  scope                = "${var.key_vault_id}/secrets/${var.phoenix_api_key_secret}"
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = azurerm_user_assigned_identity.curator.principal_id
+}
+
 resource "azurerm_container_app_job" "curator" {
   name                         = "caj-${var.name_prefix}-turn-curator"
   location                     = var.location
@@ -332,6 +362,15 @@ resource "azurerm_container_app_job" "curator" {
   registry {
     server   = var.acr_login_server
     identity = azurerm_user_assigned_identity.curator.id
+  }
+
+  dynamic "secret" {
+    for_each = local.phoenix_sync ? ["phoenix-api-key"] : []
+    content {
+      name                = secret.value
+      key_vault_secret_id = "${trimsuffix(var.key_vault_uri, "/")}/secrets/${var.phoenix_api_key_secret}"
+      identity            = azurerm_user_assigned_identity.curator.id
+    }
   }
 
   schedule_trigger_config {
@@ -393,6 +432,21 @@ resource "azurerm_container_app_job" "curator" {
         name  = "FEEDBACK_CONTAINER"
         value = var.feedback_container_name
       }
+      # Ratings to the eval platform (step 6).
+      dynamic "env" {
+        for_each = local.phoenix_sync ? ["PHOENIX_URL"] : []
+        content {
+          name  = env.value
+          value = var.phoenix_url
+        }
+      }
+      dynamic "env" {
+        for_each = local.phoenix_sync ? ["PHOENIX_API_KEY"] : []
+        content {
+          name        = env.value
+          secret_name = "phoenix-api-key"
+        }
+      }
     }
   }
 
@@ -403,6 +457,7 @@ resource "azurerm_container_app_job" "curator" {
     azurerm_role_assignment.curator_pull,
     azurerm_role_assignment.curator_feedback_table,
     azurerm_role_assignment.curator_feedback_container,
+    azurerm_role_assignment.curator_phoenix_key,
     azurerm_log_analytics_saved_search.turn_envelopes,
   ]
 

@@ -69,6 +69,7 @@ from opentelemetry.context import Context
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import SpanKind
 
+from . import eval_tracing
 from .auth import TokenValidationError, verify_token
 from .config import get_settings
 from .delegation import DelegationDenied, authorize_delegation
@@ -96,6 +97,9 @@ WORKER_SESSION_WAIT_SECONDS = 30.0
 
 # Prefix of the fan-out error for a target refused by the delegation policy.
 DELEGATION_DENIED_PREFIX = "Not authorized: "
+
+# Source of the user requests the entry agent's intake queues (task_intake).
+GATEWAY_SOURCE = "gateway"
 
 # Security event type for each reason a worker refuses a task.
 _UNAUTHORIZED_EVENTS: dict[type[Exception], str] = {
@@ -312,6 +316,11 @@ class MessageBusPublisher:
             span.set_attribute("source", message.source)
             span.set_attribute("target", message.target)
             span.set_attribute("message_type", message.message_type)
+            if message.message_type == "request" and message.source != GATEWAY_SOURCE:
+                # A delegation (supervisor -> specialist): the specialist's
+                # task span is its child, so it stays in the turn's tree in Phoenix.
+                eval_tracing.mark(span, eval_tracing.CHAIN, name=f"delegate.{message.target}")
+                eval_tracing.set_input(span, message.payload.get("prompt", ""))
 
             properties: dict[str, str] = {
                 "target": message.target,
@@ -639,6 +648,8 @@ class WorkflowOrchestrator:
             span.set_attribute("session.id", session_id)
             span.set_attribute("targets", ",".join(targets))
             span.set_attribute("prompt.length", len(prompt))
+            eval_tracing.mark(span, eval_tracing.CHAIN, name="fan_out")
+            eval_tracing.set_input(span, {"targets": targets, "questions": prompts or {}})
 
             # Enforce the delegation policy before anything is published.
             results: dict[str, Any] = {}
@@ -764,6 +775,7 @@ class WorkflowOrchestrator:
 
             span.set_attribute("results.count", len(results))
             span.set_attribute("errors.count", len(errors))
+            eval_tracing.set_output(span, {"results": results, "errors": errors})
             logger.info(
                 "Session %s done: results from %s, errors from %s",
                 session_id,
@@ -953,6 +965,15 @@ class AgentWorker:
             task_span.set_attribute("session.id", session_id)
             task_span.set_attribute("source", task.source)
             task_span.set_attribute("subscription", self._subscription_name)
+            # The agent handling the task, for the eval platform. A request
+            # queued by the gateway (the entry agent's inbox) starts the turn.
+            eval_tracing.mark(
+                task_span,
+                eval_tracing.AGENT,
+                name=self._agent,
+                root=task.source == GATEWAY_SOURCE,
+            )
+            eval_tracing.set_input(task_span, task.payload.get("prompt", ""))
             started = time.perf_counter()
             logger.info(
                 "%s: received task %s (session %s)",
@@ -1030,6 +1051,13 @@ class AgentWorker:
                         task.task_id,
                         result["error"],
                     )
+                # The answer as the agent returned it (the entry agent's is
+                # already moderated: InboxWorker._run).
+                eval_tracing.set_output(task_span, result.get("content") or result.get("error", ""))
+                task_span.set_attribute(
+                    eval_tracing.OUTCOME,
+                    str(result.get("outcome") or ("error" if result.get("error") else "completed")),
+                )
                 await self._reply(task, session_id, result)
                 await consumer.complete_message(sb_msg, session)
                 task_span.set_attribute("processing.success", True)

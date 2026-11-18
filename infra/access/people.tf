@@ -76,15 +76,36 @@ locals {
     search_data    = { scope = local.t.search_service_id, role = "Search Index Data Contributor" }
     frontend_blob  = { scope = local.t.frontend_storage_id, role = "Storage Blob Data Contributor" }
   }
+  # With the eval platform: write the agents' Phoenix key (make phoenix-ingest-key).
+  phoenix_operator_roles = try(local.t.phoenix, null) == null ? {} : {
+    kv_secrets = { scope = local.t.key_vault_id, role = "Key Vault Secrets Officer" }
+  }
+  all_operator_roles = merge(local.operator_roles, local.phoenix_operator_roles)
 }
 
 resource "azurerm_role_assignment" "operator" {
   for_each = {
-    for pair in setproduct(keys(local.operator_roles), var.operator_ids) :
+    for pair in setproduct(keys(local.all_operator_roles), var.operator_ids) :
     "${pair[0]}:${pair[1]}" => { role = pair[0], principal = pair[1] }
   }
 
-  scope                = local.operator_roles[each.value.role].scope
-  role_definition_name = local.operator_roles[each.value.role].role
+  scope                = local.all_operator_roles[each.value.role].scope
+  role_definition_name = local.all_operator_roles[each.value.role].role
   principal_id         = each.value.principal
+}
+
+# Eval platform (Phoenix): who signs in, and as what. Phoenix maps the app
+# role to its own role on every sign-in; unassigned users cannot sign in.
+# In Phoenix 21 members and admins can delete traces and projects: keep both
+# lists short (the traces are meant to be kept forever).
+resource "azuread_app_role_assignment" "phoenix" {
+  for_each = try(local.t.phoenix, null) == null ? {} : {
+    for pair in flatten([
+      for role, ids in var.phoenix_members : [for id in ids : { role = role, id = id }]
+    ]) : "${pair.role}:${pair.id}" => pair
+  }
+
+  app_role_id         = local.t.phoenix.app_role_ids[each.value.role]
+  principal_object_id = each.value.id
+  resource_object_id  = local.t.phoenix.sp_object_id
 }

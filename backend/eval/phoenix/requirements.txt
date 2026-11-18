@@ -1,0 +1,5 @@
+# The Phoenix server (ca-<prefix>-phoenix). Pinned: upgrades are deliberate
+# (Phoenix migrates its database schema on start, and never back).
+#   pg     PostgreSQL (Azure Database for PostgreSQL flexible server)
+#   azure  Entra (managed identity) sign-in to PostgreSQL, no password
+arize-phoenix[pg,azure]==21.0.0

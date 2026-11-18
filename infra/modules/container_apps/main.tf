@@ -48,10 +48,36 @@ variable "feedback_container" { type = string }
 variable "document_group_sensitivity" { type = string }
 variable "agent_label_policy" { type = string }
 variable "supervisor_inbox_subscription" { type = string }
+# Eval platform (infra/modules/phoenix): where the agents export their
+# workflow traces, and the name of the Key Vault secret holding the Phoenix
+# system API key (make phoenix-ingest-key). Either "" turns the export off.
+variable "phoenix_url" {
+  type    = string
+  default = ""
+}
+variable "phoenix_api_key_secret" {
+  type    = string
+  default = ""
+}
+variable "key_vault_id" {
+  type    = string
+  default = ""
+}
+variable "key_vault_uri" {
+  type    = string
+  default = ""
+}
+variable "phoenix_project_name" {
+  type    = string
+  default = "igm-agents"
+}
 variable "tags" { type = map(string) }
 
 locals {
-  agents = ["supervisor", "research", "hr"]
+  phoenix_export = var.phoenix_url != "" && var.phoenix_api_key_secret != ""
+  # Versionless: Container Apps follows the secret's latest version.
+  phoenix_api_key_secret_id = "${trimsuffix(var.key_vault_uri, "/")}/secrets/${var.phoenix_api_key_secret}"
+  agents                    = ["supervisor", "research", "hr"]
   agent_images = {
     supervisor = var.supervisor_image
     research   = var.research_image
@@ -92,6 +118,14 @@ resource "azurerm_user_assigned_identity" "mcp" {
 
 data "azurerm_client_config" "current" {}
 
+# Each agent reads the Phoenix key secret only (not the vault's other secrets).
+resource "azurerm_role_assignment" "agent_phoenix_key" {
+  for_each             = local.phoenix_export ? toset(local.agents) : toset([])
+  scope                = "${var.key_vault_id}/secrets/${var.phoenix_api_key_secret}"
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = azurerm_user_assigned_identity.agent[each.key].principal_id
+}
+
 # Agent container apps.
 resource "azurerm_container_app" "agent" {
   for_each                     = toset(local.agents)
@@ -112,6 +146,18 @@ resource "azurerm_container_app" "agent" {
   registry {
     server   = "crigmpilot.azurecr.io"
     identity = azurerm_user_assigned_identity.agent[each.key].id
+  }
+
+  # The Phoenix system API key for the trace export: a Key Vault reference
+  # read with the agent's identity (Key Vault Secrets User on that secret,
+  # infra/modules/phoenix). Rotating the key in Key Vault needs no apply.
+  dynamic "secret" {
+    for_each = local.phoenix_export ? ["phoenix-api-key"] : []
+    content {
+      name                = secret.value
+      key_vault_secret_id = local.phoenix_api_key_secret_id
+      identity            = azurerm_user_assigned_identity.agent[each.key].id
+    }
   }
 
   template {
@@ -286,6 +332,25 @@ resource "azurerm_container_app" "agent" {
         name  = "KILL_SWITCH_TOKEN_SCOPE"
         value = "api://igm-pilot-agents/.default"
       }
+      # Agent workflow traces, redacted, to the eval platform (telemetry:
+      # direct, not through APIM).
+      dynamic "env" {
+        for_each = local.phoenix_export ? {
+          PHOENIX_COLLECTOR_ENDPOINT = var.phoenix_url
+          PHOENIX_PROJECT_NAME       = var.phoenix_project_name
+        } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = local.phoenix_export ? ["PHOENIX_API_KEY"] : []
+        content {
+          name        = env.value
+          secret_name = "phoenix-api-key"
+        }
+      }
     }
 
     http_scale_rule {
@@ -306,6 +371,9 @@ resource "azurerm_container_app" "agent" {
       percentage      = 100
     }
   }
+
+  # The Key Vault reference is resolved with the agent's identity on update.
+  depends_on = [azurerm_role_assignment.agent_phoenix_key]
 
   # deploy.yml rolls each app to the commit's image (agents/<app>:<sha>);
   # Terraform keeps :latest only for the first deploy. Without this, every plan

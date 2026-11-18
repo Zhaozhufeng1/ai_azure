@@ -893,6 +893,50 @@ Only `passthrough.xml` sets `ksRoute`, to `*:<facade>` (`*:keyvault`, `*:mcp`, .
 
 **Outputs:** `table_name`, `logs_ingestion_endpoint`, `dcr_immutable_id`, `curator_job_name`, `curator_identity_client_id` (not exported by the root module; read one with `echo 'module.audit_envelope.dcr_immutable_id' | terraform -chdir=infra console -var=subscription_id=... -var=tenant_id=...`, or in the portal). Backfill beyond the catch-up window (up to 2 days back) is a manual `curator.py --start ... --end ...` run, see the backend README.
 
+
+The KQL functions `IgmRecentTurns`, `IgmTurnTimeline` and `IgmTurnEnvelope` add
+`PhoenixTraceUrl` (the turn's trace in Phoenix) when Phoenix is deployed. With
+`phoenix_export_enabled`, the curator also copies ratings to Phoenix. It reads the
+Key Vault secret `phoenix-ingest-key` with its identity (Key Vault Secrets User on
+that secret only).
+
+### `phoenix` — Eval platform (Arize Phoenix)
+
+Deployed when `phoenix_enabled` is set (`count`). It contains:
+
+- **Container app** `ca-<prefix>-phoenix`: one replica, on port 6006, from the image
+  `eval/phoenix` (pinned Phoenix, rolled out by `make phoenix-rollout`, not `make rollout`).
+  - Ingress is external only with `phoenix_allowed_ip_ranges` (plus the Container Apps subnet);
+    otherwise it is internal.
+  - Sign-in is Entra ID only, through app registration `<prefix>-phoenix` with app roles
+    `Phoenix.Admin`, `Phoenix.Member` and `Phoenix.Viewer`. People are assigned in
+    `infra/access` (`phoenix_members`), and the role is enforced strictly.
+  - There is no client secret: the `entra-assertion` sidecar writes the managed identity's
+    token for a federated credential.
+  - `PHOENIX_SECRET` and `PHOENIX_ADMIN_SECRET` come from `random_password`, as container app
+    secrets.
+  - Disabled: the playground (`PHOENIX_ALLOWED_PROVIDERS=NONE` by default), the built-in
+    assistant, sandboxes, the OAuth authorization server and telemetry.
+- **PostgreSQL flexible server** `psql-<prefix>-phoenix` (v16): Entra auth only (Phoenix's
+  managed identity is its admin), no public access (private endpoint plus the zone
+  `privatelink.postgres.database.azure.com`), storage auto-grow, 35-day backups.
+  `prevent_destroy` is set on the server and its database, because traces are kept forever
+  (`PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=0`).
+- **Alert** `alert-<prefix>-phoenix-storage` at 80% storage use, sent to the monitoring action
+  group.
+- **Workbook** "IGM agent evals": experiment scores over time, the latest experiment per dataset
+  with its gates, online eval scores and user ratings. It reads AppTraces
+  `event_category = eval | feedback`.
+
+The agents' export key is a Phoenix system API key that Phoenix mints itself
+(`make phoenix-ingest-key`), stored in Key Vault as `phoenix-ingest-key`. With
+`phoenix_export_enabled`, `container_apps` and `audit_envelope` reference it with each app's
+identity, and grant Key Vault Secrets User on that secret only.
+
+**Outputs (root):** `phoenix_url`, `phoenix_app_name`, `phoenix_project_name`, `key_vault_name`,
+`app_insights_connection_string` (sensitive, used by the eval runner), and
+`access_targets.phoenix`.
+
 ---
 
 ## Root resources (APIM facades)
