@@ -271,9 +271,14 @@ resource "azurerm_role_assignment" "eventgrid_deadletter" {
   principal_id         = azurerm_eventgrid_system_topic.docs.identity[0].principal_id
 }
 
-# Send messages to the event queue only (not read or delete them).
+# Send messages (not read or delete them) to the queues of the Function's own
+# runtime account. Account scope, not the doc-events queue: Event Grid checks
+# the delivery identity when it creates the subscription, and refuses a
+# queue-scoped assignment ("Managed Identity Authorization Error", checked
+# 2026-11-18 with a test subscription). The account holds only this
+# Function's queues and its host state.
 resource "azurerm_role_assignment" "eventgrid_queue_sender" {
-  scope                = "${azapi_resource.runtime.id}/queueServices/default/queues/${azapi_resource.queue[local.events_queue].name}"
+  scope                = azapi_resource.runtime.id
   role_definition_name = "Storage Queue Data Message Sender"
   principal_id         = azurerm_eventgrid_system_topic.docs.identity[0].principal_id
 }
