@@ -64,3 +64,12 @@ search_index_name = "hr-docs"
 memory_index_name = "user-lt-memory"
 # Long-term memory job: one build per run (cron, UTC).
 memory_job_schedule = "30 2 * * *"
+
+# --- Kill switch: automatic containment ---
+# The automation rule (Sentinel runs the playbook for mapped incidents). Only
+# after `make access-apply` granted Sentinel the right to run the playbook.
+kill_switch_automation_enabled = true
+# Individual addresses (not a distribution list): only their answers count.
+# The Outlook connection con-igmpilot-office365 must be authorized once in the
+# portal, or every approval fails and nothing is engaged.
+kill_switch_approvers = ["zach.zhao@atos.net"]
