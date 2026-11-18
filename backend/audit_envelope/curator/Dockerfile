@@ -8,7 +8,7 @@ WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY curator.py /app/curator.py
+COPY curator.py feedback_traces.py /app/
 
 USER nobody
 CMD ["python", "/app/curator.py"]

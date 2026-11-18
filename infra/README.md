@@ -38,14 +38,14 @@ Resources are deployed into an **existing resource group** where the operator is
 | `providers.tf` | `azurerm` (subscription from `subscription_id`), `azuread` (tenant from `tenant_id`) and `azapi` (both) providers |
 | `variables.tf` | Root variables (see [Variables](#variables)) |
 | `main.tf` | Module composition, plus the supervisor API facade in APIM (created after `container_apps` to know the ACA domain) |
-| `apim_outbound.tf` | The outbound APIM facades (`/content-safety`, `/keyvault`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp`) and the output `outbound_api_urls`. See [Root resources](#root-resources-apim-facades) |
+| `apim_outbound.tf` | The outbound APIM facades (`/content-safety`, `/keyvault`, `/tables`, `/feedback-blob`, `/blob`, `/search`, `/foundry`, `/mcp`) and the output `outbound_api_urls`. See [Root resources](#root-resources-apim-facades) |
 | `outputs.tf` | Root outputs (see [Outputs](#outputs)) |
 | `access/` | The access configuration (separate state, operators only): `github.tf`, `github_settings.tf`, `people.tf`, `main.tf`, `variables.tf`, `versions.tf`. See [Access configuration](#access-configuration) |
 | `env/<stage>/` | One folder per stage: `stage.tfvars` (platform settings), `backend.hcl` (where its state lives), `access.tfvars` and `access-backend.hcl` (access configuration), committed; `members.tfvars` (people, gitignored). `dev` is the pilot; `staging` and `prod` are templates. See [Apply](#apply) |
 | `bootstrap/state-storage.sh` | Creates the remote state storage (once per state account), outside this configuration. See [Apply](#apply) |
 | `env/members.tfvars.example` | Template for `env/<stage>/members.tfvars` (gitignored; was `infra/terraform.tfvars.example`): `operator_ids`, `document_group_members`, `agent_user_group_members`, `env_group_members`, `ingestion_user_ids` |
 | `../scripts/tf-script.sh` | Convenience wrapper (moved from `infra/` to `scripts/`): `terraform apply -auto-approve` (optionally after `terraform init`) for one stage (`TF_STAGE`, default `dev`), in the background, logging to `infra/tf-apply.log` (overwritten on every run, not committed). See [tf-script.sh](#tf-scriptsh) |
-| `modules/core` | Log Analytics, App Insights, Key Vault, Storage (docs, frontend, task state; keyless, `azapi`), the `supervisortasks` and `conversations` tables (with table read/write/delete logs), ACR, Content Safety |
+| `modules/core` | Log Analytics, App Insights, Key Vault, Storage (docs, frontend, task state; keyless, `azapi`), the `supervisortasks`, `conversations` and `feedback` tables and the `feedback` container (with read/write/delete logs; blob versioning and soft delete), ACR, Content Safety |
 | `modules/search` | Azure AI Search |
 | `modules/ai` | Azure OpenAI account and model deployments |
 | `modules/web_search` | Web search for the MCP `web_search` tool: Foundry account + project, agent model deployment, Grounding with Bing Search resource and project connection, custom least-privilege role for the MCP identity (`azapi`) |
@@ -100,7 +100,7 @@ APIM (Consumption; outside the VNet, reaches backends on their public endpoints)
    │                  → APIM MI ──► Azure OpenAI
    │                  (local auth disabled; APIM's MI is the only OpenAI role holder)
    ├── outbound facades (apim_outbound.tf, passthrough.xml), called by the agents and MCP:
-   │     /content-safety /keyvault /tables /blob /search /foundry /mcp
+   │     /content-safety /keyvault /tables /feedback-blob /blob /search /foundry /mcp
    │                  [KS global, route *:<facade>] → validate-jwt for that backend's
    │                  audience (else 401) → caller allow-list on azp/appid (else 403)
    │                  → [KS calling agent] → caller's token forwarded UNCHANGED
@@ -293,7 +293,7 @@ Terraform resolves cross-references per resource, so the two-way module links do
 | Key Vault | `azurerm_key_vault.kv` | `kv-<prefix>` | Standard, **RBAC authorization** (no access policies). Holds the task-token keys (one per agent) and any secrets for the MCP `key_vault` tool. Reached through APIM `/keyvault` | `network` (PE), `identity` (RBAC, keys), root (`/keyvault` facade backend), `monitoring` |
 | Storage (docs) | `azapi_resource.docs` + container `azapi_resource.hrdocs` (`hr-docs`, `publicAccess = None`) | `st<prefix>docs` | Keyless (see below). HR documents for ingestion and the `storage_docs` tool (through APIM `/blob`) | `network` (PE), `identity` (RBAC), root (`/blob` facade backend), `monitoring` |
 | Storage (frontend) | `azapi_resource.frontend` + `terraform_data.frontend_static_website` | `st<prefix>web` | Keyless. **Static website** (`index.html` for index and 404, so SPA routes work), set by the `terraform_data` step (below) | `waf` (origin), `identity` (redirect URI), `infra/access` (deploy roles), `monitoring` |
-| Storage (task state, history) | `azapi_resource.state` + tables `azapi_resource.supervisor_tasks` (`supervisortasks`) and `azapi_resource.conversations` (`conversations`), diagnostic setting `state_tables` (`StorageRead`/`Write`/`Delete` to Log Analytics) | `st<prefix>state` | Keyless. `supervisortasks`: state of asynchronous user requests (POST `/a2a/tasks` records the task, the inbox worker writes the answer, GET reads it). `conversations`: each user's history, one partition per user (Entra object ID), written by the inbox worker, read and deleted through the supervisor's owner-only `/conversations`, purged after 90 days. Reached through APIM `/tables`. No private endpoint | `identity` (supervisor table roles), root (`/tables` facade backend) |
+| Storage (task state, history, answer ratings) | `azapi_resource.state` + tables `azapi_resource.supervisor_tasks` (`supervisortasks`) and `azapi_resource.conversations` (`conversations`), table `azapi_resource.feedback_table` (`feedback`), blob service `azapi_resource.state_blob_service` (versioning on; blob and container soft delete `feedback_soft_delete_days`, 365) and container `azapi_resource.feedback_container` (`feedback`), diagnostic settings `state_tables` and `state_blobs` (`StorageRead`/`Write`/`Delete` to Log Analytics) | `st<prefix>state` | Keyless. `supervisortasks`: state of asynchronous user requests (POST `/a2a/tasks` records the task, the inbox worker writes the answer, GET reads it). `conversations`: each user's history, one partition per user (Entra object ID), written by the inbox worker, read and deleted through the supervisor's owner-only `/conversations`, purged after 90 days. `feedback` (table and container): the kept answer ratings with the user, the turn's redacted question, answer and agent workflow, and its audit envelope (`igm_shared/feedback_store.py`); nothing deletes them. Tables reached through APIM `/tables`, the container through APIM `/feedback-blob` (supervisor) and directly (turn curator). No private endpoint | `identity` (supervisor table and container roles), `audit_envelope` (curator roles), root (`/tables`, `/feedback-blob` facade backends) |
 | Container Registry | `azurerm_container_registry.acr` | `cr<prefix>` | **Premium** (private endpoint support), admin user disabled. Repositories: `agents/supervisor`, `agents/hr`, `agents/research`, `mcp-server`, `audit/turn-curator` | `network` (PE), `identity` (AcrPull), `audit_envelope` (curator AcrPull, login server), `monitoring` |
 | Content Safety | `azurerm_cognitive_account.content_safety` | `cs-<prefix>` | `ContentSafety`, **F0** (one free account per subscription). `custom_subdomain_name = cs-<prefix>`: required for Entra (managed identity) auth and gives endpoint `https://cs-<prefix>.cognitiveservices.azure.com/`. Reached through APIM `/content-safety` | root (`/content-safety` facade backend), `identity` (RBAC), `monitoring` |
 
@@ -350,7 +350,7 @@ Terraform resolves cross-references per resource, so the two-way module links do
 | AOAI API | `azurerm_api_management_api.aoai` + policy + release `release-aoai-<prefix>` | Path `openai`, HTTPS only, **`subscription_required = false`** (the Entra token is the only credential), `service_url = <aoai endpoint>/openai`. Policy `policies/aoai.xml` rendered with `templatefile()` (variable `kill_switch_fragment` = the fragment ID from `modules/kill_switch`); depends on both named values |
 | Pass-through operations | `azurerm_api_management_api_operation.passthrough` | One `/*` operation per verb for `aoai` × `GET POST PUT PATCH DELETE HEAD` = 6. The gateway does not match `method = "*"`, and an API without operations returns 404 |
 
-APIs on the gateway: `/supervisor` (root `main.tf`), `/openai` (this module), `/governance` (`modules/kill_switch`) and the seven outbound facades `/content-safety`, `/keyvault`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp` (root `apim_outbound.tf`). No subscriptions or `mi_auth` policy. The old subscription-key tool APIs (`/search` with key injection, `/secrets`, `/storage`) were removed on 2026-11-01; `/secrets` and `/storage` still return 404, while `/search` is now the token-only facade (validate-jwt: a request without a valid token gets 401, not 404). Phase 6 check 6.6 (`scripts/test.sh`) expects that 401 on `<gateway>/search/...`, 6.7 and 6.8 the 404s, and 6.35 a 401 from every facade.
+APIs on the gateway: `/supervisor` (root `main.tf`), `/openai` (this module), `/governance` (`modules/kill_switch`) and the eight outbound facades `/content-safety`, `/keyvault`, `/tables`, `/feedback-blob`, `/blob`, `/search`, `/foundry`, `/mcp` (root `apim_outbound.tf`). No subscriptions or `mi_auth` policy. The old subscription-key tool APIs (`/search` with key injection, `/secrets`, `/storage`) were removed on 2026-11-01; `/secrets` and `/storage` still return 404, while `/search` is now the token-only facade (validate-jwt: a request without a valid token gets 401, not 404). Phase 6 check 6.6 (`scripts/test.sh`) expects that 401 on `<gateway>/search/...`, 6.7 and 6.8 the 404s, and 6.35 a 401 from every facade.
 
 The **supervisor API** and the **outbound facades** are created in the root (see [Root resources](#root-resources-apim-facades)).
 
@@ -364,7 +364,7 @@ The **supervisor API** and the **outbound facades** are created in the root (see
 | `aoai.xml` | `/openai` | See the step order below. No gateway rate limit: on Consumption `rate-limit` counts per subscription key and `rate-limit-by-key` is unavailable. Limits are the per-user app rate limit (supervisor, MCP), the Azure OpenAI deployment quota and the `llm-token-budget` alert |
 | `agent.xml` (rendered in root `main.tf`) | `/supervisor` | See the step order below. No per-user limit in APIM (not available in Consumption); the supervisor rate-limits on `X-User-Id` |
 | `governance.xml` (`modules/kill_switch`) | `/governance` | `validate-jwt`, then `return-response` with the kill switch state. Never forwards to a backend; see [kill_switch](#kill_switch--kill-switch-apim-side-and-detection) |
-| `passthrough.xml` (rendered in root `apim_outbound.tf`) | The seven outbound facades | Kill switch (global, route `*:<facade>`), `validate-jwt` for that backend's audience, caller allow-list, kill switch (calling agent), caller's token forwarded unchanged. See [Root resources](#root-resources-apim-facades) |
+| `passthrough.xml` (rendered in root `apim_outbound.tf`) | The eight outbound facades | Kill switch (global, route `*:<facade>`), `validate-jwt` for that backend's audience, caller allow-list, kill switch (calling agent), caller's token forwarded unchanged. See [Root resources](#root-resources-apim-facades) |
 
 **`aoai.xml` inbound, in order** (both policy files are templates: `${kill_switch_fragment}` is the fragment ID, `{{...}}` are named values):
 
@@ -482,6 +482,7 @@ Images come from `supervisor_image`, `research_image`, `hr_image`, `mcp_image` (
 | `SUPERVISOR_INBOX_SUBSCRIPTION` | `supervisor-inbox` (from `messaging`) | Subscription the supervisor's inbox worker receives user requests from |
 | `TASK_STORE_ENDPOINT` / `TASK_STORE_TABLE` | `<APIM gateway>/tables` / `supervisortasks` | Task state table (supervisor), through APIM `/tables`. Empty endpoint = in-process store (local dev, tests) |
 | `CONVERSATION_STORE_TABLE` | `conversations` | Conversation history (supervisor), same endpoint |
+| `FEEDBACK_STORE_TABLE` / `FEEDBACK_BLOB_ENDPOINT` / `FEEDBACK_CONTAINER` | `feedback` / `<APIM gateway>/feedback-blob` / `feedback` | Kept answer ratings (supervisor): the table (same endpoint as the task store) and the turn records' container. Empty blob endpoint = in-process (tests) |
 | `DOCUMENT_GROUP_SENSITIVITY` / `AGENT_LABEL_POLICY` | from `document_groups[*].sensitivity` / `local.agent_label_policy` | Labels on stored history pieces, and the agent registry for short-term context (`igm_shared/labels.py`): each agent's `default`/`max` sensitivity, `group`, `accepts` and `egress` (hr internal, research external) |
 | `APP_INSIGHTS_CONNECTION_STRING` | From `core` | Traces, logs, metrics export (direct, not through APIM) |
 | `KEY_VAULT_URL` | `<APIM gateway>/keyvault` | Key Vault through APIM (the agents read no secrets; task-token keys come from `TASK_TOKEN_KEYS`) |
@@ -570,6 +571,8 @@ The GitHub OIDC identities (formerly `github.tf` in this module) and every assig
 | Supervisor MI | Azure Service Bus Data Receiver | `supervisor-inbox` subscription | `supervisor_inbox_receive` |
 | Supervisor MI | Storage Table Data Contributor | Table `supervisortasks` only (`st<prefix>state`) | `supervisor_task_table` |
 | Supervisor MI | Storage Table Data Contributor | Table `conversations` only (`st<prefix>state`) | `supervisor_conversation_table` |
+| Supervisor MI | Storage Table Data Contributor | Table `feedback` only (`st<prefix>state`) | `supervisor_feedback_table` |
+| Supervisor MI | Storage Blob Data Contributor | Container `feedback` only (`st<prefix>state`) | `supervisor_feedback_container` |
 | Supervisor MI | Search Index Data Contributor | Index `memory_index_name` (`<search>/indexes/user-lt-memory`) only (long-term memory: reads at each turn, deletes with history) | `supervisor_memory_index` |
 | Memory job MI | Storage Table Data Contributor | Table `conversations` only (`st<prefix>state`) | `memory_job_conversation_table` |
 | Memory job MI | Search Index Data Contributor | Index `memory_index_name` only (writes memory items; no Search service role) | `memory_job_memory_index` |
@@ -794,7 +797,7 @@ The workbook and query-pack queries have stable GUID names (`uuidv5`); previousl
 - `AppRoleName` is `igm-pilot.<service>` (e.g. `igm-pilot.supervisor`, `igm-pilot.specialist-hr`, `igm-pilot.mcp-server`); APIM is `apim-<prefix> <region>`.
 - Security events (`Properties.event_type`): `token_rejected`, `gateway_bypass`, `app_token_as_user`, `delegation_denied`, `task_token_invalid`, `task_token_rejected`, `content_blocked`, `rate_limited`, `secret_access_denied`, and from the kill switch `kill_switch_state_changed` (`version`, `kills`, `incident_ids`) and `kill_switch_blocked` (`scope`, `target`, `enforcement_point`, `kill_reason`), with `reason`, `caller_oid`, `client_ip`, `agent` and event details.
 - Turn events (`Properties.event_category = turn`, `event_type` `turn_started` / `turn_completed`, with `turn_id`, `conversation_id`, `outcome`, `duration_ms`): the anchor of the audit envelope and of `IgmTurnTimeline`.
-- Prompts and answers are logged only after `igm_shared.redaction.redact()` (tokens/JWTs, emails, SSNs, card and phone numbers masked; truncated to 1000 characters). Names and free-text personal details are not detected, so anyone with Log Analytics or Sentinel read access may still see them.
+- Prompts and answers are logged only after `igm_shared.redaction.redact()` (tokens/JWTs, emails, SSNs, card and phone numbers masked; truncated to 8000 characters). Names and free-text personal details are not detected, so anyone with Log Analytics or Sentinel read access may still see them.
 
 **Outputs:** `action_group_id`, `sentinel_workspace_id` (the workspace ID, available only after Sentinel onboarding), `workbook_id`, `dashboard_id`, `query_pack_id`.
 
@@ -840,7 +843,7 @@ Only `passthrough.xml` sets `ksRoute`, to `*:<facade>` (`*:keyvault`, `*:mcp`, .
 
 **Outputs:** `fragment_name` (`igm-kill-switch`; used by `apim` for `aoai.xml` and by the root for `agent.xml` and `passthrough.xml`), `state_url` (`<gateway>/governance/kill-switch`; the root builds the same string for `KILL_SWITCH_STATE_URL` instead of using this output).
 
-> The header comment in `modules/kill_switch/main.tf` says the fragment is included by "tool API policies": the old tool APIs are gone, but the outbound facades (`passthrough.xml`) include it now, so `/supervisor`, `/openai` and the seven facades do.
+> The header comment in `modules/kill_switch/main.tf` says the fragment is included by "tool API policies": the old tool APIs are gone, but the outbound facades (`passthrough.xml`) include it now, so `/supervisor`, `/openai` and the eight facades do.
 
 ---
 
@@ -882,8 +885,10 @@ Only `passthrough.xml` sets `ksRoute`, to `*:<facade>` (`*:keyvault`, `*:mcp`, .
 | Curator MI | Log Analytics Reader | Workspace `log-<prefix>` | `curator_query` | Run `IgmTurnEnvelopes` and read which turns are already stored |
 | Curator MI | Monitoring Metrics Publisher | DCR `dcr-<prefix>-turn-envelope` only | `curator_ingest` | Post rows through the Logs Ingestion API (the role name is Azure's; it covers logs ingestion through a DCR) |
 | Curator MI | AcrPull | ACR | `curator_pull` | Pull `audit/turn-curator` |
+| Curator MI | Storage Table Data Contributor | Table `feedback` only (`st<prefix>state`) | `curator_feedback_table` | Find rated turns still waiting for their envelope; mark them `complete` / `missing` |
+| Curator MI | Storage Blob Data Contributor | Container `feedback` only (`st<prefix>state`) | `curator_feedback_container` | Write each rated turn's envelope (`<oid>/<turn>.trace.json`) |
 
-**Data flow:** services log turn events and tag telemetry with the turn ID → App Insights / Log Analytics → every 10 minutes the curator queries `IgmTurnEnvelopes` for turns that ended in `[now − LAG − CATCHUP, now − LAG)` (15 to 135 minutes ago by default), skips turns already stored, trims list columns that would exceed the Log Analytics column size limit (recorded in `TruncatedColumns`), and posts the rest to `dce-<prefix>-audit` with the DCR's immutable ID → `IgmTurnEnvelope_CL`. A turn becomes visible in `IgmTurnEnvelope` about 15–30 minutes after it ends; use `IgmTurnTimeline` for anything newer.
+**Data flow:** services log turn events and tag telemetry with the turn ID → App Insights / Log Analytics → every 10 minutes the curator queries `IgmTurnEnvelopes` for turns that ended in `[now − LAG − CATCHUP, now − LAG)` (15 to 135 minutes ago by default), skips turns already stored, trims list columns that would exceed the Log Analytics column size limit (recorded in `TruncatedColumns`), and posts the rest to `dce-<prefix>-audit` with the DCR's immutable ID → `IgmTurnEnvelope_CL`. Then it copies the stored envelopes of rated turns (answer ratings with `trace_status = pending` in the `feedback` table) to `<oid>/<turn>.trace.json` in the `feedback` container. A turn becomes visible in `IgmTurnEnvelope` about 15–30 minutes after it ends; use `IgmTurnTimeline` for anything newer.
 
 **Outputs:** `table_name`, `logs_ingestion_endpoint`, `dcr_immutable_id`, `curator_job_name`, `curator_identity_client_id` (not exported by the root module; read one with `echo 'module.audit_envelope.dcr_immutable_id' | terraform -chdir=infra console -var=subscription_id=... -var=tenant_id=...`, or in the portal). Backfill beyond the catch-up window (up to 2 days back) is a manual `curator.py --start ... --end ...` run, see the backend README.
 
@@ -920,6 +925,7 @@ Every outbound HTTP call of the agents and MCP goes through APIM, except Service
 | `/content-safety` | `https://cs-<prefix>.cognitiveservices.azure.com` | `https://cognitiveservices.azure.com` | The three agent MIs and the MCP MI |
 | `/keyvault` | Key Vault URI | `https://vault.azure.net` | The three agent MIs (task-token keys) and the MCP MI (secrets in `KEY_VAULT_SECRET_POLICY`) |
 | `/tables` | `st<prefix>state` table endpoint | `https://storage.azure.com` | Supervisor MI and memory job MI |
+| `/feedback-blob` | `st<prefix>state` blob endpoint | `https://storage.azure.com` | Supervisor MI (the `feedback` container, by RBAC) |
 | `/blob` | `st<prefix>docs` blob endpoint | `https://storage.azure.com` | MCP MI and doc ingestion MI |
 | `/search` | AI Search endpoint | `https://search.azure.com` | MCP MI, supervisor MI, memory job MI and doc ingestion MI (each scoped to its index by RBAC) |
 | `/foundry` | Host of the Foundry project endpoint (`https://aif-<prefix>.services.ai.azure.com`) | `https://ai.azure.com` | MCP MI |
@@ -1023,7 +1029,7 @@ The kill switch and the audit envelope add no root variables: the kill switch st
 | `delegation_policy` | root | `DELEGATION_POLICY` as deployed |
 | `web_search_project_endpoint` | `web_search` | Foundry project of the web search agent |
 | `document_group_ids` | `identity` | JSON map of manifest group name → Entra group object ID; `make ingest_local` passes it as `DOCUMENT_GROUP_IDS` (GitHub variable of the same name for CI, set by `infra/access/github_settings.tf` from this output) |
-| `outbound_api_urls` | root (`apim_outbound.tf`) | Facade → `<gateway>/<facade>` for the seven outbound facades |
+| `outbound_api_urls` | root (`apim_outbound.tf`) | Facade → `<gateway>/<facade>` for the eight outbound facades |
 | `doc_ingest_function_name` | `doc_ingest` | `func-<prefix>-doc-ingest` (deploy.yml publishes to it) |
 | `doc_ingest_deadletter_url` | `doc_ingest` | Container of blob events Event Grid could not deliver within 24 hours |
 | `access_targets` | `identity` + root | Read by `infra/access` through the remote state: the agents service principal object ID, the `User` / `Agent` role IDs, the app registration IDs, the group IDs, and `resource_group_id`, `key_vault_id`, `storage_docs_id`, `frontend_storage_id`, `search_service_id`. No secrets |
@@ -1294,7 +1300,7 @@ Follow it with `tail -f infra/tf-apply.log`; the run ends with `Apply complete! 
 | Chat shows an error right after the POST, or never polls | Old SPA against the new supervisor (it expects the answer in the POST response) | `make deploy-frontend` with the current frontend |
 | `GET /a2a/tasks/{id}` → 404 | The task belongs to another user (reported as missing), or the ID is wrong | Poll with the token of the user who submitted it |
 | Supervisor 503 on `GET /a2a/tasks/{id}` (log `Task <id> status unavailable`), or POST failing | The supervisor cannot reach the table: `/tables` facade 401/403, missing `supervisor_task_table`, or `TASK_STORE_ENDPOINT` wrong | Check the supervisor logs; `az role assignment list --assignee <supervisor MI> --scope <table ID>` |
-| 401 from an outbound facade (`/keyvault`, `/content-safety`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp`) | Token for the wrong audience, or no token | The app must request a token for the backend's own audience (e.g. `https://vault.azure.net`); APIM forwards it unchanged |
+| 401 from an outbound facade (`/keyvault`, `/content-safety`, `/tables`, `/feedback-blob`, `/blob`, `/search`, `/foundry`, `/mcp`) | Token for the wrong audience, or no token | The app must request a token for the backend's own audience (e.g. `https://vault.azure.net`); APIM forwards it unchanged |
 | 403 from an outbound facade | The caller's `azp` / `appid` is not in that facade's allow-list (`apim_outbound.tf`), e.g. a specialist calling `/search`, or an identity recreated with a new client ID before the policy was re-applied | Re-apply (the allow-lists are built from the current client IDs); call only the facades the identity is listed for |
 | 403 from the backend behind a facade | The caller passed APIM but lacks its own data-plane role | Check that identity's role assignments (the facade does not use APIM's identity) |
 | `KeyBasedAuthenticationNotPermitted` | A client used an account key or SAS on a keyless storage account | Use Entra (`--auth-mode login`, `DefaultAzureCredential`, Storage Explorer signed in with Entra) and a data-plane role |

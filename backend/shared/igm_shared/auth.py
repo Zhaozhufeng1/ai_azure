@@ -41,6 +41,9 @@ class CallerContext:
     # replaced the `groups` claim with a Graph reference. `groups` is then empty,
     # so group-based checks fail closed.
     groups_overage: bool = False
+    # The user's sign-in name (preferred_username, or upn in v1 tokens); empty
+    # for app tokens. `name` is the display name, falling back to it.
+    username: str = ""
 
 
 async def _get_jwks(tenant_id: str) -> dict:
@@ -136,6 +139,7 @@ async def verify_token(
         raw_token=token,
         is_obo=is_obo,
         groups_overage=groups_overage,
+        username=claims.get("preferred_username", claims.get("upn", "")),
     )
 
 

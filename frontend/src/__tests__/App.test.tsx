@@ -5,6 +5,7 @@
  * 5.2 Chat input
  * 5.3 Send message
  * 5.6 Markdown rendering
+ * 5.7 Answer ratings (thumbs up / down)
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -42,6 +43,7 @@ const history = vi.hoisted(() => ({
   clearConversations: vi.fn(),
   getMemorySetting: vi.fn(),
   setMemorySetting: vi.fn(),
+  rateAnswer: vi.fn(),
 }));
 vi.mock("../api", () => ({
   removeLegacyHistory: vi.fn(),
@@ -59,6 +61,7 @@ function resetHistory() {
   history.clearConversations.mockReset().mockResolvedValue(0);
   history.getMemorySetting.mockReset().mockResolvedValue(false);
   history.setMemorySetting.mockReset().mockImplementation(async (on: boolean) => on);
+  history.rateAnswer.mockReset().mockImplementation(async (_c: string, _t: string, r: unknown) => r);
 }
 
 // ── Tests ───────────────────────────────────────────────────────────
@@ -471,3 +474,92 @@ describe("App — long-term memory", () => {
   });
 });
 
+
+describe("App — 5.7 answer ratings", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetHistory();
+  });
+
+  async function ask() {
+    mockSendMessage.mockResolvedValue({
+      answer: "20 days.",
+      conversationId: "conv-1",
+      turnId: "turn-1",
+      memories: [],
+    });
+    render(<App />);
+    await userEvent.type(screen.getByPlaceholderText(/Ask an HR/), "What is PTO?");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("20 days.");
+  }
+
+  it("rates a new answer up, and clears it with a second click", async () => {
+    await ask();
+    const up = screen.getByRole("button", { name: "Good answer" });
+    expect(up).toHaveAttribute("aria-pressed", "false");
+
+    await userEvent.click(up);
+    expect(history.rateAnswer).toHaveBeenLastCalledWith("conv-1", "turn-1", "up");
+    await waitFor(() => expect(up).toHaveAttribute("aria-pressed", "true"));
+
+    await userEvent.click(up);
+    expect(history.rateAnswer).toHaveBeenLastCalledWith("conv-1", "turn-1", null);
+    await waitFor(() => expect(up).toHaveAttribute("aria-pressed", "false"));
+  });
+
+  it("switches from up to down", async () => {
+    await ask();
+    await userEvent.click(screen.getByRole("button", { name: "Good answer" }));
+    await userEvent.click(screen.getByRole("button", { name: "Bad answer" }));
+
+    expect(history.rateAnswer).toHaveBeenLastCalledWith("conv-1", "turn-1", "down");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Bad answer" })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: "Good answer" })).toHaveAttribute("aria-pressed", "false");
+    });
+  });
+
+  it("puts the rating back and says so when it cannot be saved", async () => {
+    await ask();
+    history.rateAnswer.mockRejectedValueOnce(new Error("This answer can no longer be rated."));
+
+    await userEvent.click(screen.getByRole("button", { name: "Bad answer" }));
+
+    expect(await screen.findByText("This answer can no longer be rated.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Bad answer" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("shows the saved rating of a reopened conversation", async () => {
+    history.listConversations.mockResolvedValue([{ id: "conv-9", title: "Old", updatedAt: 1 }]);
+    history.getConversation.mockResolvedValue({
+      id: "conv-9",
+      title: "Old",
+      updatedAt: 1,
+      messages: [
+        { role: "user", content: "Q", id: "t9-q" },
+        { role: "assistant", content: "A", id: "t9-a", turnId: "t9", rating: "down" },
+      ],
+    });
+    render(<App />);
+
+    await userEvent.click(await screen.findByText("Old"));
+
+    expect(await screen.findByRole("button", { name: "Bad answer" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Good answer" }));
+    expect(history.rateAnswer).toHaveBeenLastCalledWith("conv-9", "t9", "up");
+  });
+
+  it("offers no rating on an error", async () => {
+    mockSendMessage.mockRejectedValue(new Error("Service unavailable"));
+    render(<App />);
+    await userEvent.type(screen.getByPlaceholderText(/Ask an HR/), "Hello");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await screen.findByText(/Service unavailable/);
+    expect(screen.queryByRole("button", { name: "Good answer" })).not.toBeInTheDocument();
+  });
+});

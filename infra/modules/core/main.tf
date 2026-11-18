@@ -13,6 +13,11 @@ variable "name_prefix" { type = string }
 variable "location" { type = string }
 variable "resource_group_name" { type = string }
 variable "tags" { type = map(string) }
+variable "feedback_soft_delete_days" {
+  description = "Days a deleted or overwritten rating record blob can be restored (1 to 365)."
+  type        = number
+  default     = 365
+}
 
 resource "azurerm_log_analytics_workspace" "law" {
   name                = "log-${var.name_prefix}"
@@ -103,7 +108,7 @@ resource "azapi_resource" "state" {
   tags      = var.tags
   body      = local.secretless_storage_body
 
-  response_export_values = ["properties.primaryEndpoints.table"]
+  response_export_values = ["properties.primaryEndpoints.table", "properties.primaryEndpoints.blob"]
 }
 
 resource "azapi_resource" "supervisor_tasks" {
@@ -121,12 +126,73 @@ resource "azapi_resource" "conversations" {
   parent_id = "${azapi_resource.state.id}/tableServices/default"
 }
 
+# Answer ratings, kept after the user deletes the conversation
+# (igm_shared/feedback_store.py): one row per rated turn and user (the rating,
+# the user, the question and answer) in this table, and the turn's workflow
+# (<oid>/<turn>.record.json, written by the supervisor) and audit envelope
+# (<oid>/<turn>.trace.json, written by the turn curator) in the container.
+# Nothing deletes them: no history delete, purge or lifecycle rule reaches
+# this table or container.
+resource "azapi_resource" "feedback_table" {
+  type      = "Microsoft.Storage/storageAccounts/tableServices/tables@2023-01-01"
+  name      = "feedback"
+  parent_id = "${azapi_resource.state.id}/tableServices/default"
+}
+
+# Blob protection for the rating records: every overwrite keeps the previous
+# version, and a deleted blob or container can be restored for
+# feedback_soft_delete_days. Only the feedback container holds blobs here.
+resource "azapi_resource" "state_blob_service" {
+  type      = "Microsoft.Storage/storageAccounts/blobServices@2023-01-01"
+  name      = "default"
+  parent_id = azapi_resource.state.id
+  body = {
+    properties = {
+      isVersioningEnabled = true
+      deleteRetentionPolicy = {
+        enabled = true
+        days    = var.feedback_soft_delete_days
+      }
+      containerDeleteRetentionPolicy = {
+        enabled = true
+        days    = var.feedback_soft_delete_days
+      }
+    }
+  }
+}
+
+resource "azapi_resource" "feedback_container" {
+  type      = "Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01"
+  name      = "feedback"
+  parent_id = azapi_resource.state_blob_service.id
+  body = {
+    properties = { publicAccess = "None" }
+  }
+}
+
 # Who read, wrote or deleted what in the state tables (task state and
 # conversation history), including administrators: Log Analytics
 # (StorageTableLogs). Logs only; no metrics.
 resource "azurerm_monitor_diagnostic_setting" "state_tables" {
   name                       = "ds-${var.name_prefix}-state-tables"
   target_resource_id         = "${azapi_resource.state.id}/tableServices/default"
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.law.id
+
+  enabled_log {
+    category = "StorageRead"
+  }
+  enabled_log {
+    category = "StorageWrite"
+  }
+  enabled_log {
+    category = "StorageDelete"
+  }
+}
+
+# The same for the rating records (feedback container): who read or changed them.
+resource "azurerm_monitor_diagnostic_setting" "state_blobs" {
+  name                       = "ds-${var.name_prefix}-state-blobs"
+  target_resource_id         = azapi_resource.state_blob_service.id
   log_analytics_workspace_id = azurerm_log_analytics_workspace.law.id
 
   enabled_log {
@@ -215,6 +281,9 @@ output "state_storage_id" { value = azapi_resource.state.id }
 output "state_table_endpoint" { value = azapi_resource.state.output.properties.primaryEndpoints.table }
 output "task_table_name" { value = azapi_resource.supervisor_tasks.name }
 output "conversation_table_name" { value = azapi_resource.conversations.name }
+output "state_blob_endpoint" { value = azapi_resource.state.output.properties.primaryEndpoints.blob }
+output "feedback_table_name" { value = azapi_resource.feedback_table.name }
+output "feedback_container_name" { value = azapi_resource.feedback_container.name }
 output "acr_id" { value = azurerm_container_registry.acr.id }
 output "acr_login_server" { value = azurerm_container_registry.acr.login_server }
 output "frontend_storage_id" { value = azapi_resource.frontend.id }

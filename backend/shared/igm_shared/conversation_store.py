@@ -23,6 +23,11 @@ object ID from the validated token, never from a request):
   p|memory                                      the user's memory setting
                                                 (opt-in, phase 3)
 
+A turn row also holds the user's rating of its answer (feedback = "up" or
+"down", feedback_at), shown again when the conversation is reopened. The
+kept copy of each rating, with the turn's text and workflow, is
+feedback_store.py's: it survives the conversation's deletion and the purge.
+
 The turn row also carries the prompt's labels (prompt_sensitivity,
 prompt_document_groups): the context its rewrite drew on and the replies it
 got. Context assembly (context.py) reads turns, replies and summaries and
@@ -62,6 +67,9 @@ ALL = "all"
 MAX_TEXT_CHARS = task_store.MAX_CONTENT_CHARS
 TITLE_CHARS = 60
 LIST_LIMIT = 50
+
+# Answer ratings (thumbs up / down): on the turn row here, kept by feedback_store.
+RATINGS = ("up", "down")
 
 # Same rule as turn_context.valid_id (and APIM): safe in a RowKey, no "|".
 _ID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
@@ -444,6 +452,7 @@ async def get_conversation(
             "prompt": str(e.get("prompt", "")),
             "answer": str(e.get("answer", "")),
             "memories": _json_list(e.get("memories")),
+            "rating": e.get("feedback") if e.get("feedback") in RATINGS else None,
         }
         for e in await _query(oid, _turn_prefix(conversation_id))
     ]
@@ -582,6 +591,87 @@ async def recent_summaries(oid: str, *, since: float, exclude: str = "") -> list
 
 # --- Memory (phase 3) ----------------------------------------------------------
 
+
+def _stored(entity: dict[str, Any]) -> dict[str, Any]:
+    """An entity as read, without the service's metadata, ready to write back."""
+    return {k: v for k, v in entity.items() if not k.startswith(("odata.", "Timestamp"))}
+
+
+# --- Answer ratings (kept by feedback_store) --------------------------------
+
+
+@dataclass
+class TurnRecord:
+    """One stored turn with its specialists' replies (what a rating keeps)."""
+
+    entity: dict[str, Any]
+    replies: list[dict[str, Any]]
+
+    def snapshot(self) -> dict[str, Any]:
+        """The turn's text, labels and workflow steps, as the user saw them."""
+        e = self.entity
+        return {
+            "conversation_id": str(e.get("conversation_id", "")),
+            "turn_id": str(e.get("turn_id", "")),
+            "accepted_at": float(e.get("accepted_at", 0.0)),
+            "question": str(e.get("prompt", "")),
+            "answer": str(e.get("answer", "")),
+            "question_labels": (
+                _labels_of(e, "prompt_") if e.get("prompt_sensitivity") else Labels(USER)
+            ).to_dict(),
+            "answer_labels": _labels_of(e).to_dict(),
+            "memories": _json_list(e.get("memories")),
+            # The specialists the supervisor routed to, in the order they were stored.
+            "steps": [
+                {
+                    # RowKey r|<conversation>|<ms>|<turn>|<agent>
+                    "agent": str(r.get("RowKey", "")).rsplit("|", 1)[-1],
+                    "question": str(r.get("question", "")),
+                    "answer": str(r.get("content", "")),
+                    "labels": _labels_of(r).to_dict(),
+                }
+                for r in self.replies
+            ],
+        }
+
+
+async def find_turn(oid: str, conversation_id: str, turn_id: str) -> TurnRecord | None:
+    """The caller's turn and its replies; None if not in the caller's history."""
+    _check_oid(oid)
+    if not valid_id(conversation_id) or not valid_id(turn_id):
+        return None
+    turn = next(
+        (
+            e
+            for e in await _query(oid, _turn_prefix(conversation_id))
+            if str(e.get("turn_id", "")) == turn_id
+        ),
+        None,
+    )
+    if turn is None:
+        return None
+    replies = [
+        e
+        for e in await _query(oid, _reply_prefix(conversation_id))
+        if str(e.get("turn_id", "")) == turn_id
+    ]
+    return TurnRecord(entity=turn, replies=replies)
+
+
+async def set_turn_rating(turn: TurnRecord, rating: str | None, now: float) -> None:
+    """Show `rating` on the turn row (None clears it)."""
+    if rating is not None and rating not in RATINGS:
+        raise ValueError(f"rating must be one of {RATINGS} or None")
+    entity = _stored(turn.entity)
+    if rating is None:
+        entity.pop("feedback", None)
+        entity.pop("feedback_at", None)
+    else:
+        entity["feedback"] = rating
+        entity["feedback_at"] = float(now)
+    await _put(entity)
+
+
 MEMORY_SETTING = "p|memory"
 
 
@@ -626,6 +716,6 @@ async def mark_memory_built(oid: str, conversation_id: str, updated_at: float) -
     entity = await _get(oid, _conv_key(conversation_id))
     if entity is None or float(entity.get("updated_at", 0.0)) != float(updated_at):
         return  # deleted, or continued since: not marked
-    entity = {k: v for k, v in entity.items() if not k.startswith(("odata.", "Timestamp"))}
+    entity = _stored(entity)
     entity["memory_built_at"] = float(updated_at)
     await _put(entity)

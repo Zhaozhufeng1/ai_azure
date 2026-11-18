@@ -1,6 +1,6 @@
 <!--
   APIM inbound policy for the outbound facades (/content-safety, /keyvault,
-  /tables, /blob, /search, /foundry, /mcp): every HTTP call the agents and MCP
+  /tables, /feedback-blob, /blob, /search, /foundry, /mcp): every HTTP call the agents and MCP
   make goes through APIM.
 
   - Validates the caller's own Entra token (v1 or v2) for this backend's

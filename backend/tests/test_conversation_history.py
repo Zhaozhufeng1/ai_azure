@@ -230,7 +230,9 @@ class TestStore:
 # --- Routes, end to end with the inbox worker ----------------------------------
 
 
-class TestRoutes:
+class _RouteHarness:
+    """The supervisor app with a fake caller and moderation (shared by the route tests)."""
+
     @pytest.fixture(autouse=True)
     def _deps(self) -> Any:
         from igm_shared.auth import CallerContext, validate_token
@@ -296,6 +298,8 @@ class TestRoutes:
             ],
         }
 
+
+class TestRoutes(_RouteHarness):
     def test_completed_turn_is_listed_and_readable(self, inbox: Any) -> None:
         with self._client() as client:
             self._ask(client, inbox, "What is PTO?", "conv-1", self._hr_and_research)

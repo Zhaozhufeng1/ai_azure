@@ -20,6 +20,9 @@ Two governance features sit across the whole platform:
 - a **Unified Audit Envelope**: one curated audit record per conversation turn in the Log
   Analytics table `IgmTurnEnvelope_CL` ([Audit envelope](#audit-envelope)).
 
+Users rate each answer with 👍 / 👎; ratings are kept even after the conversation is deleted
+([Answer ratings](#answer-ratings)).
+
 There are no static secrets in the request path: no APIM subscription keys, no service keys or
 connection strings in the apps, no storage account keys (shared key access is disabled on every
 storage account); every hop authenticates with an Entra token (user, on-behalf-of or managed
@@ -154,11 +157,13 @@ user's delegated MCP token (and APIM `/mcp` admits only tokens issued to the age
 | Layer | Resource | Notes |
 |---|---|---|
 | Edge | Azure Front Door + WAF | Serves the SPA (`/*`) and forwards `/supervisor/*` to APIM, so the SPA and its API share one origin |
-| Gateway | APIM Consumption (`apim-igmpilot`) | User traffic (`/supervisor`), all LLM calls (`/openai`), the kill switch state (`/governance/kill-switch`) and the outbound facades `/content-safety`, `/keyvault`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp` (`infra/apim_outbound.tf`, see [Security model](#security-model)); Entra tokens only, no subscription keys. TLS 1.0/1.1 and SSL 3.0 disabled on both sides |
+| Gateway | APIM Consumption (`apim-igmpilot`) | User traffic (`/supervisor`), all LLM calls (`/openai`), the kill switch state (`/governance/kill-switch`) and the outbound facades `/content-safety`, `/keyvault`, `/tables`, `/feedback-blob`, `/blob`, `/search`, `/foundry`, `/mcp` (`infra/apim_outbound.tf`, see [Security model](#security-model)); Entra tokens only, no subscription keys. TLS 1.0/1.1 and SSL 3.0 disabled on both sides |
 | Agents | ACA apps `ca-igmpilot-supervisor`, `ca-igmpilot-hr`, `ca-igmpilot-research` | Port 8080 in the container; one image each; `min_replicas = 1` (Service Bus work can't wake a replica scaled to zero). Only the supervisor has external ingress and an HTTP task API (`POST`/`GET /a2a/tasks`) |
 | Tools | ACA app `ca-igmpilot-mcp` | External ingress, reached through APIM `/mcp`; calls Search, Key Vault, Blob Storage and the Foundry project through the APIM facades with its managed identity (narrowly scoped roles) |
 | Messaging | Service Bus namespace `sb-igmpilot`, topic `agent-tasks` | Subscriptions `supervisor-inbox` (user requests), `hr`, `research`, `supervisor-replies`; sessions required, lock 1 min, TTL 5 min, max delivery 3 |
 | Task state | Storage account `stigmpilotstate`, table `supervisortasks` | One row per accepted request (`submitted` → `working` → `completed`/`failed`), written by the supervisor through APIM `/tables` |
+| Conversation history | Same account, table `conversations` | Each user's conversations, one partition per user; deleted by the user or after 90 days |
+| Answer ratings (feedback store) | Same account, table `feedback` and container `feedback` (versioning, 365-day soft delete) | Every rating with the user, the redacted question and answer, the agent workflow and the turn's audit envelope; never deleted. See [Answer ratings](#answer-ratings) |
 | AI | Azure OpenAI (`aoai-igmpilot`), Content Safety (`cs-igmpilot`) | Default deployments `gpt-5-mini` and `text-embedding-3-small`. Azure OpenAI: API keys disabled, reachable only through APIM |
 | Web search | Foundry account `aif-igmpilot` (project `web-search`, deployment `gpt-4.1-mini`), Grounding with Bing Search `bing-igmpilot` | MCP `web_search` runs a Foundry agent with its managed identity (custom least-privilege role); replaces the retired Bing Search v7 API |
 | Data | AI Search (`srch-igmpilot`, index `hr-docs`), Storage (`stigmpilotdocs`, container `hr-docs`), Key Vault | Document-level ACL by Entra group (Terraform-managed groups `igm-pilot-hr-admins`, `igm-pilot-people-managers`). All three storage accounts (`docs`, `web`, `state`) have shared key access disabled (Entra only) |
@@ -257,12 +262,13 @@ for the `dev` stage (the pilot) in [`infra/env/dev/stage.tfvars`](infra/env/dev/
 | hr, research | Key Vault key `task-token-<self>` (APIM `/keyvault`) | Own MI | Same role, own key only (unwrap) |
 | Supervisor, hr, research | Service Bus `agent-tasks` | Own MI | `Data Sender` on the topic, `Data Receiver` on its own subscription (the supervisor: `supervisor-replies` and `supervisor-inbox`) |
 | Supervisor | Table `supervisortasks` (APIM `/tables`) | Own MI | `Storage Table Data Contributor` on that one table |
+| Supervisor | Tables `conversations` and `feedback` (APIM `/tables`), container `feedback` (APIM `/feedback-blob`) | Own MI | `Storage Table Data Contributor` on each table, `Storage Blob Data Contributor` on the container |
 | hr, research | MCP `/tools/call` (APIM `/mcp`) | The user's OBO token from the task | Delegated scope `tool_access` |
 | MCP | AI Search, Blob Storage, Key Vault (APIM `/search`, `/blob`, `/keyvault`) | MCP MI | `Search Index Data Reader` on index `hr-docs`; `Storage Blob Data Reader` on container `hr-docs`; `Key Vault Secrets User` per policy secret |
 | MCP | Foundry project `web-search` (APIM `/foundry`) | MCP MI | Custom role `igmpilot Foundry agent runner` |
 | Supervisor, hr, research, MCP | Content Safety (APIM `/content-safety`) | Own MI | `Cognitive Services User` |
 | Supervisor, hr, research, MCP | APIM `/governance/kill-switch` | Own MI token for `api://igm-pilot-agents` | Any valid token for the agents app; MCP holds `KillSwitch.Read` (no `/openai` access) because the app requires assignment |
-| Curator job | Log Analytics (query), DCR (ingest), ACR | Curator MI | `Log Analytics Reader` on the workspace, `Monitoring Metrics Publisher` on the DCR, `AcrPull` |
+| Curator job | Log Analytics (query), DCR (ingest), ACR; table and container `feedback` (directly, not through APIM) | Curator MI | `Log Analytics Reader` on the workspace, `Monitoring Metrics Publisher` on the DCR, `AcrPull`; `Storage Table Data Contributor` on table `feedback`, `Storage Blob Data Contributor` on container `feedback` |
 | Operator (`az login`) | APIM named value `kill-switch-state` | Operator's ARM token | `API Management Service Contributor` on `apim-igmpilot` |
 
 **APIM outbound facades** (`infra/apim_outbound.tf`, policy
@@ -280,7 +286,8 @@ caller's identity and the roles above stay as narrow as before.
 |---|---|---|
 | `/content-safety` | Content Safety | Supervisor, hr, research and MCP managed identities |
 | `/keyvault` | Key Vault (task-token keys; MCP: policy secrets) | Supervisor, hr, research and MCP managed identities |
-| `/tables` | Table endpoint of `stigmpilotstate` | Supervisor managed identity |
+| `/tables` | Table endpoint of `stigmpilotstate` | Supervisor and memory job managed identities |
+| `/feedback-blob` | Blob endpoint of `stigmpilotstate` (the `feedback` container, by RBAC) | Supervisor managed identity |
 | `/blob` | Blob endpoint of `stigmpilotdocs` | MCP managed identity |
 | `/search` | AI Search | MCP managed identity |
 | `/foundry` | Foundry account host (web search project) | MCP managed identity |
@@ -542,9 +549,87 @@ Apps appear as `AppRoleName` `igm-pilot.<service>` (for example `igm-pilot.super
 `kill_switch_blocked`. Each has `reason`, `caller_oid`, `client_ip` and `agent`, and the turn ID
 when raised inside a turn.
 
+### Answer ratings
+
+Each answer in the chatbot has 👍 / 👎 (click the selected one again to clear it). The SPA calls
+`PUT /supervisor/conversations/{conversation}/turns/{turn}/feedback` with `{"rating": "up" |
+"down" | null}`; only the user who asked can rate a turn (404 otherwise). There is no comment
+box.
+
+**The feedback store** ([`igm_shared/feedback_store.py`](backend/shared/igm_shared/feedback_store.py),
+module notes in [backend/README.md](backend/README.md#feedback_store)) keeps every rating with the
+user, the turn's redacted question and answer, and the turn's agent workflow, **outside the
+user's history**: deleting the conversation, Forget everything and the 90-day history purge never
+remove it, and nothing else does. The turn curator later adds the turn's audit envelope. All of
+it is in the storage account `st<prefix>state`:
+
+| Where | Written by | When | Holds |
+| --- | --- | --- | --- |
+| Table `feedback`, one row per rated turn and user | Supervisor | Each rating | The rating, the user, the redacted question and answer (fields below) |
+| Container `feedback`, `<user object ID>/<turn ID>.record.json` | Supervisor | Each rating | The same, plus the agent workflow and every rating change |
+| Container `feedback`, `<user object ID>/<turn ID>.trace.json` | Turn curator ([`feedback_traces.py`](backend/audit_envelope/curator/feedback_traces.py)) | Once, 15+ minutes after the turn (the next curator run after its envelope is stored) | The turn's audit envelope |
+
+**Table `feedback`** (PartitionKey = turn ID, RowKey = user object ID: the turn ID is chosen by
+the client, so it is unique only together with the user):
+
+| Field | Meaning |
+| --- | --- |
+| `rating` | `up`, `down`, or `none` (the user cleared it; the row stays) |
+| `rated_at`, `first_rated_at` | Latest and first rating time (Unix seconds, UTC) |
+| `caller_oid` | The user's Entra object ID (from the validated token) |
+| `caller_name` | The user's display name (`name` claim) |
+| `caller_username` | The user's sign-in name (`preferred_username`, or `upn` in v1 tokens) |
+| `conversation_id`, `turn_id` | The rated turn (`turn_id` = `TurnId` in the audit envelope) |
+| `accepted_at` | When the question was asked (Unix seconds, UTC) |
+| `question_redacted`, `answer_redacted` | The question and the final answer, redacted (see below), up to 30,000 characters each |
+| `answer_sensitivity` | The answer's sensitivity label (`general`, `confidential`, `restricted`) |
+| `record_blob` | Name of the record blob |
+| `trace_status` | `pending` (waiting for the envelope), `complete`, or `missing` (no envelope a day after the turn) |
+| `trace_blob`, `trace_at` | Name of the trace blob and when the curator wrote it (set when `complete` or `missing`) |
+
+**`<oid>/<turn>.record.json`**:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | `1` |
+| `user` | `oid`, `name` (display name), `username` (sign-in name) |
+| `conversation_id`, `turn_id`, `accepted_at` | The rated turn |
+| `question_redacted`, `answer_redacted` | As in the table |
+| `question_labels`, `answer_labels` | `source_agent`, `document_groups`, `sensitivity` of the question (the context its rewrite used) and of the answer |
+| `memories_redacted` | The long-term memory items the answer used ("Memories used"), redacted |
+| `steps` | The **agent workflow**: one entry per specialist the supervisor routed to, with `agent`, `question_redacted` (the question that agent was given), `answer_redacted` (its reply) and `labels` |
+| `rating` | The current rating |
+| `ratings` | **Every rating change**, oldest first: `rating`, `rated_at` |
+
+**`<oid>/<turn>.trace.json`**: the turn's stored envelope as is, every column of
+[Envelope columns](backend/audit_envelope/README.md#envelope-columns): the route (`RoutedTo`),
+the agents, every span with its attributes, MCP tool calls, model calls and tokens, gateway calls,
+app logs, security events, exceptions, platform logs and metrics. Its list columns may be trimmed
+to the 32 KB column limit, as its `TruncatedColumns` says. The envelope itself is deleted after
+365 days; this copy is not.
+
+**Redaction.** Every text in the table and the record goes through `igm_shared.redaction.redact()`,
+as the logs do (see **Redaction** below), but is not cut to the 8,000-character log limit. Names,
+HR details and other free text are not detected, which is why each text keeps its sensitivity
+labels. The envelope's text in `trace.json` was redacted when it was logged.
+
+**Protection and access.** Blob versioning keeps every earlier version of a record; deleted or
+overwritten blobs and a deleted container can be restored for 365 days
+(`feedback_soft_delete_days`). The supervisor has write access to the `feedback` table and
+container only, the curator likewise; nothing else in the account. Reads and writes are logged
+(`StorageTableLogs`, `StorageBlobLogs`). To browse: portal → `st<prefix>state` → Storage browser
+→ Tables → `feedback`, or Blob containers → `feedback`.
+
+Two more copies of a rating, for the app and for analysis:
+
+| Where | What | Kept | Use it for |
+| --- | --- | --- | --- |
+| Turn row in the user's history (`conversations` table) | `feedback`, `feedback_at` | With the conversation | Showing the selected thumb when the conversation is reopened |
+| `AppTraces` event `turn_feedback` (`Properties.turn_id`, `conversation_id`, `rating`, `caller_oid`; no text) | Every change | 90 days | Analysis joined with the turn's audit envelope on `TurnId` and `CallerOid` ([queries](backend/audit_envelope/README.md#query)) |
+
 **Redaction.** Prompts and answers are logged only after `igm_shared.redaction.redact()`: tokens
 and JWTs, emails, US SSNs, card numbers and phone numbers are masked, and text is truncated to
-1000 characters. Names and other free-text personal details are **not** detected.
+8000 characters. Names and other free-text personal details are **not** detected.
 
 **On top of the data** (in `infra/modules/monitoring`; the kill switch and audit envelope modules
 add their own, listed after the table):
@@ -689,7 +774,7 @@ Backfill a window with `python curator.py --start … --end …` in `backend/aud
 | `backend/mcp_server/` | MCP tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs` | [`backend/mcp_server/README.md`](backend/mcp_server/README.md) |
 | `backend/ingestion_local/` | Operators' ingestion: HR sample corpus, `ingest_local.py` | [`backend/ingestion_local/README.md`](backend/ingestion_local/README.md) |
 | `backend/ingest_docs/` | Event-driven ingestion: Azure Function, one blob event → the documents index | [`backend/ingest_docs/README.md`](backend/ingest_docs/README.md) |
-| `backend/tests/` | Pytest suite (464 tests): 298 for the services (phases 2–4: 109, 113, 76), 129 in `kill_switch/` (Phase 7), 37 in `audit_envelope/` (Phase 8) | [`test-plan.md`](test-plan.md) |
+| `backend/tests/` | Pytest suite (738 tests): 547 for the services (phases 2–4), 147 in `kill_switch/` (Phase 7), 44 in `audit_envelope/` (Phase 8) | [`test-plan.md`](test-plan.md) |
 | `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` build an optional nginx image (`make images`; Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
 | `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`) | [`infra/README.md`](infra/README.md) |
 | `infra/env/` | One folder per stage (`dev` = the pilot, `staging`, `prod` = templates): `stage.tfvars` (settings), `backend.hcl` (where the state lives), `access.tfvars`, `access-backend.hcl` (committed); `members.tfvars` (people, gitignored, from `env/members.tfvars.example`) | [`infra/README.md`](infra/README.md#apply) |
@@ -792,6 +877,7 @@ Key environment variables (full list with comments in [`.env.example`](.env.exam
 | `SUPERVISOR_INBOX_SUBSCRIPTION` | supervisor | Subscription of queued user requests (default `supervisor-inbox`) |
 | `TASK_STORE_ENDPOINT`, `TASK_STORE_TABLE` | supervisor | Task state: Table Storage endpoint (in Azure APIM `/tables`; empty = in memory), table (default `supervisortasks`) |
 | `TASK_RESULT_TIMEOUT_SECONDS` | supervisor | A task still pending after this is reported `failed` (default 600) |
+| `FEEDBACK_STORE_TABLE`, `FEEDBACK_BLOB_ENDPOINT`, `FEEDBACK_CONTAINER` | supervisor | Feedback store: table (default `feedback`, same endpoint as the task store), blob endpoint (in Azure APIM `/feedback-blob`; empty = in memory), container (default `feedback`) |
 | `MCP_SERVER_URL` | specialists | MCP server (in Azure APIM `/mcp`) |
 | `DELEGATION_POLICY` | supervisor, specialists | Specialist → allowed Entra group IDs |
 | `CONTENT_SAFETY_ENDPOINT`, `CONTENT_SAFETY_KEY` | agents, MCP | Moderation (key for local dev only) |
@@ -1181,9 +1267,9 @@ Phase 8 uses the same defaults as Phase 6 (`APIM_URL`, `RESOURCE_GROUP`, `NAME_P
 `LOG_ANALYTICS_WORKSPACE`) and gets `AGENT_TOKEN` from the Azure CLI when unset, so 8.6 sends one
 real turn through APIM whenever `az` is signed in.
 
-Run the backend suite directly with `cd backend && python -m pytest -q` (464 tests, including
-`tests/kill_switch` and `tests/audit_envelope`; all pass); the frontend with
-`cd frontend && npm test` (30 tests). CI runs both on every push to `dev_zz1` and every pull
+Run the backend suite directly with `cd backend && python -m pytest -q` (738 tests, including
+`tests/kill_switch` and `tests/audit_envelope`; all pass on 2026-11-18); the frontend with
+`cd frontend && npm test` (60 tests). CI runs both on every push to `dev_zz1` and every pull
 request into `main`.
 
 ---
@@ -1299,7 +1385,7 @@ secretless change, the kill switch and the Unified Audit Envelope (applied 2026-
 `KillSwitch.Read` fix applied 2026-11-02). Since then: the `User` sign-in role, the asynchronous
 intake with Service Bus in front of every agent and the APIM outbound facades, secretless
 storage, remote state per stage, the access configuration and CI/CD (`ci.yml`, `cd.yml`). The
-backend suite passes (464 tests) and the frontend suite (30 tests); `test.sh` was updated for the
+backend suite passes (738 tests on 2026-11-18) and the frontend suite (60 tests); `test.sh` was updated for the
 `202` + polling flow on 2026-11-11 and its local phases pass, but Phases 6 and 8 have not been run
 against the new deployment yet ([Testing](#testing)). The last Phase 6 rerun, on 2026-11-02 before
 these changes, passed 30 of 34 checks with the 4 opt-in checks skipped. See [`test-plan.md`](test-plan.md) for details and open items.
