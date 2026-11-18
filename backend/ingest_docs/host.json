@@ -16,5 +16,15 @@
         "isEnabled": false
       }
     }
+  },
+  "extensions": {
+    "queues": {
+      "maxPollingInterval": "00:00:10",
+      "visibilityTimeout": "00:05:00",
+      "batchSize": 4,
+      "newBatchThreshold": 0,
+      "maxDequeueCount": 12,
+      "messageEncoding": "none"
+    }
   }
 }

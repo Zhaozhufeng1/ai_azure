@@ -5,17 +5,20 @@
 # Steps, in order (each can be run on its own and rerun safely):
 #
 #   infra     CD by hand with apply: Terraform apply of main, then deploy.yml
-#             (agents, the Function, the SPA). The first time, this creates the
-#             Function with doc_ingest_events_enabled = false.
+#             (agents, the Function, the SPA). Creates the Function and its
+#             queue doc-events, and the event subscription if
+#             doc_ingest_events_enabled is true.
 #   reindex   deploy.yml with ingest only: ingest_local.py --all, so documents
 #             loaded before this change get source_blob. Then checks every
 #             document has it.
 #   enable    Branch from main, set doc_ingest_events_enabled = true in
 #             infra/env/<stage>/stage.tfvars, open a PR, and merge it after
 #             you confirm. Then run "infra" again to create the subscription.
+#             (Events go to a queue, so this need not wait for the code.)
 #   verify    End to end: upload a test blob (group_ids=public), wait for its
 #             document in the index, delete the blob, wait for the document to
-#             go. Lists the dead-letter container if you can read it.
+#             go. Lists the poison queue and the dead-letter container if
+#             you can read them.
 #   status    What is deployed now: Function, event subscription, index.
 #
 #   all       infra, reindex, enable, infra, verify.
@@ -65,6 +68,7 @@ DOCS_ACCOUNT="st${PREFIX}docs"
 FUNC_ACCOUNT="st${PREFIX}func"
 TOPIC="egst-${PREFIX}-docs"
 SUBSCRIPTION="docs-to-doc-ingest"
+QUEUE="doc-events"
 CONTAINER="hr-docs"
 
 # --- Workflow runs -----------------------------------------------------------
@@ -202,15 +206,15 @@ step_enable() {
     git commit --quiet --file - <<EOF
 Enable doc ingestion blob events (${STAGE})
 
-The Function is deployed and the index is re-ingested, so the Event Grid
-subscription can be created (infra/modules/doc_ingest).
+Creates the Event Grid subscription that writes hr-docs blob events to the
+queue the Function pulls from (infra/modules/doc_ingest).
 EOF
     git push --quiet --set-upstream origin "$branch"
     gh pr create \
         --base main \
         --head "$branch" \
         --title "Enable doc ingestion blob events (${STAGE})" \
-        --body "Second apply of the doc ingestion rollout: sets \`doc_ingest_events_enabled = true\` in \`${TFVARS}\`, which creates the Event Grid subscription \`${SUBSCRIPTION}\` (hr-docs blob events -> \`${FUNC}\`). The Function's code is deployed and the index re-ingested. After merge: \`scripts/doc-ingest-rollout.sh infra verify\`."
+        --body "Doc ingestion rollout: sets \`doc_ingest_events_enabled = true\` in \`${TFVARS}\`, which creates the Event Grid subscription \`${SUBSCRIPTION}\` (hr-docs blob events -> queue \`${QUEUE}\`, pulled by \`${FUNC}\`). After merge: \`scripts/doc-ingest-rollout.sh infra verify\`."
     git switch --quiet "$start"
 
     local answer
@@ -274,7 +278,7 @@ step_verify() {
         --only-show-errors \
         --output none
 
-    [[ "$n" -ge 1 ]] || die "the Function did not index the test blob: check Application Insights (cloud_RoleName $FUNC) and the dead-letter container"
+    [[ "$n" -ge 1 ]] || die "the Function did not index the test blob: check Application Insights (cloud_RoleName $FUNC), the queues $QUEUE and $QUEUE-poison, and the dead-letter container"
 
     for i in $(seq 1 36); do
         n="$(count_for_blob "$blob")"
@@ -283,6 +287,16 @@ step_verify() {
     done
     [[ "$n" -eq 0 ]] || die "the document is still in the index 3 minutes after the blob was deleted"
     echo "Removed after about $((i * 5)) s"
+
+    log "Poison queue ($QUEUE-poison)"
+    az storage message peek \
+        --auth-mode login \
+        --account-name "$FUNC_ACCOUNT" \
+        --queue-name "${QUEUE}-poison" \
+        --num-messages 32 \
+        --query 'length(@)' \
+        --output tsv 2>/dev/null \
+        || echo "(cannot read $FUNC_ACCOUNT/${QUEUE}-poison as you: no queue data role there)"
 
     log "Dead-letter container"
     az storage blob list \

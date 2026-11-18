@@ -5,8 +5,11 @@ documents index follows within seconds. No pipeline to run.
 
 ```
 hr-docs container ──BlobCreated / BlobDeleted──▶ Event Grid system topic
-   (docs storage)                                  │  retries up to 24 h, then dead-letters
+   (docs storage)                                  │  writes with its own identity
                                                    ▼
+                                 queue doc-events  (st<prefix>func)
+                                                   ▲  polled (pull) with the Function's identity
+                                                   │
                                  func-<prefix>-doc-ingest  (Flex Consumption, Python 3.11)
                                    │ APIM /blob    read the blob and its metadata
                                    │ APIM /openai  embed the text (Agent app role, kill switch)
@@ -14,8 +17,8 @@ hr-docs container ──BlobCreated / BlobDeleted──▶ Event Grid system top
                                  hr-docs index
 ```
 
-There's no queue: Event Grid's retries and its dead-letter container are
-enough for one-document events. See "Why no queue" below.
+Pull, not push: nothing calls the Function, so it has no trigger endpoint and
+no function key. See "Why a queue" below.
 
 This folder depends on no other ingestion folder, and none on it. Its only
 contract with the operators' path is the documents index definition,
@@ -35,13 +38,13 @@ the fields, and the vector size it checks embeddings against.
 | File | Purpose |
 |---|---|
 | [`ingest_docs.py`](ingest_docs.py) | The logic: event → current blob state → index. No Azure Functions import, so it's unit-tested directly. |
-| [`function_app.py`](function_app.py) | The Function: an Event Grid trigger `ingest_docs` that calls `DocIngestor.handle_event`. |
-| [`host.json`](host.json) | Functions host settings: extension bundle 4.x, 10-minute timeout, no log sampling. |
+| [`function_app.py`](function_app.py) | The Function: a queue trigger `ingest_docs` on `doc-events` that parses the message (`parse_queue_message`) and calls `DocIngestor.handle_event`. |
+| [`host.json`](host.json) | Functions host settings: extension bundle 4.x, 10-minute timeout, no log sampling, and the queue settings (below). |
 | [`requirements.txt`](requirements.txt) | `azure-functions`, `httpx`. `igm_shared` (the index definition, `AoaiClient`, tokens) and `igm_kill_switch` are added at packaging time (deploy.yml). |
 
 ## What one event does
 
-Event Grid delivers **at least once** and **not in order**. The event type is
+Event Grid and the queue deliver **at least once** and **not in order**. The event type is
 only a hint: the handler reads the blob's **current** state and makes the index
 match it, so a redelivery or a late event can't undo a newer change.
 
@@ -74,29 +77,47 @@ the people and pipelines that publish HR documents.
 - an embedding whose size isn't the index's (1,536)
 
 The Function logs these as warnings: `Document rejected: blob=... <reason>`.
+A queue message that isn't one blob event (not JSON, no event type or
+subject) is acknowledged too: `Queue message <id> ignored: <reason>`.
 
-### Retried (transient: the Function fails and Event Grid redelivers)
+### Retried (transient: the Function fails and the message comes back)
 
 - HTTP 429 or 5xx from APIM, Blob Storage or Search; network errors
 - the embedding call failing, including an **engaged kill switch**
 - any other HTTP error (for example 403 while a role assignment propagates)
 
-Event Grid retries with exponential backoff, up to 30 attempts in 24 hours, then
-writes the event to the dead-letter container (`terraform output
-doc_ingest_deadletter_url`). To replay a dead-lettered blob, upload it again,
-or set its metadata again: that raises a new BlobCreated event.
+The failed message becomes visible again after `visibilityTimeout` (5 minutes)
+and is retried, up to `maxDequeueCount` (12) attempts, about an hour. Then the
+host moves it to `doc-events-poison`. To replay, upload the blob again or set
+its metadata again (a new BlobCreated event), or move the poison messages back
+to `doc-events`.
 
-## Why no queue
+Event Grid's own dead-letter container (`terraform output
+doc_ingest_deadletter_url`) only gets events it could not write to the queue
+within 24 hours, for example while its queue role is missing.
 
-| Concern | How it's handled without Service Bus |
+### Queue settings (`host.json`)
+
+| Setting | Value | Why |
+|---|---|---|
+| `maxPollingInterval` | 10 s | An idle queue is polled at most every 10 s (the host backs off from 100 ms). A new document waits at most that long, plus a cold start. |
+| `batchSize`, `newBatchThreshold` | 4, 0 | At most 4 messages at once per instance; with `doc_ingest_max_instances` this caps the embedding calls. |
+| `visibilityTimeout` | 5 min | The wait before a failed message is retried. |
+| `maxDequeueCount` | 12 | Attempts before the poison queue (about an hour). |
+| `messageEncoding` | `none` | The message is read as written; `parse_queue_message` accepts plain or base64-encoded JSON. |
+
+## Why a queue
+
+| Concern | How it's handled |
 |---|---|
-| A burst of uploads hits the embedding quota | `doc_ingest_max_instances` (default 2) caps the instances. 429s are retried by Event Grid. |
-| Long outages, such as the kill switch on all day | Retried for 24 hours, then dead-lettered. Replay by re-uploading. |
+| No secrets | Event Grid writes with its system-assigned identity (Storage Queue Data Message Sender on `doc-events`); the host reads with the Function's identity (Storage Queue Data Contributor on `st<prefix>func`). No function key, no account key. A push subscription would need the `eventgrid_extension` system key. |
+| A burst of uploads hits the embedding quota | Messages wait in the queue; `host.json` and `doc_ingest_max_instances` (default 2) cap the work. 429s are retried. |
+| Long outages, such as the kill switch on all day | Messages keep for 7 days while nothing reads them; failed attempts end in the poison queue, where they can be moved back. |
 | Duplicates and reordering | The handler is idempotent and reads the current state. |
-| Inbound access | Event Grid calls the function through its system key (`azure_function_endpoint`). No publishing passwords (basic auth off). |
+| Inbound access | None for the trigger. The public endpoint is for deployment only, and publishing passwords are off. |
 
-Add a queue only if you need tight throttling, replay of long outages without
-re-uploading, or a function with no public endpoint.
+The cost: up to 10 s of polling delay, and a little polling when the queue is
+idle.
 
 ## Identity and access
 
@@ -109,6 +130,7 @@ the APIM facades:
 | Embeddings, kill switch state | `/openai`, `/governance` | `Agent` app role (`infra/modules/identity`) |
 | Upsert, find by `source_blob`, delete | `/search` | Search Index Data Contributor on the documents index only (`infra/modules/identity`). No Search service role: it can't change the index definition. |
 | Host state, package download | its own storage account | Storage Blob Data Owner on `st<prefix>func` (`infra/modules/doc_ingest`) |
+| The queue trigger (`doc-events`, `doc-events-poison`) | its own storage account | Storage Queue Data Contributor on `st<prefix>func` (`infra/modules/doc_ingest`) |
 
 The facades admit its client ID (`apim_outbound.tf`: `blob`, `search`).
 
@@ -125,7 +147,7 @@ Set by Terraform as app settings (`infra/modules/doc_ingest`):
 | `APIM_BASE_URL`, `API_AUDIENCE`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Embeddings through APIM |
 | `KILL_SWITCH_STATE_URL`, `KILL_SWITCH_TOKEN_SCOPE` | The kill switch (`AoaiClient` enforces it) |
 | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` | The user-assigned identity |
-| `AzureWebJobsStorage__*` | Identity-based host storage (no keys) |
+| `AzureWebJobsStorage__*` | Identity-based host storage and the queue trigger's connection (no keys) |
 | `MAX_DOCUMENT_CHARS`, `VECTOR_DIMENSIONS` | Optional: 24000, 1536 |
 
 ## Setup (once)
@@ -143,15 +165,15 @@ Set by Terraform as app settings (`infra/modules/doc_ingest`):
    deleting their blob leaves them in the index. Re-upload those blobs once
    events are on (step 4), and the Function sets it.
 
-2. **Create the Function** (Terraform, with events still off):
+2. **Create the Function** (Terraform):
 
    ```bash
    make tf-plan STAGE=dev
    make tf-apply STAGE=dev
    ```
 
-   This creates the identity, its roles and facade access, the Function App
-   and its storage, and the Event Grid system topic.
+   This creates the identity, its roles and facade access, the Function App,
+   its storage and the `doc-events` queues, and the Event Grid system topic.
 
 3. **Deploy the code.** deploy.yml's `functions` input, on by default, and in CD:
 
@@ -166,8 +188,9 @@ Set by Terraform as app settings (`infra/modules/doc_ingest`):
    doc_ingest_events_enabled = true
    ```
 
-   then plan and apply. The event subscription needs the function to exist,
-   which is why this comes after step 3.
+   then plan and apply. This can go with step 2: the subscription writes to
+   the queue, not the Function, so events just wait until the code is
+   deployed.
 
 ## Try it
 
@@ -187,7 +210,7 @@ Logs: Application Insights, `traces | where message startswith "Document "`.
 ## Tests
 
 ```bash
-python -m pytest backend/tests/test_ingest_docs.py -q    # 37 tests (test-plan 3.14)
+python -m pytest backend/tests/test_ingest_docs.py -q    # 46 tests (test-plan 3.14)
 python -m pytest backend/tests/test_doc_index.py -q      # the shared index definition (3.15)
 ```
 
