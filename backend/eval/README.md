@@ -71,7 +71,9 @@ supervisor                    AGENT  root (the inbox task; HTTP parent dropped)
 
 ## Rollout (per stage)
 
-1. `make phoenix-image`, then set `phoenix_enabled = true` in
+1. Push the image: `make phoenix-image`, or run `deploy.yml` by hand with
+   only `phoenix` ticked (it skips the rollout while the app doesn't exist).
+   Then set `phoenix_enabled = true` in
    `infra/env/<stage>/stage.tfvars` (and optionally `phoenix_allowed_ip_ranges`),
    then run `make tf-plan tf-apply`. Phoenix starts empty and migrates its
    database on first start.
@@ -91,9 +93,12 @@ Rotate the key with `make phoenix-ingest-key` again (apps pick up the new
 version within 30 minutes), then revoke the old key in Phoenix (Settings → API
 keys).
 
-Upgrade Phoenix: change the pin in `phoenix/requirements.txt`, then run
-`make phoenix-image` and `make phoenix-rollout`. Phoenix migrates the database
-forward, and there is no way back, so read the release notes first.
+Upgrade Phoenix: change the pin in `phoenix/requirements.txt` and merge to
+`main`. CD deploys Phoenix only when `backend/eval/phoenix/` changed in the
+push (or when run by hand with `phoenix` ticked): it builds the image and rolls
+both containers to it. By hand: `make phoenix-image phoenix-rollout`. Phoenix
+migrates the database forward, and there is no way back, so read the release
+notes first.
 
 ## Sign-in
 

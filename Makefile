@@ -228,7 +228,8 @@ min-replicas: ## Keep 1 replica of each specialist (they pull from Service Bus; 
 # ---------------------------------------------------------------------------
 # Phoenix's image is pinned (backend/eval/phoenix/requirements.txt) and rolled
 # out on its own, not with `make rollout`: Phoenix migrates its database on
-# start, and never back.
+# start, and never back. CD does the same (deploy.yml with phoenix) when
+# backend/eval/phoenix changes.
 PHOENIX_DIR = $(BACKEND)/eval/phoenix
 PHOENIX_REPO = eval/phoenix
 PHOENIX_APP = ca-$(NAME_PREFIX)-phoenix

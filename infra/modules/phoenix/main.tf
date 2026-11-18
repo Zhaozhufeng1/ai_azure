@@ -537,8 +537,9 @@ resource "azurerm_container_app" "phoenix" {
     azurerm_private_endpoint.postgres,
   ]
 
-  # deploy.yml rolls both containers to the commit's image; Terraform keeps
-  # :latest only for the first deploy.
+  # deploy.yml (phoenix: CD runs it when backend/eval/phoenix changes) or make
+  # phoenix-rollout rolls both containers to a new image; Terraform sets
+  # :latest only when it creates the app.
   lifecycle {
     ignore_changes = [template[0].container[0].image, template[0].container[1].image]
   }

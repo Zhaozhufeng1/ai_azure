@@ -5,7 +5,10 @@ name: CD
 #   2. plan     terraform plan against the remote state, saved as an artifact
 #   3. apply    the saved plan; only in a run started by hand with "apply"
 #               ticked (Actions > CD > Run workflow), never on a push
-#   4. deploy   images, Container Apps rollout and the SPA (deploy.yml)
+#   4. deploy   images, Container Apps rollout and the SPA (deploy.yml); the
+#               eval platform's Phoenix only when backend/eval/phoenix
+#               changed in the push (or "phoenix" ticked in a run by hand),
+#               since a new Phoenix version migrates its database
 #
 # Applying is manual because GitHub offers required reviewers on a private
 # repository only with GitHub Enterprise: without them, the dev-infra
@@ -67,6 +70,10 @@ on:
         description: 'Skip plan and apply (Terraform already applied by an operator)'
         type: boolean
         default: false
+      phoenix:
+        description: 'Also build and roll out Phoenix (eval platform), even if backend/eval/phoenix did not change'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -86,6 +93,38 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       skip_plan: true
+
+  # Whether this run deploys Phoenix: a push that changed its image, or a
+  # run by hand with "phoenix" ticked.
+  changes:
+    name: Changed parts
+    runs-on: ubuntu-latest
+    outputs:
+      phoenix: ${{ steps.diff.outputs.phoenix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Diff
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PHOENIX_INPUT: ${{ inputs.phoenix }}
+        run: |
+          phoenix=false
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            [ "$PHOENIX_INPUT" = "true" ] && phoenix=true
+          elif [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
+              || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            # No usable previous commit (new branch, force push): deploy it.
+            phoenix=true
+          elif ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- backend/eval/phoenix; then
+            phoenix=true
+          fi
+          echo "phoenix=$phoenix" >> "$GITHUB_OUTPUT"
+          echo "Deploy Phoenix: $phoenix"
 
   plan:
     name: Terraform plan (dev)
@@ -223,12 +262,13 @@ jobs:
 
   deploy:
     name: Deploy apps
-    needs: [checks, plan, apply]
+    needs: [checks, changes, plan, apply]
     # After a successful apply, when there was nothing to apply, or when
     # Terraform was skipped. Not when the plan has changes left unapplied.
     if: >-
       ${{ always()
           && needs.checks.result == 'success'
+          && needs.changes.result == 'success'
           && (needs.plan.result == 'success' || needs.plan.result == 'skipped')
           && (needs.apply.result == 'success'
               || (needs.apply.result == 'skipped' && needs.plan.outputs.has_changes != 'true')) }}
@@ -238,3 +278,4 @@ jobs:
       agents: true
       frontend: true
       ingest: false
+      phoenix: ${{ needs.changes.outputs.phoenix == 'true' }}

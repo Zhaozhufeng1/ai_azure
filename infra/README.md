@@ -905,7 +905,8 @@ that secret only).
 Deployed when `phoenix_enabled` is set (`count`). It contains:
 
 - **Container app** `ca-<prefix>-phoenix`: one replica, on port 6006, from the image
-  `eval/phoenix` (pinned Phoenix, rolled out by `make phoenix-rollout`, not `make rollout`).
+  `eval/phoenix` (pinned Phoenix, rolled out by `deploy.yml` with `phoenix`, which CD sets only
+  when `backend/eval/phoenix/` changed, or by `make phoenix-rollout`; not by `make rollout`).
   - Ingress is external only with `phoenix_allowed_ip_ranges` (plus the Container Apps subnet);
     otherwise it is internal.
   - Sign-in is Entra ID only, through app registration `<prefix>-phoenix` with app roles
@@ -1230,7 +1231,7 @@ The platform configuration also runs in GitHub Actions (Terraform 1.17.0, `TF_DA
 | Workflow | Terraform jobs |
 |---|---|
 | `ci.yml` (push to `dev_zz1`, PRs to `main`, `workflow_call` from `cd.yml`) | `terraform`: `fmt -recursive -check`, `init -backend=false`, `validate`. `plan`: dev, plan identity, environment `dev-plan`, only when the repository variable `TF_PLAN_ENABLED == 'true'` (and not for forks); plan text in the job summary |
-| `cd.yml` (push to `main`, or by hand) | `checks` (`ci.yml` with `skip_plan`) → `plan` (`dev-plan`, `-detailed-exitcode`, plan saved as an artifact for 1 day) → `apply` (`dev-infra`, only in a manual run with the `apply` input ticked and a plan with changes) → `deploy` (`deploy.yml`, `ingest: false`). A push whose plan has changes stops before deploy. `skip_terraform` skips plan and apply (Terraform applied by an operator). Concurrency group `tfstate-dev` |
+| `cd.yml` (push to `main`, or by hand) | `checks` (`ci.yml` with `skip_plan`) → `plan` (`dev-plan`, `-detailed-exitcode`, plan saved as an artifact for 1 day) → `apply` (`dev-infra`, only in a manual run with the `apply` input ticked and a plan with changes) → `deploy` (`deploy.yml`, `ingest: false`, `phoenix` only when `backend/eval/phoenix/` changed or the `phoenix` input is ticked). A push whose plan has changes stops before deploy. `skip_terraform` skips plan and apply (Terraform applied by an operator). Concurrency group `tfstate-dev` |
 
 Both plan jobs fail if the initialized backend is not `azurerm`, so CI never plans against an empty local state.
 
