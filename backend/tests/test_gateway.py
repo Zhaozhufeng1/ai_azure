@@ -23,7 +23,7 @@ from igm_shared.content_safety import ModerationResult
 from jose import jwt
 
 CARD = AgentCard(name="supervisor", description="test", url="/", skills=[])
-TASK = {"task_id": "t-1", "message": {"role": "user", "content": "hello"}}
+TASK = {"turn_id": "t-1", "message": {"role": "user", "content": "hello"}}
 
 
 def _token(**claims: object) -> str:

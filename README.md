@@ -15,7 +15,8 @@ Sentinel** analytics rules on top.
 Two governance features sit across the whole platform:
 
 - a **kill switch** (Mode 1) that stops one agent, one route, one model or everything, enforced
-  in APIM and inside every service ([Kill switch](#kill-switch));
+  in APIM and inside every service, engaged by an operator or, for web egress, by Sentinel after
+  an email approval ([Kill switch](#kill-switch));
 - a **Unified Audit Envelope**: one curated audit record per conversation turn in the Log
   Analytics table `IgmTurnEnvelope_CL` ([Audit envelope](#audit-envelope)).
 
@@ -163,6 +164,7 @@ user's delegated MCP token (and APIM `/mcp` admits only tokens issued to the age
 | Data | AI Search (`srch-igmpilot`, index `hr-docs`), Storage (`stigmpilotdocs`, container `hr-docs`), Key Vault | Document-level ACL by Entra group (Terraform-managed groups `igm-pilot-hr-admins`, `igm-pilot-people-managers`). All three storage accounts (`docs`, `web`, `state`) have shared key access disabled (Entra only) |
 | Observability | Log Analytics `log-igmpilot`, Application Insights, Sentinel | See [Observability](#observability) |
 | Kill switch | APIM named values `kill-switch-state`, `kill-switch-agent-ids`; policy fragment `igm-kill-switch`; API `governance` | Terraform module `infra/modules/kill_switch`; 3 Sentinel rules. See [Kill switch](#kill-switch) |
+| Kill switch automation | Logic App `la-igmpilot-kill-switch` (playbook), Container Apps job `caj-igmpilot-kill-switch` and its identity `id-igmpilot-kill-switch`, API connections `con-igmpilot-sentinel` and `con-igmpilot-office365` (approval email), Sentinel automation rule | Terraform module `infra/modules/kill_switch_automation`; 2 Sentinel rules (*Web egress blocked across users*, *Automatic containment failed*); grants in `infra/access`. See [Kill switch](#kill-switch) |
 | Audit envelope | Table `IgmTurnEnvelope_CL`, DCE `dce-igmpilot-audit`, DCR `dcr-igmpilot-turn-envelope`, ACA job `caj-igmpilot-turn-curator` (identity `id-igmpilot-turn-curator`) | Terraform module `infra/modules/audit_envelope`; 3 workspace functions and a hunting query. See [Audit envelope](#audit-envelope) |
 
 Names come from `name_prefix = "igmpilot"` and resource group `rg-igm-architecture-design`, set
@@ -491,6 +493,29 @@ rules: *IGM: Kill switch engaged* (High), *IGM: Kill switch failing closed (stat
 (Medium), *IGM: Calls blocked by the kill switch* (Low); saved search *Kill switch activity*. A
 specialist `killed` outcome also counts toward the existing "specialist failures" alert.
 
+**Automatic containment.** Sentinel can engage one kill without an operator at the keyboard,
+but not without a person's approval:
+
+```
+outbound check blocks web queries (5+ in 15 min, 2+ users)
+  ─► Sentinel incident "IGM: Web egress blocked across users"
+  ─► automation rule ─► playbook la-igmpilot-kill-switch (Logic App, managed identity)
+  ─► approval email to kill_switch_approvers (Approve / Reject, 15 min)
+  ─► Approve: job caj-igmpilot-kill-switch runs
+       python -m igm_kill_switch engage route '*:web_search' --reason "auto: ..." --incident SENTINEL-<n> --verify
+  ─► incident comment (decision, approver, kill, result)
+```
+
+Reject engages nothing. No answer, an answer from an unlisted address, or a failed email engages
+nothing and raises *IGM: Automatic containment failed* (High). The job runs the same CLI in
+automation mode, which only engages kills mapped in Terraform, never `global` or `agent
+supervisor`, never releases, and allows at most 3 automatic kills an hour. A person always
+releases. The roles that allow any of this are granted only by the operator-applied access
+configuration (`infra/access/kill_switch_automation.tf`). Turned on per stage with
+`kill_switch_automation_enabled` and `kill_switch_approvers` (on in dev); details and the drill in
+[`backend/kill_switch/README.md`](backend/kill_switch/README.md#automatic-containment), demo in
+[`docs/demo-runbooks/kill-switch-demo-runbook.md`](docs/demo-runbooks/kill-switch-demo-runbook.md).
+
 ---
 
 ## Observability
@@ -663,7 +688,7 @@ Backfill a window with `python curator.py --start … --end …` in `backend/aud
 | `backend/ingest_docs/` | Event-driven ingestion: Azure Function, one blob event → the documents index | [`backend/ingest_docs/README.md`](backend/ingest_docs/README.md) |
 | `backend/tests/` | Pytest suite (464 tests): 298 for the services (phases 2–4: 109, 113, 76), 129 in `kill_switch/` (Phase 7), 37 in `audit_envelope/` (Phase 8) | [`test-plan.md`](test-plan.md) |
 | `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` build an optional nginx image (`make images`; Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
-| `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`); `access_migration.tf` (one-off `removed` blocks, delete once `infra/access` has imported the objects) | [`infra/README.md`](infra/README.md) |
+| `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`) | [`infra/README.md`](infra/README.md) |
 | `infra/env/` | One folder per stage (`dev` = the pilot, `staging`, `prod` = templates): `stage.tfvars` (settings), `backend.hcl` (where the state lives), `access.tfvars`, `access-backend.hcl` (committed); `members.tfvars` (people, gitignored, from `env/members.tfvars.example`) | [`infra/README.md`](infra/README.md#apply) |
 | `infra/access/` | The access configuration (own state, operator only): GitHub OIDC identities (`github.tf`), GitHub environments and variables (`github_settings.tf`), people's memberships and roles (`people.tf`) | [`infra/README.md`](infra/README.md#access-configuration) |
 | `infra/bootstrap/` | `state-storage.sh`: creates the Terraform state storage (`stigmtfstate`), outside Terraform | [`infra/README.md`](infra/README.md#apply) |
@@ -874,9 +899,7 @@ make access-apply
   requires assignment, so only `agent_user_group_members` can sign in to the chatbot at all (each
   gets the `User` role). It also creates the GitHub CI identities and environments
   ([CI/CD](#cicd)) and reads the platform's `access_targets` output from its state, so it runs
-  after the platform apply. One-off for the existing dev stage: `infra/access_migration.tf`
-  (`removed` blocks) and the gitignored `infra/access/imports_migration.tf` (imports) moved these
-  objects over without recreating them; delete both once applied.
+  after the platform apply.
 - To run `make ingest_local` yourself, add your object ID to `ingestion_user_ids` (gives you the `Agent`
   app role for `/openai`), `make access-apply`, then sign in again (`az login`).
 - The first apply may fail creating the Key Vault task-token keys (one per agent,
@@ -1251,8 +1274,10 @@ request into `main`.
   `make acr-build` also tags the git short SHA, which can be deployed for reproducible rollbacks.
 - **The deploy workflow** does not run Terraform (CD does, before calling it) and does not build
   or roll out the curator image.
-- **Kill switch:** humans engage kills (Sentinel detects and evidences, no automatic
-  containment yet); no fallback model is approved, so a model kill stops that model outright;
+- **Kill switch:** only one kill is automatic (`route *:web_search`, from the web egress rule,
+  after an approver's email answer); every other kill, and every release, is a person's; one
+  burst of blocked queries can raise up to three incidents and approval emails (no rule
+  suppression); no fallback model is approved, so a model kill stops that model outright;
   the route source on Service Bus (`<source>:<specialist>`) is taken from the message; Mode 2
   (vendor-hosted agents) is out of scope; manifest `owner` fields are still `TBD`. See
   [`backend/kill_switch/README.md`](backend/kill_switch/README.md#limitations-and-open-items).

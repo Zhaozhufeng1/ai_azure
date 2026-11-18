@@ -140,14 +140,19 @@ class TestAsyncTasks:
         assert set(task.payload["mcp_token"]) == {"plain"}
 
     def test_server_issues_the_task_id(self, inbox: Any) -> None:  # noqa: ARG002
+        # Neither the client's turn_id nor a legacy task_id becomes the task ID.
         with self._client() as client:
             resp = client.post(
                 "/a2a/tasks",
-                json={"task_id": "client-chosen", "message": {"content": "hello"}},
+                json={
+                    "turn_id": "client-turn",
+                    "task_id": "client-chosen",
+                    "message": {"content": "hello"},
+                },
             )
 
         assert resp.status_code == 202
-        assert resp.json()["task_id"] != "client-chosen"
+        assert resp.json()["task_id"] not in {"client-turn", "client-chosen"}
 
     def test_poll_until_completed(self, inbox: Any) -> None:
         async def handler(task: Any) -> dict:
