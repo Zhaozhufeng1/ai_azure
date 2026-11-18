@@ -660,6 +660,9 @@ IgmTurnEnvelope
 // One turn, live and time-ordered (no curator lag)
 IgmTurnTimeline("<turn-id>")
 
+// Find a turn ID by what was asked: recent turns of one caller, with their prompts
+IgmRecentTurns("<caller-object-id>")
+
 // A whole conversation
 IgmTurnEnvelope | where ConversationId == "<conversation-id>" | order by StartedAt asc
 
@@ -882,7 +885,7 @@ make access-apply
   `KillSwitch.Read`) and security groups.
 - Besides the platform, the apply creates the kill switch (two APIM named values, the
   `igm-kill-switch` fragment, the `governance` API, 3 Sentinel rules, a saved search) and the
-  audit envelope (table `IgmTurnEnvelope_CL`, DCE, DCR, three workspace functions, a hunting
+  audit envelope (table `IgmTurnEnvelope_CL`, DCE, DCR, four workspace functions, a hunting
   query, the curator job with its identity and roles, and diagnostic settings for the four
   container apps and Azure OpenAI). The kill switch state starts empty; later applies never change
   it.
@@ -1200,7 +1203,7 @@ request into `main`.
 | Security activity | Saved search "Application Security Events", Sentinel incidents, the workbook |
 | Token use and LLM latency | Workbook panels, query pack "Token Consumption by Agent" / "LLM Latency and Failures" |
 | Queue health | `az servicebus topic subscription list -g rg-igm-architecture-design --namespace-name sb-igmpilot --topic-name agent-tasks` (active and dead-letter counts, `supervisor-inbox` included) |
-| Everything about one turn | `IgmTurnTimeline("<X-Turn-Id>")` (live, every service, time-ordered); `IgmTurnEnvelope \| where TurnId == "<id>"` once curated |
+| Everything about one turn | `IgmTurnTimeline("<X-Turn-Id>")` (live, every service, time-ordered); `IgmTurnEnvelope \| where TurnId == "<id>"` once curated. No turn ID (chatbot)? `IgmRecentTurns("<caller object ID>")` lists recent turns with their prompts |
 | Is a kill engaged? | `make kill-switch-status`; refusals: `AppTraces` with `Properties.event_type == "kill_switch_blocked"`, saved search "Kill switch activity" |
 | Curator runs | `az containerapp job execution list -n caj-igmpilot-turn-curator -g rg-igm-architecture-design -o table`; job logs in `ContainerAppConsoleLogs_CL` |
 

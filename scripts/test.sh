@@ -918,8 +918,8 @@ expect_turn_id_echoed() {
 #   The envelope's storage and curator are deployed and work: table
 #   IgmTurnEnvelope_CL, data collection rule dcr-<prefix>-turn-envelope,
 #   job caj-<prefix>-turn-curator with a Schedule trigger whose latest run
-#   (by start time) Succeeded, and the three workspace functions
-#   (IgmTurnEnvelopes, IgmTurnEnvelope, IgmTurnTimeline) run. Checks every
+#   (by start time) Succeeded, and the four workspace functions
+#   (IgmTurnEnvelopes, IgmTurnEnvelope, IgmTurnTimeline, IgmRecentTurns) run. Checks every
 #   part before failing. Used by 8.10.
 expect_audit_infra() {
     local rg="$1" prefix="$2" law="$3" ws="$4" ok=0 trigger status fn
@@ -943,7 +943,7 @@ expect_audit_infra() {
         --query "sort_by([], &properties.startTime)[-1].properties.status" -o tsv 2>/dev/null || true)
     echo "  curator job: trigger ${trigger:-missing}, latest run ${status:-none}"
     [ "$trigger" = "Schedule" ] && [ "$status" = "Succeeded" ] || ok=1
-    for fn in "IgmTurnEnvelopes(ago(1h), now())" "IgmTurnEnvelope" "IgmTurnTimeline('none')"; do
+    for fn in "IgmTurnEnvelopes(ago(1h), now())" "IgmTurnEnvelope" "IgmTurnTimeline('none')" "IgmRecentTurns('')"; do
         if expect_kql_runs "$ws" "$fn | count" 2>/dev/null; then
             echo "  function $fn: runs"
         else

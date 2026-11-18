@@ -182,7 +182,8 @@ Audit envelope (ACA job caj-<prefix>-turn-curator, cron */10, identity id-<prefi
    dce-<prefix>-audit ──► dcr-<prefix>-turn-envelope ──► table IgmTurnEnvelope_CL
                           (stream Custom-IgmTurnEnvelope_CL)   read by IgmTurnEnvelope,
                                                                the Sentinel hunting query
-   IgmTurnTimeline(turn_id) reads the source tables directly (no curator lag)
+   IgmTurnTimeline(turn_id) and IgmRecentTurns(caller_oid) read the source tables directly
+   (no curator lag)
 ```
 
 ### Module dependency graph
@@ -862,6 +863,7 @@ Only `passthrough.xml` sets `ksRoute`, to `*:<facade>` (`*:keyvault`, `*:mcp`, .
 | `azurerm_log_analytics_saved_search.turn_envelopes` | function `IgmTurnEnvelopes(start:datetime, end:datetime)` | `kql/turn_envelopes.kql`: assembles one envelope per turn that **ended** in `[start, end)`; a turn that started but never completed is reported once its 10-minute lookback passed, with `Outcome = incomplete`. The curator runs it |
 | `azurerm_log_analytics_saved_search.turn_envelope` | function `IgmTurnEnvelope` | `kql/turn_envelope_latest.kql`: the stored rows, latest curation per `TurnId` (`arg_max(CuratedAt, *)`: a turn may be written twice when ingestion lags) |
 | `azurerm_log_analytics_saved_search.turn_timeline` | function `IgmTurnTimeline(turn_id:string, lookback:timespan = 1d)` | `kql/turn_timeline.kql`: live drill-down for one turn straight from the source tables (requests, dependencies, logs, exceptions, tagged console lines) in time order; no curator lag, exact correlation only. The turn ID is the `X-Turn-Id` response header |
+| `azurerm_log_analytics_saved_search.recent_turns` | function `IgmRecentTurns(caller_oid:string, lookback:timespan = 3h)` | `kql/turn_recent.kql`: recent turns, newest first, each with its redacted prompt (the entry agent's `Task from` log, same `OperationId` as `turn_started`), outcome and duration (`turn_completed`, empty while running) and trace ID; live from `AppTraces`. Finds a turn ID by what was asked, since the chatbot does not show it. `caller_oid = ""` lists every caller |
 | `azurerm_log_analytics_saved_search.hunt_flagged_turns` | `<prefix>-hunt-flagged-turns` | Sentinel hunting query (category "Hunting Queries"), see [monitoring](#monitoring--observability-alerting-and-siem) |
 | `azurerm_user_assigned_identity.curator` | `id-<prefix>-turn-curator` | The curator's identity |
 | `azurerm_container_app_job.curator` | `caj-<prefix>-turn-curator` | Scheduled job in `cae-<prefix>` (`workload_profile_name = "Consumption"`, as Azure reports it): parallelism 1, one completion, 0.25 vCPU / 0.5 GiB, 600 s timeout, 1 retry; image pulled from `acr_login_server` with the curator identity. Env: `AZURE_CLIENT_ID`, `LOG_ANALYTICS_WORKSPACE_ID` (workspace GUID), `LOGS_INGESTION_ENDPOINT`, `DCR_IMMUTABLE_ID`, `DCR_STREAM_NAME`, `LAG_MINUTES`, `CATCHUP_MINUTES`. Created after its three role assignments and the `IgmTurnEnvelopes` function, so the first run can pull, query and ingest |

@@ -103,6 +103,7 @@ processing. The KQL and the curator did not need to change (see
    └─ Sentinel hunting query "IGM: conversation turns with security events, failures or ..."
 
  IgmTurnTimeline(turn_id)   live drill-down straight from the source tables (no curator lag)
+ IgmRecentTurns(caller_oid) live list of recent turns with their prompts: find a turn ID
 ```
 
 The supervisor's reply path (specialist → Service Bus reply session → supervisor) is part of
@@ -307,9 +308,10 @@ and then ignores its image, so an apply never resets what was deployed.
 
 | Path | What |
 |---|---|
-| [`infra/modules/audit_envelope/`](../../infra/modules/audit_envelope/) | Custom table, data collection endpoint and rule, the three workspace functions, a Sentinel hunting query, the curator job and its identity and roles, and per-container-app metrics plus OpenAI `RequestResponse` diagnostic settings |
+| [`infra/modules/audit_envelope/`](../../infra/modules/audit_envelope/) | Custom table, data collection endpoint and rule, the four workspace functions, a Sentinel hunting query, the curator job and its identity and roles, and per-container-app metrics plus OpenAI `RequestResponse` diagnostic settings |
 | [`…/audit_envelope/kql/turn_envelopes.kql`](../../infra/modules/audit_envelope/kql/turn_envelopes.kql) | `IgmTurnEnvelopes(start, end)`: assembles envelopes from the source tables. This is the single definition: the curator runs it, and people can too |
 | [`…/audit_envelope/kql/turn_timeline.kql`](../../infra/modules/audit_envelope/kql/turn_timeline.kql) | `IgmTurnTimeline(turn_id, lookback = 1d)`: a live, time-ordered drill-down for one turn (requests, dependencies, logs, exceptions, console lines), with no curator lag |
+| [`…/audit_envelope/kql/turn_recent.kql`](../../infra/modules/audit_envelope/kql/turn_recent.kql) | `IgmRecentTurns(caller_oid, lookback = 3h)`: recent turns, newest first, each with its redacted prompt, outcome and trace ID, live from the source tables; finds a turn ID by what was asked (the chatbot does not show it). `caller_oid = ""` lists every caller |
 | [`…/audit_envelope/kql/turn_envelope_latest.kql`](../../infra/modules/audit_envelope/kql/turn_envelope_latest.kql) | `IgmTurnEnvelope`: the stored envelopes, one per turn (latest curation) |
 | [`curator/`](curator/) | The curator job (Python, Dockerfile): window → query → trim to the column size limit → Logs Ingestion API |
 | [`schema/envelope.schema.json`](schema/envelope.schema.json) | Envelope schema for consumers |
@@ -343,7 +345,7 @@ documented with results in [`test-plan.md`](../../test-plan.md#phase-8-unified-a
 | 8.5 | `run_kql.py --hours 48 --synthetic` builds envelopes with spans from live data (needs only Log Analytics) |
 | 8.6 | One real turn through APIM (`What is the PTO policy?`, fresh `X-Turn-Id` and `X-Conversation-Id`): expects `202` with the same `X-Turn-Id` back, then polls `GET /a2a/tasks/{id}` until the task is `completed`, so the turn has ended (the inbox worker logged `turn_completed`) before 8.7–8.9 and 8.11 look for it |
 | 8.7–8.9 | That turn in Log Analytics: `turn_started` and `turn_completed`; `turn.id` on spans in the supervisor and a specialist, and `conversation.id`; console lines with `[turn=<id> ` |
-| 8.10 | Table `IgmTurnEnvelope_CL`, rule `dcr-igmpilot-turn-envelope`, job with a Schedule trigger whose latest run succeeded, and the three functions run |
+| 8.10 | Table `IgmTurnEnvelope_CL`, rule `dcr-igmpilot-turn-envelope`, job with a Schedule trigger whose latest run succeeded, and the four functions run |
 | 8.11 | Opt-in (`AUDIT_ENVELOPE_WAIT=1`, waits up to 35 min): `IgmTurnEnvelope` has that turn with its conversation ID and spans |
 
 8.6–8.9 and 8.11 need `AGENT_TOKEN` (taken from `az account get-access-token --resource
@@ -380,7 +382,7 @@ AUDIT_ENVELOPE_WAIT=1 ./scripts/test.sh phase8
 ```
 
 Without `--foreground`, `tf-script.sh` returns at once and applies in the background
-(`tail -f infra/tf-apply.log`). The module creates 17 resources: the table, DCE, DCR, three
+(`tail -f infra/tf-apply.log`). The module creates 18 resources: the table, DCE, DCR, four
 functions, the hunting query, the curator identity and its three role assignments, the job,
 per-app metric diagnostic settings for the four container apps, and the Azure OpenAI
 `RequestResponse` diagnostic setting.
@@ -399,6 +401,10 @@ IgmTurnEnvelope | where TimeGenerated > ago(1d) | project TimeGenerated, TurnId,
 // One turn, live (the turn ID is the X-Turn-Id response header); older than a day: add a lookback
 IgmTurnTimeline("3f2a9c1e-…")
 IgmTurnTimeline("3f2a9c1e-…", 7d)
+
+// Find a turn ID by its prompt: my recent turns (or "" for everyone), newest first
+IgmRecentTurns("<caller object ID>")
+IgmRecentTurns("", 1d)
 
 // Everything for one conversation
 IgmTurnEnvelope | where ConversationId == "…" | order by StartedAt asc
