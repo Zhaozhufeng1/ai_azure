@@ -12,6 +12,8 @@ Runs as a scheduled Container Apps job (infra/modules/audit_envelope). Each run:
   4. Uploads the envelopes through the Logs Ingestion API (data collection
      rule -> custom table IgmTurnEnvelope_CL), where Sentinel and the
      IgmTurnEnvelope function read them.
+  5. Copies the stored envelopes of rated turns into their rating records
+     (feedback_traces.py), when FEEDBACK_TABLE_ENDPOINT is set.
 
 Backfill (up to 2 days back: older TimeGenerated values are not accepted):
     python curator.py --start 2026-11-01T00:00:00Z --end 2026-11-01T06:00:00Z
@@ -27,6 +29,8 @@ Settings (environment):
     LAG_MINUTES                 default 15
     CATCHUP_MINUTES             default 120
     AZURE_CLIENT_ID             the job's user-assigned managed identity
+    FEEDBACK_TABLE_ENDPOINT, FEEDBACK_BLOB_ENDPOINT, FEEDBACK_TABLE,
+    FEEDBACK_CONTAINER          rated turns (step 5): see feedback_traces.py
 """
 
 from __future__ import annotations
@@ -42,7 +46,7 @@ from typing import Any
 
 logger = logging.getLogger("igm.turn_curator")
 
-CURATOR_VERSION = "1.0"
+CURATOR_VERSION = "1.1"
 TABLE = "IgmTurnEnvelope_CL"
 
 # Log Analytics truncates a column value above 32 KB; stay under it.
@@ -207,6 +211,29 @@ def main(argv: list[str] | None = None) -> int:
     if records:
         upload(records)
         logger.info("Uploaded %d envelope(s) to %s", len(records), TABLE)
+    return attach_feedback_traces(now)
+
+
+def attach_feedback_traces(now: datetime) -> int:
+    """Step 5: copy rated turns' envelopes into their rating records (feedback_traces.py)."""
+    import feedback_traces
+
+    workspace = os.environ["LOG_ANALYTICS_WORKSPACE_ID"]
+    try:
+        counts = feedback_traces.run_from_environment(
+            lambda query, earliest: query_envelopes(workspace, query, earliest), now
+        )
+    except Exception:
+        # The envelopes are stored; the pending ratings are tried again next run.
+        logger.exception("Rated turns: could not attach their envelopes")
+        return 1
+    if counts is not None:
+        logger.info(
+            "Rated turns: %d envelope(s) attached, %d missing, %d still pending",
+            counts[feedback_traces.COMPLETE],
+            counts[feedback_traces.MISSING],
+            counts[feedback_traces.PENDING],
+        )
     return 0
 
 

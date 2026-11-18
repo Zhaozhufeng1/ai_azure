@@ -33,12 +33,13 @@ import logging
 import os
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from igm_kill_switch import enforce_http, this_agent
 from pydantic import BaseModel
 
-from . import conversation_store, memory_store, task_store
+from . import conversation_store, feedback_store, memory_store, task_store
 from .a2a import A2ATaskRequest, A2ATaskResponse, AgentCard
 from .auth import CallerContext, require_gateway, validate_token
 from .config import get_settings
@@ -80,6 +81,11 @@ def _turn_id_on_errors(turn: Turn) -> Iterator[None]:
 
 class MemorySetting(BaseModel):
     enabled: bool
+
+
+class TurnFeedback(BaseModel):
+    # Thumbs up / down on one answer; null clears the rating.
+    rating: Literal["up", "down"] | None
 
 
 def _memories_of(record: task_store.TaskRecord) -> list[str]:
@@ -282,6 +288,42 @@ def create_agent_app(
             raise HTTPException(status_code=404, detail="Conversation not found")
         conv, turns = found
         return {**conv.to_api(), "turns": turns}
+
+    @app.put("/conversations/{conversation_id}/turns/{turn_id}/feedback")
+    async def put_turn_feedback(
+        conversation_id: str,
+        turn_id: str,
+        feedback: TurnFeedback,
+        _gateway: None = Depends(require_gateway),
+        caller: CallerContext = Depends(validate_token),
+    ) -> dict:
+        try:
+            record = await feedback_store.rate_turn(
+                caller, conversation_id, turn_id, feedback.rating
+            )
+        except (
+            conversation_store.ConversationStoreError,
+            feedback_store.FeedbackStoreError,
+        ) as exc:
+            raise _history_unavailable(exc) from exc
+        # Someone else's turn is reported as missing, not forbidden.
+        if record is None:
+            raise HTTPException(status_code=404, detail="Turn not found")
+        # The analysis record (AppTraces; joins the turn's audit envelope on
+        # turn_id). IDs and the rating only, never the prompt or the answer.
+        logger.info(
+            "Turn rated %s",
+            feedback.rating or "none",
+            extra={
+                "event_category": "feedback",
+                "event_type": "turn_feedback",
+                "turn_id": turn_id,
+                "conversation_id": conversation_id,
+                "rating": feedback.rating or "none",
+                "caller_oid": caller.oid,
+            },
+        )
+        return {"turnId": turn_id, "rating": feedback.rating}
 
     @app.delete("/conversations/{conversation_id}", status_code=204)
     async def delete_conversation(

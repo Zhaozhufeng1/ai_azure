@@ -10,6 +10,7 @@ import {
   ConversationSummary,
   HistoryWindow,
   Message,
+  Rating,
   removeLegacyHistory,
   useChatApi,
 } from "./api";
@@ -28,6 +29,7 @@ export function App() {
     clearConversations,
     getMemorySetting,
     setMemorySetting,
+    rateAnswer,
   } = useChatApi();
 
   // History lives on the server, per user (any browser or device): the
@@ -42,6 +44,8 @@ export function App() {
   const [showSidebar, setShowSidebar] = useState(true);
   // Long-term memory of older conversations: opt-in, off by default (null = unknown).
   const [memoryEnabled, setMemoryEnabled] = useState<boolean | null>(null);
+  // A rating that could not be saved: shown next to that answer's thumbs.
+  const [ratingError, setRatingError] = useState<{ id: string; text: string } | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   async function refreshHistory(window: HistoryWindow = historyWindow) {
@@ -94,7 +98,7 @@ export function App() {
     setBusy(true);
 
     try {
-      const { answer, conversationId, memories = [] } = await sendMessage(
+      const { answer, conversationId, turnId, memories = [] } = await sendMessage(
         prompt,
         activeConvId || undefined
       );
@@ -103,6 +107,8 @@ export function App() {
         role: "assistant",
         content: answer,
         id: crypto.randomUUID(),
+        turnId,
+        rating: null,
         ...(memories.length ? { memories } : {}),
       };
       setMessages([...updatedMessages, assistantMsg]);
@@ -125,6 +131,25 @@ export function App() {
   function newConversation() {
     setActiveConvId(null);
     setMessages([]);
+    setRatingError(null);
+  }
+
+  // Thumbs up / down on an answer. Clicking the selected thumb again clears
+  // it. Shown at once; put back if the server could not save it.
+  async function rate(m: Message, rating: Rating) {
+    if (!m.turnId || !activeConvId) return;
+    const previous = m.rating ?? null;
+    const next = previous === rating ? null : rating;
+    const show = (value: Rating | null) =>
+      setMessages((msgs) => msgs.map((x) => (x.id === m.id ? { ...x, rating: value } : x)));
+    show(next);
+    setRatingError(null);
+    try {
+      show(await rateAnswer(activeConvId, m.turnId, next));
+    } catch (err) {
+      show(previous);
+      setRatingError({ id: m.id, text: (err as Error).message || "Could not save your rating." });
+    }
   }
 
   async function selectConversation(id: string) {
@@ -137,6 +162,7 @@ export function App() {
       }
       setActiveConvId(id);
       setMessages(conv.messages);
+      setRatingError(null);
       setHistoryError(null);
     } catch {
       setHistoryError("Could not open that conversation.");
@@ -315,7 +341,7 @@ export function App() {
                 )}
                 <p className="sidebar-note">
                   Kept for 90 days. Deleting removes it from your history and memories; an audit
-                  record is kept.
+                  record is kept. Your ratings of answers are kept too.
                 </p>
               </div>
             </aside>
@@ -395,6 +421,33 @@ export function App() {
                             ))}
                           </ul>
                         </details>
+                      )}
+                      {m.turnId && (
+                        <div className="feedback" role="group" aria-label="Rate this answer">
+                          <button
+                            type="button"
+                            className={`feedback-btn ${m.rating === "up" ? "selected" : ""}`}
+                            aria-pressed={m.rating === "up"}
+                            aria-label="Good answer"
+                            title="Good answer"
+                            onClick={() => rate(m, "up")}
+                          >
+                            👍
+                          </button>
+                          <button
+                            type="button"
+                            className={`feedback-btn ${m.rating === "down" ? "selected" : ""}`}
+                            aria-pressed={m.rating === "down"}
+                            aria-label="Bad answer"
+                            title="Bad answer"
+                            onClick={() => rate(m, "down")}
+                          >
+                            👎
+                          </button>
+                          {ratingError?.id === m.id && (
+                            <span className="feedback-error">{ratingError.text}</span>
+                          )}
+                        </div>
                       )}
                     </div>
                   ) : (

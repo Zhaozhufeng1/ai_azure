@@ -145,6 +145,16 @@ class Settings(BaseModel):
         default_factory=lambda: int(_env("HISTORY_RETENTION_DAYS", "90"))
     )
 
+    # Answer ratings (feedback_store.py), kept after the conversation is
+    # deleted: one row per rating in this table (same endpoint as the task
+    # store), and the turn's workflow in this blob container (its APIM facade
+    # or the account's blob endpoint). Empty endpoints = in-process (tests).
+    feedback_store_table: str = Field(
+        default_factory=lambda: _env("FEEDBACK_STORE_TABLE", "feedback")
+    )
+    feedback_blob_endpoint: str = Field(default_factory=lambda: _env("FEEDBACK_BLOB_ENDPOINT"))
+    feedback_container: str = Field(default_factory=lambda: _env("FEEDBACK_CONTAINER", "feedback"))
+
     # Short-term context (context.py): the current conversation, and summaries
     # of the user's other conversations updated in the last SHORT_TERM_DAYS.
     # Budgets in tokens (about 4 characters each).

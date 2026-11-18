@@ -50,6 +50,12 @@ def _reset_globals() -> Any:
     _history_mod._memory.clear()
     _labels_mod.reset_cache()
 
+    # In-process kept ratings (table rows and record blobs)
+    import igm_shared.feedback_store as _feedback_mod
+
+    _feedback_mod._rows.clear()
+    _feedback_mod._blobs.clear()
+
     # The outbound check's cached restricted-term list
     import mcp_server.tools.outbound_check as _outbound_mod
 

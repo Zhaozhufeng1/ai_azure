@@ -497,3 +497,43 @@ button:disabled {
   margin: 4px 0 0;
   padding-left: 18px;
 }
+
+/* ─── Answer ratings (thumbs up / down) ─── */
+.feedback {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.feedback-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  cursor: pointer;
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+
+.feedback-btn:hover,
+.feedback-btn:focus-visible {
+  opacity: 1;
+  border-color: var(--border);
+  background: transparent; /* not the global button hover colour */
+}
+
+.feedback-btn.selected {
+  opacity: 1;
+  filter: none;
+  border-color: var(--primary);
+  background: var(--surface);
+}
+
+.feedback-error {
+  margin-left: 6px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}

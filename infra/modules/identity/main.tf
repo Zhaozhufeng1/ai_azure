@@ -28,6 +28,8 @@ variable "servicebus_supervisor_inbox_id" { type = string }
 variable "state_storage_id" { type = string }
 variable "task_table_name" { type = string }
 variable "conversation_table_name" { type = string }
+variable "feedback_table_name" { type = string }
+variable "feedback_container_name" { type = string }
 variable "apim_gateway_url" { type = string }
 variable "apim_principal_id" { type = string }
 variable "frontend_redirect_uris" { type = list(string) }
@@ -368,6 +370,21 @@ resource "azurerm_role_assignment" "supervisor_task_table" {
 resource "azurerm_role_assignment" "supervisor_conversation_table" {
   scope                = "${var.state_storage_id}/tableServices/default/tables/${var.conversation_table_name}"
   role_definition_name = "Storage Table Data Contributor"
+  principal_id         = var.agent_principal_ids["supervisor"]
+}
+
+# Supervisor -> the kept answer ratings only (feedback_store.py): one row per
+# rating in the feedback table, the turn's record blob in the feedback
+# container. The curator adds the envelopes (infra/modules/audit_envelope).
+resource "azurerm_role_assignment" "supervisor_feedback_table" {
+  scope                = "${var.state_storage_id}/tableServices/default/tables/${var.feedback_table_name}"
+  role_definition_name = "Storage Table Data Contributor"
+  principal_id         = var.agent_principal_ids["supervisor"]
+}
+
+resource "azurerm_role_assignment" "supervisor_feedback_container" {
+  scope                = "${var.state_storage_id}/blobServices/default/containers/${var.feedback_container_name}"
+  role_definition_name = "Storage Blob Data Contributor"
   principal_id         = var.agent_principal_ids["supervisor"]
 }
 

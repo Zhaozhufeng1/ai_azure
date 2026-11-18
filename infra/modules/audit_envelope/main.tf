@@ -7,7 +7,10 @@
 #     IgmTurnTimeline(turn_id) (live drill-down, no lag).
 #   - Scheduled Container Apps job running backend/audit_envelope/curator, with its own
 #     managed identity: Log Analytics Reader (query), Monitoring Metrics
-#     Publisher on the rule (ingest), AcrPull.
+#     Publisher on the rule (ingest), AcrPull, and for rated turns (it copies
+#     their envelopes into the rating records) Storage Table Data Contributor
+#     on the feedback table and Storage Blob Data Contributor on the feedback
+#     container only.
 #   - Diagnostic settings the envelope reads that the platform did not export:
 #     per-container-app metrics (CPU, memory, replicas, restarts) and Azure
 #     OpenAI RequestResponse logs.
@@ -39,6 +42,12 @@ variable "aca_environment_id" { type = string }
 variable "acr_id" { type = string }
 variable "acr_login_server" { type = string }
 variable "openai_account_id" { type = string }
+# Rated turns (curator step 5): the kept ratings and their records.
+variable "state_storage_id" { type = string }
+variable "state_table_endpoint" { type = string }
+variable "state_blob_endpoint" { type = string }
+variable "feedback_table_name" { type = string }
+variable "feedback_container_name" { type = string }
 
 variable "container_apps" {
   description = "Short names of the container apps (ca-<prefix>-<name>) whose metrics the envelope reads."
@@ -291,6 +300,20 @@ resource "azurerm_role_assignment" "curator_pull" {
   principal_id         = azurerm_user_assigned_identity.curator.principal_id
 }
 
+# Rated turns: read the pending ratings and mark them, write each turn's
+# envelope next to its rating record. Not the conversation history.
+resource "azurerm_role_assignment" "curator_feedback_table" {
+  scope                = "${var.state_storage_id}/tableServices/default/tables/${var.feedback_table_name}"
+  role_definition_name = "Storage Table Data Contributor"
+  principal_id         = azurerm_user_assigned_identity.curator.principal_id
+}
+
+resource "azurerm_role_assignment" "curator_feedback_container" {
+  scope                = "${var.state_storage_id}/blobServices/default/containers/${var.feedback_container_name}"
+  role_definition_name = "Storage Blob Data Contributor"
+  principal_id         = azurerm_user_assigned_identity.curator.principal_id
+}
+
 resource "azurerm_container_app_job" "curator" {
   name                         = "caj-${var.name_prefix}-turn-curator"
   location                     = var.location
@@ -352,6 +375,24 @@ resource "azurerm_container_app_job" "curator" {
         name  = "CATCHUP_MINUTES"
         value = tostring(var.curator_catchup_minutes)
       }
+      env {
+        # Rated turns (step 5), on the account's own endpoints: the curator
+        # is not an agent and calls Azure directly, as it does Log Analytics.
+        name  = "FEEDBACK_TABLE_ENDPOINT"
+        value = trimsuffix(var.state_table_endpoint, "/")
+      }
+      env {
+        name  = "FEEDBACK_BLOB_ENDPOINT"
+        value = trimsuffix(var.state_blob_endpoint, "/")
+      }
+      env {
+        name  = "FEEDBACK_TABLE"
+        value = var.feedback_table_name
+      }
+      env {
+        name  = "FEEDBACK_CONTAINER"
+        value = var.feedback_container_name
+      }
     }
   }
 
@@ -360,6 +401,8 @@ resource "azurerm_container_app_job" "curator" {
     azurerm_role_assignment.curator_query,
     azurerm_role_assignment.curator_ingest,
     azurerm_role_assignment.curator_pull,
+    azurerm_role_assignment.curator_feedback_table,
+    azurerm_role_assignment.curator_feedback_container,
     azurerm_log_analytics_saved_search.turn_envelopes,
   ]
 

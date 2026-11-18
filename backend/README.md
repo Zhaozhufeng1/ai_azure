@@ -52,7 +52,7 @@ Infrastructure is in [../infra](../infra/README.md); the test plan is in
 | Path | What it is |
 | --- | --- |
 | [`shared/igm_shared/`](shared/igm_shared) | Shared library, installed into every image (`pip install shared`). Package metadata and dependencies in [`shared/pyproject.toml`](shared/pyproject.toml). |
-| [`agents/supervisor/`](agents/supervisor) | Supervisor agent: accepts user requests (`POST /a2a/tasks` → 202, `GET /a2a/tasks/{id}`), and its inbox worker (subscription `supervisor-inbox`) routes with the LLM, fans out over Service Bus, aggregates the answers and stores the result. Serves each user's conversation history (`/conversations`, owner only) and memory setting (`/memory/settings`); once a day purges history after 90 days and builds long-term memory. |
+| [`agents/supervisor/`](agents/supervisor) | Supervisor agent: accepts user requests (`POST /a2a/tasks` → 202, `GET /a2a/tasks/{id}`), and its inbox worker (subscription `supervisor-inbox`) routes with the LLM, fans out over Service Bus, aggregates the answers and stores the result. Serves each user's conversation history (`/conversations`, owner only), answer ratings (`PUT /conversations/{id}/turns/{turn}/feedback`) and memory setting (`/memory/settings`); once a day purges history after 90 days and builds long-term memory. |
 | [`agents/specialist_hr/`](agents/specialist_hr) | HR specialist: consumes the `hr` subscription (no HTTP task endpoint), answers from the access-controlled HR index via MCP `ai_search`. |
 | [`agents/specialist_research/`](agents/specialist_research) | Research specialist: consumes the `research` subscription (no HTTP task endpoint), answers from MCP `web_search`. |
 | [`mcp_server/`](mcp_server) | MCP-style tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs`. See [mcp_server/README.md](mcp_server/README.md). |
@@ -61,7 +61,7 @@ Infrastructure is in [../infra](../infra/README.md); the test plan is in
 | [`ingestion_local/`](ingestion_local) | Operators' document ingestion: uploads the sample HR corpus to blobs and the `hr-docs` index. Documents only. See [ingestion_local/README.md](ingestion_local/README.md). |
 | [`ingest_docs/`](ingest_docs) | Event-driven document ingestion: an Azure Function that indexes each blob event of the `hr-docs` container. See [ingest_docs/README.md](ingest_docs/README.md). |
 | [`memory_job/`](memory_job) | Long-term memory: the scheduled job that builds it (`caj-<prefix>-memory-builder`, own identity) and the operators' `create-index`. See [memory_job/README.md](memory_job/README.md). |
-| [`tests/`](tests) | pytest suite (464 tests: 298 top-level, 129 in `tests/kill_switch/`, 37 in `tests/audit_envelope/`), run by [`../scripts/test.sh`](../scripts/test.sh) phases 2–4, 7 and 8 and by CI (`.github/workflows/ci.yml`). |
+| [`tests/`](tests) | pytest suite (738 tests: 547 top-level, 147 in `tests/kill_switch/`, 44 in `tests/audit_envelope/`), run by [`../scripts/test.sh`](../scripts/test.sh) phases 2–4, 7 and 8 and by CI (`.github/workflows/ci.yml`). |
 
 Each agent and the MCP server has its own `Dockerfile` and `requirements.txt`. Each Dockerfile
 installs `/app/shared`, then `/app/kill_switch`, then the service's `requirements.txt` (build
@@ -359,7 +359,7 @@ Every variable is listed under [Configuration](#configuration-environment-variab
 
 | Name | Purpose |
 | --- | --- |
-| `CallerContext` | `subject`, `name`, `oid`, `groups`, `roles`, `agent_type`, `raw_token`, `is_obo` (app-only token), `groups_overage`. |
+| `CallerContext` | `subject`, `name` (display name, else `preferred_username`), `oid`, `groups`, `roles`, `agent_type`, `raw_token`, `is_obo` (app-only token), `groups_overage`, `username` (sign-in name: `preferred_username`, else `upn`; empty for app tokens; kept with answer ratings). |
 | `verify_token(token, audiences=None, require_delegated=False)` | Validates a raw token. JWKS from `https://login.microsoftonline.com/<tenant>/discovery/v2.0/keys` (cached per process). `audiences` defaults to this service's `{API_AUDIENCE, API_CLIENT_ID}`. Raises `TokenValidationError`. |
 | `validate_token(request)` | FastAPI dependency: `Authorization: Bearer` → `CallerContext`, else 401. Missing/invalid tokens emit the `token_rejected` security event. `CallerDep = Depends(validate_token)`. |
 | `validate_user_token(request)` | Like `validate_token`, but the token must be delegated (`scp`); an app-only token → 401 + `app_token_as_user` event. Used by the MCP server's `/tools/call`. |
@@ -597,6 +597,55 @@ memory item of the caller first). `DELETE /conversations/{id}` and `DELETE /conv
 delete the memory first (`all`: every item; `recent`: those of the deleted conversations); if
 memory cannot be deleted they answer 503 and delete nothing.
 
+### `feedback_store`
+
+The **feedback store**: answer ratings (👍 / 👎), kept with the turn they rate **after the user
+deletes the conversation**. No history delete, Forget everything, purge or lifecycle rule
+reaches it. Field reference: [Answer ratings](../README.md#answer-ratings) in the root README.
+
+Route (entry agent, `require_gateway` + `validate_token`, the caller's own turns only):
+`PUT /conversations/{conversation_id}/turns/{turn_id}/feedback {"rating": "up" | "down" | null}`
+→ `{"turnId", "rating"}`; 404 when the turn is not in the caller's history (someone else's,
+deleted or never saved), 422 for any other rating, 503 when either store fails. It logs
+`turn_feedback` (`event_category` `feedback`; `turn_id`, `conversation_id`, `rating` (`none`
+when cleared), `caller_oid`; no text).
+
+`rate_turn(caller, conversation_id, turn_id, rating)` does, in this order:
+
+1. **Find the turn** in the caller's partition: `conversation_store.find_turn()` returns the turn
+   row and its specialists' replies (the `r|` rows), or `None`. `TurnRecord.snapshot()` turns
+   them into the question, the answer, both labels, the memories used and the agent workflow
+   (`steps`: per specialist, the question it got, its answer and its labels).
+2. **Redact** every text of the snapshot (`redacted_snapshot()`: `redact()` with a
+   30,000-character limit, not the 8,000 of the logs). Fields are named `*_redacted`; no
+   unredacted copy is kept.
+3. **Write the record blob** `<oid>/<turn>.record.json` in the feedback container: the user
+   (`oid`, display `name`, sign-in `username` from `CallerContext`), the redacted snapshot, the
+   current `rating` and `ratings` (every change, appended). Read, changed and written back with
+   the blob's ETag (`If-Match`, or `If-None-Match: *` for a new one); a concurrent change is
+   read again, three tries.
+4. **Write the table row** (PartitionKey = turn ID, RowKey = oid): the rating, the user, the
+   redacted question and answer, `answer_sensitivity`, `record_blob`, and `trace_status`
+   (`pending` for a new row; the curator's `trace_status`, `trace_blob`, `trace_at` are carried
+   over on a later rating). A cleared rating is kept as `none`.
+5. **Show it on the turn row** (`conversation_store.set_turn_rating()`: `feedback`,
+   `feedback_at`), which `GET /conversations/{id}` returns as each turn's `rating`.
+
+If step 3 or 4 fails (`FeedbackStoreError`), the turn row is not changed and the route answers
+503. The turn's audit envelope is added later by the turn curator
+([`audit_envelope/curator/feedback_traces.py`](audit_envelope/curator/feedback_traces.py)):
+`<oid>/<turn>.trace.json`, `trace_status` `complete` (or `missing` a day after the turn).
+
+Also: `ratings()` lists every kept row and `record(oid, turn_id)` reads one record (operators and
+analysis; not exposed by the API); `record_blob_name()` / `trace_blob_name()` give the blob
+names.
+
+Storage: the table through `TASK_STORE_ENDPOINT` (the APIM `/tables` facade in Azure), table
+`FEEDBACK_STORE_TABLE` (`feedback`); the container through `FEEDBACK_BLOB_ENDPOINT` (the APIM
+`/feedback-blob` facade) and `FEEDBACK_CONTAINER` (`feedback`); blob API version 2021-08-06,
+managed identity token for `https://storage.azure.com/.default`. Without the endpoints (local
+dev, tests) rows and blobs are kept in process (`_rows`, `_blobs`).
+
 ### `delegation`
 
 `authorize_delegation(target, caller_groups)` raises `DelegationDenied` unless `target` is in
@@ -666,9 +715,12 @@ See [Telemetry contract](#telemetry-contract) for names.
 
 ### `redaction`
 
-`redact(text, max_chars=1000)` masks JWTs (`[JWT]`), bearer tokens (`Bearer [REDACTED]`), emails
+`redact(text, max_chars=8000)` masks JWTs (`[JWT]`), bearer tokens (`Bearer [REDACTED]`), emails
 (`[EMAIL]`), US SSNs (`[SSN]`), card numbers (`[CARD]`) and phone numbers (`[PHONE]`), then
-truncates. Used for every prompt, answer and moderation text that is logged. Names and free-text
+truncates with `... [truncated N chars]`. The default `MAX_LOGGED_CHARS` (8000) stays under
+Application Insights' 8,192-character limit for a logged property. Used for every prompt, answer
+and moderation text that is logged (moderation and tool-call text: `max_chars=300`), and with
+`max_chars=30000` for the texts the [feedback store](#feedback_store) keeps. Names and free-text
 personal details are **not** detected.
 
 ### `key_vault`
@@ -1102,6 +1154,9 @@ Read by `igm_shared.config.Settings` unless noted. "Azure" lists where Terraform
 | `TASK_STORE_TABLE` | `supervisortasks` | Task store table. | agents |
 | `CONVERSATION_STORE_TABLE` | `conversations` | Conversation history table (`igm_shared/conversation_store.py`), same endpoint as the task store. | supervisor |
 | `HISTORY_SIDEBAR_DAYS` / `HISTORY_RETENTION_DAYS` | `30` / `90` | Sidebar window; kept until (then purged). | supervisor |
+| `FEEDBACK_STORE_TABLE` | `feedback` | Feedback store table ([`feedback_store`](#feedback_store)), same endpoint as the task store. | supervisor |
+| `FEEDBACK_BLOB_ENDPOINT` | empty | Feedback store blobs: the account's blob endpoint or its APIM facade. **Empty = in-process** (local dev, tests). | supervisor: `{gw}/feedback-blob` |
+| `FEEDBACK_CONTAINER` | `feedback` | Feedback store container. | supervisor |
 | `DOCUMENT_GROUP_SENSITIVITY` | `{}` | JSON: document group object ID → `general`/`confidential`/`restricted` (Terraform). Missing group = `confidential`. | supervisor |
 | `AGENT_LABEL_POLICY` | hr confidential/restricted, group hr, internal; research general/general, group research, external | The agent registry. JSON: agent → `{"default", "max", "group", "accepts", "egress"}`: sensitivity of its replies (`max` also when it did not report its documents, and the most it may receive as context), its agent group, the groups whose non-general pieces it accepts, `internal`/`external` (external receives general pieces only). Missing agent or field fails closed: confidential/restricted, accepts only its own group, external. | supervisor |
 | `SHORT_TERM_DAYS` | `10` | Short-term context: conversations whose last turn is this recent. | supervisor |
@@ -1317,6 +1372,7 @@ Top level (`tests/`, 298):
 | `test_doc_index.py` | 20 | 3.15 | The documents index definition (`igm_shared.doc_index`), shared by both ingestion paths: fields, vector size, own copy per index, one schema file, packaged; index names; create/update PUT; CLI. |
 | `test_supervisor.py` | 8 | 4.1–4.2 | Health, aggregated answer through POST + inbox + GET (routing and aggregation use `managed_identity=True`), routing fallback, no results, aggregation failure, missing access, missing access plus another failure, partial denial described plainly. |
 | `test_conversation_history.py` | 26 | 4.12 | Conversation history per user (plan phase 1): labels (research general, HR default, group sensitivity, fail closed, union); store (isolation by user, same conversation ID from two users, windows, newest first, delete cascades, Clear vs Forget everything, purge across users, invalid IDs, caps); the `/conversations` routes end to end with the inbox worker (listed and readable, replies stored separately with labels, other users get nothing, delete and clear, validation, failed turn not saved, unmoderated reply dropped, history failure does not fail the answer, 503). |
+| `test_feedback.py` | 21 | 4.12 | Answer ratings (`feedback_store`): the kept row has the user (object ID, display and sign-in name), the redacted question and answer and the sensitivity; every kept text redacted (emails, phones, SSNs; no unredacted copy; the user's own history unchanged); long text kept whole, not cut to the log limit; the record blob has the agent workflow (each specialist's question, answer, labels), the memories and every change; the rating shows on the turn; a clear is kept as `none`; the curator's trace status survives a new rating; owner only; the same turn ID from two users kept apart; invalid rating; kept after delete / Forget everything / purge; a record changed meanwhile is read again; a failed keep leaves the turn unrated. The PUT route: rate and reopen with the `turn_feedback` event, kept with the workflow, clear, someone else's turn 404, 422, kept after delete, 503 for either store. |
 | `test_short_term_context.py` | 53 | 4.12 | Short-term context and leak prevention (plan phase 2): the rule per destination (own group, cross-group, external general only, aggregation, current groups, fail closed for unreported documents and unknown agents); context per destination (Falcon in the current and in another conversation never reaches research, mixed turn, general prompts shared, revoked access, other users, 10-day window, budgets, store failure); rewrites (no context no call, taint, refused for external, generic for external, failure); the supervisor's per-target questions (Falcon end to end, reuse of the aggregation rewrite, `context_withheld`, the "Question for ..." log line read by test.sh 6.39); summaries (one per agent with its labels, summarized and moderated, deleted with the conversation); stored question and prompt labels; outbound check (terms, amounts, personal data, allowed queries, fail closed, cached list, the secret read) and a blocked `web_search` never sent, with the research agent's message. |
 | `test_long_term_memory.py` | 32 | 4.12 | Long-term memory (plan phase 3): builder (one item set per agent with its labels, opt-in only, 10–90 days only, user facts from general prompts only, built once and rebuilt after a new turn, unsafe facts dropped, orphans and expired items removed, a failure does not stop the run); retrieval (Falcon memory never reaches research, background first and marked, revoked access, not opted in, other users, short-term again not used twice, decay, item budget, failure); the AI Search requests (own items and current groups, no index name fails closed, no groups, garbled labels, delete user, missing index, upsert labels); routes (setting off by default, off forgets, delete one and Forget everything cascade, memory failure deletes nothing, other user 404, "Memories used" in the task result and the stored turn); the supervisor end to end (Falcon memory not in research's rewrite). |
 | `test_memory_job.py` | 28 | 4.12 | The memory job (`backend/memory_job`): `build` exit codes (clean 0; a failed conversation, a run that could not start, no `MEMORY_INDEX_NAME` or `SEARCH_ENDPOINT` 1, nothing built), `build` is the default command; `create-index` names required, in order without duplicates, invalid names and the documents index refused before any request, own schema copy per index (template names no index, has the fields `memory_store` uses), PUT created/updated/rejected, each index tried; the Dockerfile runs `build` with the schema as `nobody`. |
@@ -1328,7 +1384,7 @@ Top level (`tests/`, 298):
 | `test_task_store.py` | 7 | — | Table Storage REST: upsert with a storage token, keys escaped, load, missing → `None`, errors raise, long answers clipped; pending task goes stale. |
 | `test_apim_outbound_policy.py` | 6 | — | `passthrough.xml`: renders to well-formed XML, validates the caller's token for the backend audience (v1 and v2 issuers), only listed callers pass, token forwarded unchanged, kill switch before and after authentication, Terraform passes every template variable. |
 
-Kill switch ([`tests/kill_switch/`](tests/kill_switch), 129, `test.sh` 7.1):
+Kill switch ([`tests/kill_switch/`](tests/kill_switch), 147, `test.sh` 7.1):
 
 | File | Tests | Covers |
 | --- | --- | --- |
@@ -1340,15 +1396,16 @@ Kill switch ([`tests/kill_switch/`](tests/kill_switch), 129, `test.sh` 7.1):
 | `test_apim_policies.py` | 8 | APIM policy XML well formed, the fragment uses the named values Terraform creates and the documented variables, its scopes match Python, the named value encoding round-trips, the governance policy never includes the fragment. |
 | `test_audit_envelope.py` | 14 | With the audit envelope: refused turns have outcome `killed` under the gateway's turn ID, `X-Turn-Id` on the 503, `kill_switch_*` events are security-category and stamped with the turn (also across Service Bus), other outcomes not mislabelled. |
 
-Audit envelope ([`tests/audit_envelope/`](tests/audit_envelope), 37):
+Audit envelope ([`tests/audit_envelope/`](tests/audit_envelope), 44):
 
 | File | Tests | `test.sh` | Covers |
 | --- | --- | --- | --- |
 | `test_curator.py` | 8 | 8.3 | Window ends one lag before now, query skips turns already stored, record parsing and curation stamp, oversized lists and text trimmed, dry run, upload, nothing to upload. |
+| `test_feedback_traces.py` | 7 | 8.3 | The curator's rated-turns step: the query reads stored envelopes per turn and user, a found envelope is copied (workspace columns dropped, dynamic text parsed) and the row completed, not yet curated stays pending, none after a day is missing, another user's envelope with the same turn ID is not copied, the query covers the oldest turn and skips invalid IDs, skipped when not configured. |
 | `test_schema_consistency.py` | 3 | 8.3 | Envelope columns identical in the KQL, the Terraform table, the JSON Schema and the curator. |
 | `test_turn_context.py` | 26 | 8.4 | `valid_id`, turn IDs on spans and logs (and none outside a turn), the Service Bus hop, console format defaults, `start_turn` records, generated IDs, error outcome, joining a bound turn, `agent_app` using the gateway headers (or generating a turn ID), the inbox worker completing the turn, a worker failure as an `error` turn, `blocked_input`, `X-Turn-Id` on a queue failure. |
 
-Total: **464** (298 + 129 + 37). `test_task_store.py` and `test_apim_outbound_policy.py` have no
+Total: **738** (547 + 147 + 44). `test_task_store.py` and `test_apim_outbound_policy.py` have no
 `test.sh` check; the whole-suite run and CI (`ci.yml`) include them. Lint and format: `ruff check backend` and
 `ruff format --check backend` (phase 1).
 

@@ -57,6 +57,13 @@ locals {
       # Supervisor: tasks and history. Memory job: history (conversations table only, by RBAC).
       callers = [local.agent_client_ids["supervisor"], local.memory_job_client_id]
     }
+    feedback-blob = {
+      display  = "Answer rating records blob (outbound)"
+      backend  = trimsuffix(module.core.state_blob_endpoint, "/")
+      audience = local.azure_audiences.storage
+      # Supervisor: the turn record of each rating (feedback container only, by RBAC).
+      callers = [local.agent_client_ids["supervisor"]]
+    }
     blob = {
       display  = "HR documents blob (outbound)"
       backend  = trimsuffix(module.core.storage_docs_primary_blob_endpoint, "/")

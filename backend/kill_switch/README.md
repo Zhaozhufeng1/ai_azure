@@ -206,7 +206,7 @@ State URLs can also be `file:///path` (local dev and drills; a missing file is t
 | --- | --- | --- |
 | `global` | `*` | Every governed call: user requests, LLM calls, delegations, tool calls. |
 | `agent` | `supervisor`, `hr`, `research`, `mcp` | The agent serving requests, receiving delegated work, calling models and calling tools. Other agents keep running. |
-| `route` | `<source>:<target>` | One path. Delegation: `supervisor:hr`. Tool: `hr:ai_search`. Either side may be `*`: `*:web_search` stops the tool for every caller, and `supervisor:*` stops all delegation. `*:supervisor` stops the supervisor's inbox worker (queued user requests; the worker checks `gateway:supervisor`) but not the POST. `*:mcp` stops every call to the MCP server at APIM `/mcp`. The APIM outbound facades also check `*:<facade>` (`content-safety`, `keyvault`, `tables`, `blob`, `search`, `foundry`, `mcp`), but the CLI accepts only `*:mcp` of those (see [Limitations](#limitations-and-open-items)). `*:*` is refused; use `global`. |
+| `route` | `<source>:<target>` | One path. Delegation: `supervisor:hr`. Tool: `hr:ai_search`. Either side may be `*`: `*:web_search` stops the tool for every caller, and `supervisor:*` stops all delegation. `*:supervisor` stops the supervisor's inbox worker (queued user requests; the worker checks `gateway:supervisor`) but not the POST. `*:mcp` stops every call to the MCP server at APIM `/mcp`. The APIM outbound facades also check `*:<facade>` (`content-safety`, `keyvault`, `tables`, `feedback-blob`, `blob`, `search`, `foundry`, `mcp`), but the CLI accepts only `*:mcp` of those (see [Limitations](#limitations-and-open-items)). `*:*` is refused; use `global`. |
 | `model` | deployment: `gpt-5-mini`, `text-embedding-3-small`, `gpt-4.1-mini` | Every call to that model, by any agent. No automatic fallback: no paired model is approved yet (`fallback: null` in the manifest). |
 
 Matching rules are in [`igm_kill_switch/state.py`](igm_kill_switch/state.py)
@@ -227,7 +227,7 @@ listed agent or tool (or `*`).
 | --- | --- | --- | --- |
 | `apim.agent_facade` | APIM `/supervisor/*` ([`agent.xml`](../../infra/modules/apim/policies/agent.xml)), before JWT validation (`ksAgent=supervisor`): the POST and every poll `GET /a2a/tasks/{id}` | global, agent `supervisor` | 503, `X-IGM-Kill-Switch: engaged`, `Retry-After: 300`, body `{"error": "Service disabled", "requestId": "..."}` |
 | `apim.aoai` | APIM `/openai/*` ([`aoai.xml`](../../infra/modules/apim/policies/aoai.xml)): before JWT (global, model from `/deployments/<name>/`) and again after it and the `Agent` role check (calling agent: the token's `azp`/`appid` looked up in `kill-switch-agent-ids`) | global, model, agent | 503, same headers and body |
-| `apim.outbound` | APIM outbound facades `/content-safety`, `/keyvault`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp` ([`passthrough.xml`](../../infra/modules/apim/policies/passthrough.xml), one API per facade in [`infra/apim_outbound.tf`](../../infra/apim_outbound.tf)): before JWT validation (global, route `*:<facade>`) and again after it and the caller allow-list (calling agent from `azp`/`appid`; the route is checked again too) | global, route `*:<facade>`, agent | 503, same headers and body as `apim.agent_facade`; the calling service gets an HTTP error from that backend (see below) |
+| `apim.outbound` | APIM outbound facades `/content-safety`, `/keyvault`, `/tables`, `/feedback-blob`, `/blob`, `/search`, `/foundry`, `/mcp` ([`passthrough.xml`](../../infra/modules/apim/policies/passthrough.xml), one API per facade in [`infra/apim_outbound.tf`](../../infra/apim_outbound.tf)): before JWT validation (global, route `*:<facade>`) and again after it and the caller allow-list (calling agent from `azp`/`appid`; the route is checked again too) | global, route `*:<facade>`, agent | 503, same headers and body as `apim.agent_facade`; the calling service gets an HTTP error from that backend (see below) |
 | `a2a_tasks` | `agent_app` `POST /a2a/tasks` (the supervisor only, `accept_tasks=True`), after the gateway token, user token and rate limit checks, inside the conversation turn, before input moderation and queuing | global, agent (this) | 503 `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}`, `X-IGM-Kill-Switch`, `Retry-After: 300`, `X-Turn-Id`; nothing is queued; turn outcome `killed` |
 | `fan_out` | `WorkflowOrchestrator.fan_out`, per target, after the delegation policy, before publishing | agent (target), route `supervisor:<target>` | target reported as an error ("Disabled by kill switch (agent:hr, incident ...)"); nothing is published for it |
 | `general` | Supervisor `_answer_general`, after routing to `general`, before its LLM call (point `supervisor.general`) | agent (this), route `supervisor:general` | "I can't answer general questions right now. I can still help with HR policy and research questions." (a `completed` task, no LLM call); HR and research questions are unaffected |
@@ -269,7 +269,7 @@ stops it depends on what the code around the point does with the refusal:
   (`kill_switch_blocked`) and in the turn's envelope (`SecurityEvents`). New requests are
   refused at `apim.agent_facade` / `a2a_tasks`.
 - **A global or `agent supervisor` kill also closes the supervisor's own facades** (`/tables`,
-  `/content-safety`, `/keyvault`), and APIM applies it before the replicas do. A task the inbox
+  `/feedback-blob`, `/content-safety`, `/keyvault`), and APIM applies it before the replicas do. A task the inbox
   worker refuses then cannot be stored as `failed`: the write to `/tables` is refused, the
   message is not completed and Service Bus redelivers it until `max_delivery_count` (3) or the
   5-minute TTL ends it (a redelivery after the release is processed normally, or answered as
@@ -366,7 +366,7 @@ The checks are calls into `igm_kill_switch` from shared code (see
   URL, `sentinel_workspace_id` from `monitoring`, and `agent_client_ids`: the three agent
   identities plus `mcp`, which become `kill-switch-agent-ids`); the `igm-kill-switch` fragment
   is included by `infra/modules/apim/policies/agent.xml` (once), `aoai.xml` (twice) and
-  `passthrough.xml` (twice, rendered for each of the seven outbound facades by
+  `passthrough.xml` (twice, rendered for each of the eight outbound facades by
   `infra/apim_outbound.tf` with `route` = the facade path and `kill_switch_fragment` =
   `module.kill_switch.fragment_name`); `container_apps` sets `KILL_SWITCH_STATE_URL`
   (`https://apim-igmpilot.azure-api.net/governance/kill-switch`), `KILL_SWITCH_TOKEN_SCOPE`

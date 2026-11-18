@@ -144,6 +144,9 @@ module "container_apps" {
   task_store_endpoint           = "${module.apim.gateway_url}/tables"
   task_store_table              = module.core.task_table_name
   conversation_store_table      = module.core.conversation_table_name
+  feedback_store_table          = module.core.feedback_table_name
+  feedback_blob_endpoint        = "${module.apim.gateway_url}/feedback-blob"
+  feedback_container            = module.core.feedback_container_name
   document_group_sensitivity    = module.identity.document_group_sensitivity
   agent_label_policy            = local.agent_label_policy
   supervisor_inbox_subscription = module.messaging.servicebus_supervisor_inbox_name
@@ -290,6 +293,8 @@ module "identity" {
   state_storage_id               = module.core.state_storage_id
   task_table_name                = module.core.task_table_name
   conversation_table_name        = module.core.conversation_table_name
+  feedback_table_name            = module.core.feedback_table_name
+  feedback_container_name        = module.core.feedback_container_name
   apim_gateway_url               = module.apim.gateway_url
   apim_principal_id              = module.apim.apim_principal_id
   frontend_redirect_uris         = var.frontend_redirect_uris
@@ -401,6 +406,12 @@ module "audit_envelope" {
   acr_id                       = module.core.acr_id
   acr_login_server             = module.core.acr_login_server
   openai_account_id            = module.ai.openai_account_id
+  # Rated turns: the curator copies their envelopes into the rating records.
+  state_storage_id        = module.core.state_storage_id
+  state_table_endpoint    = module.core.state_table_endpoint
+  state_blob_endpoint     = module.core.state_blob_endpoint
+  feedback_table_name     = module.core.feedback_table_name
+  feedback_container_name = module.core.feedback_container_name
   # Its diagnostic settings target the container apps by name.
   depends_on = [module.container_apps]
 }

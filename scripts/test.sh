@@ -371,7 +371,7 @@ expect_answer_lacks() {
 
 expect_facades_closed() {
     local apim_url="$1" token="${2:-}" facade code bad=0
-    for facade in content-safety keyvault tables blob search foundry mcp; do
+    for facade in content-safety keyvault tables feedback-blob blob search foundry mcp; do
         code=$(curl -s -o /dev/null -m 30 -w "%{http_code}" "$apim_url/$facade/probe" || true)
         echo "  /$facade without a token -> $code (expected 401)"
         [ "$code" = "401" ] || bad=1
@@ -1301,9 +1301,11 @@ phase4() {
     #     requests, opt-in setting, delete cascade, "Memories used"
     #   - the memory job (backend/memory_job): the scheduled build's exit
     #     codes, index creation (names required, own schema copy each)
-    check "4.12 History, short-term context, long-term memory, memory job (139 tests)" \
+    #   - answer ratings: kept with the user, the redacted text and the agent workflow
+    check "4.12 History, ratings, short-term context, long-term memory, memory job (160 tests)" \
         python3 -m pytest \
         backend/tests/test_conversation_history.py \
+        backend/tests/test_feedback.py \
         backend/tests/test_short_term_context.py \
         backend/tests/test_long_term_memory.py \
         backend/tests/test_memory_job.py \
@@ -1983,11 +1985,13 @@ phase8() {
         terraform fmt -recursive -check infra/modules/audit_envelope
 
     # 8.3 Curator logic (window, query, trimming to the column limit, upload /
-    # dry run) and the envelope's columns kept identical in the KQL, Terraform
-    # table, JSON Schema and curator.
-    check "8.3 Audit envelope: curator and schema consistency (11 tests)" \
+    # dry run, rated turns' envelopes copied to their rating records) and the
+    # envelope's columns kept identical in the KQL, Terraform table, JSON
+    # Schema and curator.
+    check "8.3 Audit envelope: curator and schema consistency (18 tests)" \
         python3 -m pytest \
         backend/tests/audit_envelope/test_curator.py \
+        backend/tests/audit_envelope/test_feedback_traces.py \
         backend/tests/audit_envelope/test_schema_consistency.py \
         -v --tb=short
 

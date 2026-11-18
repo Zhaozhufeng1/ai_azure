@@ -277,9 +277,22 @@ timeout, 1 retry), with its own user-assigned identity `id-igmpilot-turn-curator
    request limit) to the data collection endpoint `dce-igmpilot-audit`, rule
    `dcr-igmpilot-turn-envelope`, stream `Custom-IgmTurnEnvelope_CL` (role Monitoring Metrics
    Publisher on the rule). The rule's transform is `source` (no change).
+6. **Rated turns** ([`curator/feedback_traces.py`](curator/feedback_traces.py)). The answer
+   ratings in the feedback store's `feedback` table with `trace_status = pending` (see
+   [Answer ratings](../../README.md#answer-ratings) for its fields) get their turn's stored envelope:
+   `IgmTurnEnvelope_CL | where TurnId in (…) | summarize arg_max(CuratedAt, *) by TurnId,
+   CallerOid`, matched on turn ID **and** user (a client can reuse a turn ID). Each one found is
+   written to `<oid>/<turn>.trace.json` in the `feedback` container and its row set to
+   `complete` (`trace_blob`, `trace_at`); a row whose turn started more than a day ago with no
+   envelope is set to `missing`; the rest stay pending for the next run. The envelope is copied
+   as stored (trimmed columns stay trimmed, see `TruncatedColumns`), so the trace outlives the
+   envelope's own retention. Roles: Storage Table Data Contributor on the `feedback` table and
+   Storage Blob Data Contributor on the `feedback` container, nothing else in the account. A
+   failure here fails the run (exit 1) after the envelopes are uploaded; the next run retries.
 
 It logs one line per run, `Window <start> .. <end>: N new envelope(s), M trimmed`, then
-`Uploaded N envelope(s) to IgmTurnEnvelope_CL`. Nothing is uploaded when there is nothing new.
+`Uploaded N envelope(s) to IgmTurnEnvelope_CL` (nothing is uploaded when there is nothing new),
+then `Rated turns: N envelope(s) attached, M missing, P still pending`.
 
 | Environment variable | Default | Set by Terraform to |
 | --- | --- | --- |
@@ -291,14 +304,19 @@ It logs one line per run, `Window <start> .. <end>: N new envelope(s), M trimmed
 | `LAG_MINUTES` | `15` | `curator_lag_minutes` |
 | `CATCHUP_MINUTES` | `120` | `curator_catchup_minutes` |
 | `AZURE_CLIENT_ID` | none | The job identity's client ID (`DefaultAzureCredential`) |
+| `FEEDBACK_TABLE_ENDPOINT` | none (step 6 skipped) | The state account's table endpoint |
+| `FEEDBACK_BLOB_ENDPOINT` | required with the above | The state account's blob endpoint |
+| `FEEDBACK_TABLE` | `feedback` | same |
+| `FEEDBACK_CONTAINER` | `feedback` | same |
 
 Options: `--dry-run` prints the envelopes as JSON lines and uploads nothing; `--start` and
 `--end` (ISO 8601, both required together) replace the window, for backfill. The Logs Ingestion
 API rejects `TimeGenerated` values more than 2 days old, so backfill is limited to that.
 
-The image ([`curator/Dockerfile`](curator/Dockerfile)): `python:3.11-slim`, the three packages
-of [`requirements.txt`](curator/requirements.txt) (`azure-identity`, `azure-monitor-query`,
-`azure-monitor-ingestion`), `curator.py`, run as `nobody`. It is built from this folder only,
+The image ([`curator/Dockerfile`](curator/Dockerfile)): `python:3.11-slim`, the packages of
+[`requirements.txt`](curator/requirements.txt) (`azure-identity`, `azure-monitor-query`,
+`azure-monitor-ingestion`, and for step 6 `azure-data-tables`, `azure-storage-blob`),
+`curator.py` and `feedback_traces.py`, run as `nobody`. It is built from this folder only,
 as `audit/turn-curator` in `crigmpilot`: by CD (`deploy.yml` with `agents`, which also points
 the job at the commit's tag) or by hand (`make acr-build`, then `make rollout` points the job at
 the new tag). Terraform creates the job with `crigmpilot.azurecr.io/audit/turn-curator:latest`
@@ -313,7 +331,7 @@ and then ignores its image, so an apply never resets what was deployed.
 | [`…/audit_envelope/kql/turn_timeline.kql`](../../infra/modules/audit_envelope/kql/turn_timeline.kql) | `IgmTurnTimeline(turn_id, lookback = 1d)`: a live, time-ordered drill-down for one turn (requests, dependencies, logs, exceptions, console lines), with no curator lag |
 | [`…/audit_envelope/kql/turn_recent.kql`](../../infra/modules/audit_envelope/kql/turn_recent.kql) | `IgmRecentTurns(caller_oid, lookback = 3h)`: recent turns, newest first, each with its redacted prompt, outcome and trace ID, live from the source tables; finds a turn ID by what was asked (the chatbot does not show it). `caller_oid = ""` lists every caller |
 | [`…/audit_envelope/kql/turn_envelope_latest.kql`](../../infra/modules/audit_envelope/kql/turn_envelope_latest.kql) | `IgmTurnEnvelope`: the stored envelopes, one per turn (latest curation) |
-| [`curator/`](curator/) | The curator job (Python, Dockerfile): window → query → trim to the column size limit → Logs Ingestion API |
+| [`curator/`](curator/) | The curator job (Python, Dockerfile): window → query → trim to the column size limit → Logs Ingestion API (`curator.py`); then the rated turns' envelopes copied to the feedback store (`feedback_traces.py`) |
 | [`schema/envelope.schema.json`](schema/envelope.schema.json) | Envelope schema for consumers |
 | [`scripts/run_kql.py`](scripts/run_kql.py) | Runs the envelope KQL file (not the deployed function) against a workspace with `az monitor log-analytics query`: `--workspace <customer id>` (required), `--hours` (default 24), `--synthetic` derives turns from the supervisor's "Task ..." logs (turn ID = trace ID), `--full` prints whole envelopes instead of a summary with list lengths. Check 8.5 uses it (`--hours 48 --synthetic`) |
 | [`backend/tests/audit_envelope/`](../tests/audit_envelope/) | Pytest files for turn context, the curator and schema consistency, next to the other backend tests. Run by `scripts/test.sh` Phase 8 |
@@ -340,7 +358,7 @@ documented with results in [`test-plan.md`](../../test-plan.md#phase-8-unified-a
 | Check | What |
 |---|---|
 | 8.1–8.2 | Ruff lint and format of `backend/audit_envelope` and its tests; `terraform fmt -check` of the module |
-| 8.3 | Curator (8 tests: window, query skips stored turns, record shaping, list and text trimming, dry run, upload, nothing to upload) and schema consistency (3 tests) |
+| 8.3 | Curator (8 tests: window, query skips stored turns, record shaping, list and text trimming, dry run, upload, nothing to upload), its rated-turns step (7 tests: envelope copied per turn and user, pending / complete / missing, invalid IDs skipped) and schema consistency (3 tests) |
 | 8.4 | Turn context hooks (26 tests: IDs on spans and logs, baggage across Service Bus, turn events with outcome, `X-Turn-Id` on the `202` and on errors; the deferred turn: no `turn_completed` at the `202`, the inbox worker logs it with outcome, caller, server task ID and duration, a worker failure is an `error` turn, a queue failure carries the turn ID) |
 | 8.5 | `run_kql.py --hours 48 --synthetic` builds envelopes with spans from live data (needs only Log Analytics) |
 | 8.6 | One real turn through APIM (`What is the PTO policy?`, fresh `X-Turn-Id` and `X-Conversation-Id`): expects `202` with the same `X-Turn-Id` back, then polls `GET /a2a/tasks/{id}` until the task is `completed`, so the turn has ended (the inbox worker logged `turn_completed`) before 8.7–8.9 and 8.11 look for it |
@@ -351,8 +369,8 @@ documented with results in [`test-plan.md`](../../test-plan.md#phase-8-unified-a
 8.6–8.9 and 8.11 need `AGENT_TOKEN` (taken from `az account get-access-token --resource
 api://igm-pilot-agents` when unset); 8.5 and 8.7–8.11 need the `log-analytics` CLI extension
 and read access to `log-igmpilot`. Overrides: `APIM_URL`, `RESOURCE_GROUP`, `NAME_PREFIX`,
-`LOG_ANALYTICS_WORKSPACE`. Locally, `pytest backend/tests/audit_envelope` runs all 37 tests
-(curator 8, schema consistency 3, turn context 26).
+`LOG_ANALYTICS_WORKSPACE`. Locally, `pytest backend/tests/audit_envelope` runs all 44 tests
+(curator 8, rated turns 7, schema consistency 3, turn context 26).
 
 ## Deploy
 
@@ -382,8 +400,8 @@ AUDIT_ENVELOPE_WAIT=1 ./scripts/test.sh phase8
 ```
 
 Without `--foreground`, `tf-script.sh` returns at once and applies in the background
-(`tail -f infra/tf-apply.log`). The module creates 18 resources: the table, DCE, DCR, four
-functions, the hunting query, the curator identity and its three role assignments, the job,
+(`tail -f infra/tf-apply.log`). The module creates 20 resources: the table, DCE, DCR, four
+functions, the hunting query, the curator identity and its five role assignments, the job,
 per-app metric diagnostic settings for the four container apps, and the Azure OpenAI
 `RequestResponse` diagnostic setting.
 
@@ -436,6 +454,32 @@ IgmTurnEnvelope | where TimeGenerated > ago(1d)
 
 // Envelopes that are not complete (trimmed columns)
 IgmTurnEnvelope | where array_length(TruncatedColumns) > 0 | project TimeGenerated, TurnId, TruncatedColumns
+
+// Answer ratings (thumbs up / down) with the turn they rate. Ratings are logged when given,
+// usually after the turn's envelope is stored, so join at query time, on the turn and the user
+// (a client can reuse a turn ID). The kept copy, with the text and the trace: README "Answer ratings".
+let ratings = AppTraces
+    | where TimeGenerated > ago(30d)
+    | where tostring(Properties.event_type) == "turn_feedback"
+    | extend TurnId = tostring(Properties.turn_id), CallerOid = tostring(Properties.caller_oid),
+             Rating = tostring(Properties.rating)
+    | summarize arg_max(TimeGenerated, Rating) by TurnId, CallerOid;   // the latest ("none" = cleared)
+ratings
+| where Rating != "none"
+| join kind=leftouter (IgmTurnEnvelope | where TimeGenerated > ago(32d)) on TurnId, CallerOid
+| project RatedAt = TimeGenerated, TurnId, Rating, Outcome, RoutedTo, DurationMs, CallerOid
+
+// Share of thumbs-down per route, last 30 days
+AppTraces
+| where TimeGenerated > ago(30d)
+| where tostring(Properties.event_type) == "turn_feedback"
+| extend TurnId = tostring(Properties.turn_id), CallerOid = tostring(Properties.caller_oid),
+         Rating = tostring(Properties.rating)
+| summarize arg_max(TimeGenerated, Rating) by TurnId, CallerOid
+| where Rating != "none"
+| join kind=inner (IgmTurnEnvelope | where TimeGenerated > ago(32d)) on TurnId, CallerOid
+| summarize Up = countif(Rating == "up"), Down = countif(Rating == "down") by Route = tostring(RoutedTo)
+| extend DownShare = round(100.0 * Down / (Up + Down), 1)
 
 // Curator runs (its console lines)
 ContainerAppConsoleLogs_CL | where TimeGenerated > ago(1d) and Log_s has "igm.turn_curator"

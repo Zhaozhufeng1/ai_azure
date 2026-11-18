@@ -42,6 +42,9 @@ variable "mcp_server_url" { type = string }
 variable "task_store_endpoint" { type = string }
 variable "task_store_table" { type = string }
 variable "conversation_store_table" { type = string }
+variable "feedback_store_table" { type = string }
+variable "feedback_blob_endpoint" { type = string }
+variable "feedback_container" { type = string }
 variable "document_group_sensitivity" { type = string }
 variable "agent_label_policy" { type = string }
 variable "supervisor_inbox_subscription" { type = string }
@@ -229,6 +232,20 @@ resource "azurerm_container_app" "agent" {
         # Conversation history (supervisor), same endpoint as the task store.
         name  = "CONVERSATION_STORE_TABLE"
         value = var.conversation_store_table
+      }
+      env {
+        # Kept answer ratings (supervisor): this table (same endpoint), and
+        # the turns' records in this container through APIM /feedback-blob.
+        name  = "FEEDBACK_STORE_TABLE"
+        value = var.feedback_store_table
+      }
+      env {
+        name  = "FEEDBACK_BLOB_ENDPOINT"
+        value = var.feedback_blob_endpoint
+      }
+      env {
+        name  = "FEEDBACK_CONTAINER"
+        value = var.feedback_container
       }
       env {
         name  = "DOCUMENT_GROUP_SENSITIVITY"

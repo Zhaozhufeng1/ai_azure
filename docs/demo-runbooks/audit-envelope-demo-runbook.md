@@ -496,8 +496,9 @@ ContainerAppConsoleLogs_CL
 | order by TimeGenerated desc
 ```
 
-**Expected:** `Window <start> .. <end>: N new envelope(s), M trimmed` and
-`Uploaded N envelope(s) to IgmTurnEnvelope_CL`.
+**Expected:** `Window <start> .. <end>: N new envelope(s), M trimmed`,
+`Uploaded N envelope(s) to IgmTurnEnvelope_CL` and
+`Rated turns: N envelope(s) attached, M missing, P still pending`.
 
 A dry run shows what the next run would store, and uploads nothing:
 
@@ -511,8 +512,18 @@ Key points:
   failed runs are caught up.
 - **Single definition.** The curator runs the same workspace function (`IgmTurnEnvelopes`)
   that we ran by hand in Act 3.
-- **Least privilege.** The job's own managed identity has read access to the workspace and
-  publish access to one data collection rule, and nothing else.
+- **Least privilege.** The job's own managed identity has read access to the workspace,
+  publish access to one data collection rule, and write access to the feedback store's
+  `feedback` table and container, and nothing else.
+
+> **Note: rated answers keep their envelope.** When a user rates an answer 👍 / 👎, the
+> supervisor's feedback store keeps the rating with the user, the redacted question and answer
+> and the agent steps. On its first run once both the rating and the turn's envelope exist,
+> the curator also copies the envelope to `<user object ID>/<turn ID>.trace.json` in the `feedback` container of
+> `stigmpilotstate`, so the trace of a rated turn outlives the envelope's 365-day retention.
+> Not part of this demo; to show it, rate the Act 1 answer, and after Act 4 (envelope stored)
+> wait for the next curator run (every 10 minutes), then open the container in the portal (Storage browser → Blob containers → `feedback`). Fields:
+> [Answer ratings](../../README.md#answer-ratings).
 
 ## Clean-up and record
 

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import re
 
-MAX_LOGGED_CHARS = 1000
+# Application Insights keeps at most 8192 characters of a logged property;
+# 8000 leaves room for the truncation note.
+MAX_LOGGED_CHARS = 8000
 
 # Order matters: credentials first, then card numbers before the looser
 # phone pattern would claim their digits.

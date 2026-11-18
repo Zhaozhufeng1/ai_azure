@@ -82,7 +82,10 @@ describe("useChatApi — server-side history", () => {
           id: "c1",
           title: "T",
           updatedAt: 1,
-          turns: [{ turnId: "t1", acceptedAt: 1, prompt: "Q1", answer: "A1" }],
+          turns: [
+            { turnId: "t1", acceptedAt: 1, prompt: "Q1", answer: "A1" },
+            { turnId: "t2", acceptedAt: 2, prompt: "Q2", answer: "A2", rating: "down" },
+          ],
         })
       )
     );
@@ -92,7 +95,9 @@ describe("useChatApi — server-side history", () => {
 
     expect(conv?.messages).toEqual([
       { role: "user", content: "Q1", id: "t1-q" },
-      { role: "assistant", content: "A1", id: "t1-a" },
+      { role: "assistant", content: "A1", id: "t1-a", turnId: "t1", rating: null },
+      { role: "user", content: "Q2", id: "t2-q" },
+      { role: "assistant", content: "A2", id: "t2-a", turnId: "t2", rating: "down" },
     ]);
   });
 
@@ -198,14 +203,36 @@ describe("useChatApi — sendMessage (submit and poll)", () => {
 
     const result = await send("What is PTO?");
 
-    expect(result).toEqual({ answer: "20 days.", conversationId: "conv-1", memories: [] });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
     const [postUrl, postInit] = fetchMock.mock.calls[0];
+    // Without an X-Turn-Id in the response, the answer keeps the turn ID it was sent with.
+    expect(result).toEqual({
+      answer: "20 days.",
+      conversationId: "conv-1",
+      turnId: postInit.headers["X-Turn-Id"],
+      memories: [],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(postUrl).toBe("/supervisor/a2a/tasks");
     expect(postInit.method).toBe("POST");
     const [pollUrl, pollInit] = fetchMock.mock.calls[1];
     expect(pollUrl).toBe("/supervisor/a2a/tasks/t-1");
     expect(pollInit.headers.Authorization).toBe("Bearer mock-token");
+  });
+
+  it("rates the answer by the turn ID the server used", async () => {
+    const accepted = jsonResponse(202, { task_id: "t-1", status: "submitted", content: "" });
+    accepted.headers.set("X-Turn-Id", "server-turn");
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(accepted)
+        .mockResolvedValueOnce(jsonResponse(200, { task_id: "t-1", status: "completed", content: "OK" }))
+    );
+
+    const result = await send("Hi");
+
+    expect(result.turnId).toBe("server-turn");
   });
 
   it("turns a failed task into an error with its message", async () => {
@@ -285,6 +312,39 @@ describe("useChatApi — long-term memory", () => {
     const { result } = renderHook(() => useChatApi());
 
     await expect(result.current.setMemorySetting(false)).rejects.toThrow("History is unavailable.");
+  });
+
+  it("rates an answer with a PUT to its turn", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, { turnId: "t 1", rating: "up" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useChatApi());
+
+    const rating = await result.current.rateAnswer("c1", "t 1", "up");
+
+    expect(rating).toBe("up");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/supervisor/conversations/c1/turns/t%201/feedback");
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body)).toEqual({ rating: "up" });
+    expect(init.headers.Authorization).toBe("Bearer mock-token");
+  });
+
+  it("clears a rating with null", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, { turnId: "t1", rating: null }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useChatApi());
+
+    expect(await result.current.rateAnswer("c1", "t1", null)).toBeNull();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ rating: null });
+  });
+
+  it("reports an answer that can no longer be rated (404)", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(404, { detail: "Turn not found" })));
+    const { result } = renderHook(() => useChatApi());
+
+    await expect(result.current.rateAnswer("c1", "t1", "down")).rejects.toThrow(
+      "no longer be rated"
+    );
   });
 
   it("keeps the memories a stored answer used", () => {
