@@ -10,7 +10,7 @@ Resources are deployed into an **existing resource group** where the operator is
 
 **Two configurations per stage:** the platform (`infra/`, this README; plan and apply also run in CI/CD) and the access configuration (`infra/access`: people, CI identities, GitHub settings; operators only). See [Access configuration](#access-configuration).
 
-**Deployment state:** the secretless change, the kill switch and the audit envelope were applied on 2026-11-01, the MCP `KillSwitch.Read` fix on 2026-11-02, async intake / APIM outbound facades and keyless storage on 2026-11-10 (the storage migration file was then removed). The move to stages, remote state and `infra/access` is in progress: `infra/access_migration.tf` and `infra/access/imports_migration.tf` are still present (see [One-off migrations](#one-off-migrations)).
+**Deployment state:** the secretless change, the kill switch and the audit envelope were applied on 2026-11-01, the MCP `KillSwitch.Read` fix on 2026-11-02, async intake / APIM outbound facades and keyless storage on 2026-11-10 (the storage migration file was then removed). The move to stages, remote state and `infra/access` is applied in dev; its one-off migration files were deleted on 2026-11-17 (see [One-off migrations](#one-off-migrations)).
 
 ---
 
@@ -40,8 +40,7 @@ Resources are deployed into an **existing resource group** where the operator is
 | `main.tf` | Module composition, plus the supervisor API facade in APIM (created after `container_apps` to know the ACA domain) |
 | `apim_outbound.tf` | The outbound APIM facades (`/content-safety`, `/keyvault`, `/tables`, `/blob`, `/search`, `/foundry`, `/mcp`) and the output `outbound_api_urls`. See [Root resources](#root-resources-apim-facades) |
 | `outputs.tf` | Root outputs (see [Outputs](#outputs)) |
-| `access_migration.tf` | One-off `removed` blocks for the move of people and CI identities to `infra/access`. See [One-off migrations](#one-off-migrations) |
-| `access/` | The access configuration (separate state, operators only): `github.tf`, `github_settings.tf`, `people.tf`, `main.tf`, `variables.tf`, `versions.tf`, and the gitignored one-off `imports_migration.tf`. See [Access configuration](#access-configuration) |
+| `access/` | The access configuration (separate state, operators only): `github.tf`, `github_settings.tf`, `people.tf`, `main.tf`, `variables.tf`, `versions.tf`. See [Access configuration](#access-configuration) |
 | `env/<stage>/` | One folder per stage: `stage.tfvars` (platform settings), `backend.hcl` (where its state lives), `access.tfvars` and `access-backend.hcl` (access configuration), committed; `members.tfvars` (people, gitignored). `dev` is the pilot; `staging` and `prod` are templates. See [Apply](#apply) |
 | `bootstrap/state-storage.sh` | Creates the remote state storage (once per state account), outside this configuration. See [Apply](#apply) |
 | `env/members.tfvars.example` | Template for `env/<stage>/members.tfvars` (gitignored; was `infra/terraform.tfvars.example`): `operator_ids`, `document_group_members`, `agent_user_group_members`, `env_group_members`, `ingestion_user_ids` |
@@ -67,7 +66,7 @@ Resources are deployed into an **existing resource group** where the operator is
 
 | Item | Value |
 |---|---|
-| Terraform | `required_version = ">= 1.6.0"`, but the `removed` blocks in `access_migration.tf` (with `lifecycle { destroy = false }`) need 1.7 or later; `infra/access` requires `>= 1.7.0`. CI/CD pins 1.17.0, the version that writes the state: an older one cannot read it |
+| Terraform | `required_version = ">= 1.6.0"`; `infra/access` requires `>= 1.7.0`. CI/CD pins 1.17.0, the version that writes the state: an older one cannot read it |
 | `hashicorp/azurerm` | `~> 3.110` (lock file: 3.117.1) |
 | `hashicorp/azuread` | `~> 2.50` (lock file: 2.53.1) |
 | `Azure/azapi` | `~> 2.0` (lock file: 2.13.0). Foundry projects and Bing grounding (`web_search`), the custom Log Analytics table `IgmTurnEnvelope_CL` (`audit_envelope`), and the three keyless storage accounts, the `hr-docs` container and the `supervisortasks` table (`core`), which azurerm 3.x does not cover (or cannot manage without account keys) |
@@ -478,7 +477,6 @@ Images come from `supervisor_image`, `research_image`, `hr_image`, `mcp_image` (
 | `REQUIRE_GATEWAY_TOKEN` | `true` for supervisor, else `false` | Require APIM's gateway token on `/a2a/tasks` |
 | `GATEWAY_APP_ROLE` | `Gateway` | App role the gateway token must carry |
 | `AOAI_CHAT_DEPLOYMENT` / `AOAI_EMBEDDING_DEPLOYMENT` / `AOAI_API_VERSION` | Model deployment names, API version | LLM calls |
-| `SPECIALIST_RESEARCH_URL` / `SPECIALIST_HR_URL` | Internal ACA URLs | Still set, but unused: the specialists' HTTP task endpoints were removed; delegation uses Service Bus only |
 | `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE` / `SERVICE_BUS_TOPIC_NAME` | From `messaging` | Async messaging |
 | `SUPERVISOR_INBOX_SUBSCRIPTION` | `supervisor-inbox` (from `messaging`) | Subscription the supervisor's inbox worker receives user requests from |
 | `TASK_STORE_ENDPOINT` / `TASK_STORE_TABLE` | `<APIM gateway>/tables` / `supervisortasks` | Task state table (supervisor), through APIM `/tables`. Empty endpoint = in-process store (local dev, tests) |
@@ -1163,14 +1161,9 @@ Graph grants are app role assignments on Microsoft Graph's service principal: ap
 
 ### One-off migrations
 
-The move of people and CI identities from the platform to `infra/access` (2026-11-10) adopts the existing objects; nothing is destroyed or recreated, so sign-in, group access and CI keep working:
+None pending. Put a future one here while it exists; import files with object IDs go in `infra/access/imports_*.tf` (gitignored).
 
-| File | Blocks | What it does |
-|---|---|---|
-| `infra/access_migration.tf` (platform) | `removed { lifecycle { destroy = false } }` | Forgets, without destroying: the GitHub deploy identity (`azuread_application_registration.github_deploy`, its service principal, `github` federated credentials, `github_deploy` role assignments, `github_deploy_agent`), the people's app role assignments (`agent_app_user`, `ingestion_user_agent`) and the operators' data-plane roles (`deployer_kv_crypto`, `ingestion_storage`, `ingestion_search_service`, `ingestion_search_data`, `deployer_frontend_storage`) |
-| `infra/access/imports_migration.tf` (gitignored: contains object IDs; `infra/access/imports_*.tf`) | `import` | Adopts the existing objects at their new addresses: the deploy identity (`azuread_application_registration.github["deploy"]`, its service principal and federated credential, `azurerm_role_assignment.github["deploy:*"]`, `github_deploy_agent`), `chatbot_user`, `ingestion_user`, `azurerm_role_assignment.operator`, `azuread_application_owner.platform`, and the existing group memberships (`azuread_group_member.agent_users`, `.documents`). Generated from the platform state |
-
-The platform's groups no longer set `members` (and `owners` moved from "whoever runs Terraform" to `entra_owner_ids`), so the platform stops managing memberships without removing them. The plan and apply identities did not exist before and are created, not imported. Apply both configurations once (platform first: `infra/access` needs its new `access_targets` output), check that both plans are clean, then delete both files.
+**History (kept for reference):** the move of people and CI identities from the platform to `infra/access` (2026-11-10) adopted the existing objects; nothing was destroyed or recreated, so sign-in, group access and CI kept working. `infra/access_migration.tf` (platform, `removed { lifecycle { destroy = false } }`) forgot the GitHub deploy identity (`azuread_application_registration.github_deploy`, its service principal, `github` federated credentials, `github_deploy` role assignments, `github_deploy_agent`), the people's app role assignments (`agent_app_user`, `ingestion_user_agent`) and the operators' data-plane roles (`deployer_kv_crypto`, `ingestion_storage`, `ingestion_search_service`, `ingestion_search_data`, `deployer_frontend_storage`). The gitignored `infra/access/imports_migration.tf` (`import`, generated from the platform state) adopted them at their new addresses: the deploy identity (`azuread_application_registration.github["deploy"]`, its service principal and federated credential, `azurerm_role_assignment.github["deploy:*"]`, `github_deploy_agent`), `chatbot_user`, `ingestion_user`, `azurerm_role_assignment.operator`, `azuread_application_owner.platform` and the group memberships (`azuread_group_member.agent_users`, `.documents`). The platform's groups stopped setting `members` (and `owners` moved from "whoever runs Terraform" to `entra_owner_ids`). Dev, the only stage deployed, applied both; both files were deleted on 2026-11-17, once the platform state held none of the removed addresses and the access state all 27 imported ones. Staging and prod start directly with `infra/access` and need neither.
 
 ### CI/CD
 
@@ -1385,11 +1378,11 @@ Frontend (user token) → APIM (validate-jwt) → Supervisor intake (user + gate
 | Storage | LRS | No geo-redundancy |
 | State | Remote, one account for dev and staging | Prod's own state account is not created yet; anyone with Storage Blob Data Contributor on the container can read every dev/staging state, which holds the Bing key and other sensitive values |
 | Budget | Hard-coded `start_date` | Update before it is in the past |
-| Unused settings | `content_safety_*` variables; `SPECIALIST_RESEARCH_URL` / `SPECIALIST_HR_URL` env vars | Can be removed in a cleanup |
+| Unused settings | `content_safety_*` variables | Can be removed in a cleanup |
 | Access split | Two configurations, applied in order | A new stage needs platform → access → platform (see [Access configuration](#access-configuration)); people and CI identities change only when an operator runs `make access-apply` |
 | Kill switch, APIM | Checked in APIM: global, agent `supervisor` (on `/supervisor`), model and calling agent (on `/openai` and the facades), route `*:<facade>` (facades). The agent manifest lists no facade names except `mcp`, so the CLI cannot engage `*:keyvault` and the like | Other route kills, and kills of `hr` / `research` traffic on `/mcp` (whose token names the agents app, not the agent), are enforced in the services, up to `KILL_SWITCH_REFRESH_SECONDS` (5 s) late |
 | Kill switch, services | Fail closed after 60 s without a readable state | An APIM or Entra outage stops the agents as if globally killed (by design) |
 | Kill switch, state | Plain (non-secret) named value; any assigned principal can read it through `/governance` | Reveals engaged scopes and incident IDs to anyone with a token for the agents app; writes need ARM rights on APIM, audited in the Activity Log but not alerted by Azure Monitor |
-| Kill switch, triggering | Manual (CLI) | Sentinel detects and records kills; nothing engages one automatically |
+| Kill switch, triggering | Manual (CLI), plus one automatic kill: `route *:web_search` from *Web egress blocked across users*, after an email approval (`modules/kill_switch_automation`) | Every other kill and every release is manual. The approval email depends on one delegated Outlook token (`con-<prefix>-office365`): if it expires, automatic kills fail closed (nothing engaged, *Automatic containment failed*). The rule has no suppression, so one burst can send up to three approval emails |
 | Audit envelope | Curated 15+ minutes after a turn; window correlation for platform data | Not real time (use `IgmTurnTimeline`); concurrent turns share window-correlated platform logs and metrics; the Logs Ingestion API accepts `TimeGenerated` only up to 2 days back |
 | Audit envelope, cost | Extra ingestion: per-app metrics, OpenAI `RequestResponse`, the envelope table (90 days interactive, 365 total) | More Log Analytics / Sentinel GB; the envelope repeats data already in the source tables |

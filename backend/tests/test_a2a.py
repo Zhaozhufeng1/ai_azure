@@ -96,17 +96,17 @@ class TestA2ATaskRequest:
 
     def test_minimal_construction(self) -> None:
         req = A2ATaskRequest(
-            task_id="task-1",
+            turn_id="turn-1",
             message=A2AMessage(content="What is PTO?"),
         )
-        assert req.task_id == "task-1"
+        assert req.turn_id == "turn-1"
         assert req.message.content == "What is PTO?"
         assert req.caller_oid is None
         assert req.caller_groups == []
 
     def test_with_caller_context(self) -> None:
         req = A2ATaskRequest(
-            task_id="task-2",
+            turn_id="turn-2",
             message=A2AMessage(content="Research AI"),
             caller_oid="oid-123",
             caller_groups=["Research"],
@@ -116,12 +116,12 @@ class TestA2ATaskRequest:
 
     def test_serialization(self) -> None:
         req = A2ATaskRequest(
-            task_id="task-3",
+            turn_id="turn-3",
             message=A2AMessage(content="Hello"),
             caller_oid="oid-456",
         )
         data = req.model_dump()
-        assert data["task_id"] == "task-3"
+        assert data["turn_id"] == "turn-3"
         assert data["message"]["content"] == "Hello"
         assert data["caller_oid"] == "oid-456"
 

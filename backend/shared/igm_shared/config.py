@@ -81,13 +81,7 @@ class Settings(BaseModel):
         default_factory=lambda: _env("WEB_SEARCH_AGENT_MODEL", "gpt-4.1-mini")
     )
 
-    # A2A peers / MCP
-    specialist_research_url: str = Field(
-        default_factory=lambda: _env("SPECIALIST_RESEARCH_URL", "http://localhost:8101")
-    )
-    specialist_hr_url: str = Field(
-        default_factory=lambda: _env("SPECIALIST_HR_URL", "http://localhost:8102")
-    )
+    # MCP
     mcp_server_url: str = Field(
         default_factory=lambda: _env("MCP_SERVER_URL", "http://localhost:8200")
     )

@@ -38,8 +38,10 @@ class A2AMessage(BaseModel):
 
 
 class A2ATaskRequest(BaseModel):
-    # Ignored by the entry agent, which issues its own task ID (in the 202).
-    task_id: str = ""
+    # The client's ID for this turn (the frontend sends the same value as
+    # X-Turn-Id). Optional and informational: the entry agent issues its own
+    # task ID (in the 202). A legacy `task_id` in the body is ignored.
+    turn_id: str = ""
     message: A2AMessage
     # Propagated caller context for end-to-end identity (ACL trimming).
     caller_oid: str | None = None

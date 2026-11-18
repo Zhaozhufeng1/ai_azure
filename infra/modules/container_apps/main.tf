@@ -89,16 +89,6 @@ resource "azurerm_user_assigned_identity" "mcp" {
 
 data "azurerm_client_config" "current" {}
 
-locals {
-  # Apps with internal ingress are served on <app>.internal.<env domain>.
-  internal_domain = "internal.${azurerm_container_app_environment.env.default_domain}"
-  agent_urls = {
-    supervisor = "https://ca-${var.name_prefix}-supervisor.${azurerm_container_app_environment.env.default_domain}"
-    research   = "https://ca-${var.name_prefix}-research.${local.internal_domain}"
-    hr         = "https://ca-${var.name_prefix}-hr.${local.internal_domain}"
-  }
-}
-
 # Agent container apps.
 resource "azurerm_container_app" "agent" {
   for_each                     = toset(local.agents)
@@ -196,14 +186,6 @@ resource "azurerm_container_app" "agent" {
       env {
         name  = "AOAI_API_VERSION"
         value = var.aoai_api_version
-      }
-      env {
-        name  = "SPECIALIST_RESEARCH_URL"
-        value = local.agent_urls["research"]
-      }
-      env {
-        name  = "SPECIALIST_HR_URL"
-        value = local.agent_urls["hr"]
       }
       env {
         name  = "APP_INSIGHTS_CONNECTION_STRING"

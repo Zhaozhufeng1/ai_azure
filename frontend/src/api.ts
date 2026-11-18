@@ -121,7 +121,7 @@ export function useChatApi() {
     conversationId?: string
   ): Promise<Answer> {
     const token = await getToken();
-    const taskId = crypto.randomUUID();
+    const turnId = crypto.randomUUID();
     const convId = conversationId || crypto.randomUUID();
 
     const res = await fetch(`${apiBaseUrl}/a2a/tasks`, {
@@ -131,10 +131,10 @@ export function useChatApi() {
         Authorization: `Bearer ${token}`,
         // One turn of the conversation, for the audit envelope (APIM validates both).
         "X-Conversation-Id": convId,
-        "X-Turn-Id": taskId,
+        "X-Turn-Id": turnId,
       },
       body: JSON.stringify({
-        task_id: taskId,
+        turn_id: turnId,
         message: { role: "user", content: prompt },
       }),
     });

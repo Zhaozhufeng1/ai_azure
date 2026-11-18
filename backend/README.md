@@ -209,7 +209,8 @@ Supervisor inbox worker (continued)
 1. **Browser.** The SPA signs the user in with MSAL, gets a token for `api://igm-pilot-agents`
    (only users assigned to the agents app get one) and posts the prompt to
    `/supervisor/a2a/tasks` with `X-Conversation-Id` (the chat) and `X-Turn-Id` (the message's
-   ID). A `task_id` in the body is ignored: the server issues its own.
+   ID; the body's optional `turn_id` carries the same value). The server issues its own task
+   ID; a legacy `task_id` in the body is ignored.
 2. **APIM** (`agent.xml`). The kill switch fragment runs first (a global kill or a kill of agent
    `supervisor` → 503 without touching the backend). Then `validate-jwt`, the gateway token
    (`X-Gateway-Authorization`, APIM's managed identity with the `Gateway` role), `X-User-Id`, and
@@ -368,9 +369,9 @@ Every variable is listed under [Configuration](#configuration-environment-variab
 ### `a2a`
 
 Pydantic models for a minimal A2A protocol: `AgentSkill`, `AgentCard` (served at
-`/.well-known/agent-card.json`), `A2AMessage` (`role`, `content`), `A2ATaskRequest` (`task_id`,
-optional and ignored by the entry agent, which issues its own; `message`, `caller_oid`,
-`caller_groups`), `A2ATaskResponse` (`task_id`, `status`, `content`).
+`/.well-known/agent-card.json`), `A2AMessage` (`role`, `content`), `A2ATaskRequest` (`turn_id`,
+the client's turn ID, optional and informational: the entry agent issues its own task ID;
+`message`, `caller_oid`, `caller_groups`), `A2ATaskResponse` (`task_id`, `status`, `content`).
 `A2AClient(base_url, bearer_token, target_agent)` can fetch a card and `POST /a2a/tasks`
 (performing OBO when `target_agent` has its own API); it is not used by the deployed agents,
 which talk over Service Bus (and only the supervisor has `/a2a/tasks`).
@@ -1088,7 +1089,6 @@ Read by `igm_shared.config.Settings` unless noted. "Azure" lists where Terraform
 | `BING_CONNECTION_ID` | empty | MCP `web_search`: resource ID of the project's Grounding with Bing Search connection. | MCP |
 | `WEB_SEARCH_AGENT_MODEL` | `gpt-4.1-mini` | MCP `web_search`: model deployment the agent runs on. | MCP |
 | `MCP_SERVER_URL` | `http://localhost:8200` | Specialists → MCP. | agents: `{gw}/mcp` |
-| `SPECIALIST_HR_URL`, `SPECIALIST_RESEARCH_URL` | `http://localhost:8102`, `http://localhost:8101` | Defined in `Settings`, not used (the specialists have no HTTP task endpoint). | agents (internal URLs) |
 | `KEY_VAULT_URL` | empty | MCP `key_vault` tool (MCP managed identity; unset → error); `KeyVaultClient`. | all: `{gw}/keyvault` |
 | `KEY_VAULT_SECRET_POLICY` | `{}` | MCP `key_vault` tool: JSON map secret name → allowed Entra group object IDs (`[]` = any user); unlisted secrets denied, `{}` denies all. Terraform: `key_vault_secret_policy`. | MCP |
 | `CONTENT_SAFETY_ENDPOINT` | empty | Content Safety; empty disables moderation. | all: `{gw}/content-safety` |

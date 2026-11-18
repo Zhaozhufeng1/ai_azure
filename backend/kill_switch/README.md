@@ -23,6 +23,13 @@ two kinds of choke point: the supervisor's inbox worker (`agent_worker`, agent `
 the APIM outbound facades (`apim.outbound`). The agent manifest has not caught up yet (see
 [Agent manifest](#agent-manifest)).
 
+**Automatic containment** (2026-11-17): Sentinel can engage one kill (`route *:web_search`)
+through a playbook and a Container Apps job, after an approver answers an approval email (see
+[Automatic containment](#automatic-containment)). In dev it is turned on in
+`infra/env/dev/stage.tfvars` (`kill_switch_automation_enabled = true`, one approver); the Sentinel
+automation rule exists once that is applied. The Outlook connection for the approval emails is
+authorized. No automatic kill has been drilled in Azure yet.
+
 ## Contents
 
 - [How it works](#how-it-works)
@@ -596,7 +603,16 @@ analytics rule ─► incident ─► automation rule ─► playbook la-<prefix
 5. Set `kill_switch_approvers` (individual addresses) and `kill_switch_automation_enabled = true`
    in `env/<stage>/stage.tfvars` and apply: the automation rule.
 
-**Drill** (dev): make the rule fire, without real data leaving:
+**Repeat incidents.** The detection rule runs every 5 minutes over the last 15 and has no
+suppression or incident grouping, so one burst of blocks can raise up to three incidents, each
+running the playbook and sending its own approval email. After the first approval the later
+ones are harmless if approved (`already_engaged`) or rejected, but an unanswered one fails and
+raises *Automatic containment failed*. See [Limitations](#limitations-and-open-items).
+
+**Drill** (dev): make the rule fire, without real data leaving. The presenter-led version is
+Act 3 of [`docs/demo-runbooks/kill-switch-demo-runbook.md`](../../docs/demo-runbooks/kill-switch-demo-runbook.md).
+Dev has no restricted-term list (`outbound_terms_secret` is not set), so use an email address
+or a money amount of 1,000 or more instead of a term:
 
 1. As two test users, ask research questions that the outbound check blocks (a term from the
    outbound term list), at least five in total, within 15 minutes.
@@ -611,7 +627,12 @@ analytics rule ─► incident ─► automation rule ─► playbook la-<prefix
    and **do not answer** (after 15 minutes: comment "Approval: NoAnswer", no kill,
    *Automatic containment failed* fires).
 6. Negative checks: start the job by hand with `release-all` or with `engage global '*'`
-   (`az containerapp job start ... --args ...`): both end `Failed` with `refused`.
+   (`az containerapp job start ... --args ...`): both end `Failed` with `refused`. **Check the
+   execution's environment first** (portal → the execution → its container): it must still
+   have `KILL_SWITCH_AUTOMATION_ALLOWED`. Not verified: if overriding the arguments from the
+   CLI drops the job's environment variables, the run is not in automation mode and fails for
+   another reason (no subscription), which proves nothing about the guardrails. The unit tests
+   (`test_automation.py`) cover the guardrails either way.
 
 ## Telemetry and detection
 
@@ -657,6 +678,22 @@ Saved search *Kill switch activity* (category *IGM Pilot*): the in-app events an
 | `KILL_SWITCH_MAX_STALE_SECONDS` | `60` | Last good state kept while reads fail; then fail closed | — |
 | `KILL_SWITCH_FAIL_MODE` | `closed` | `open` keeps serving when the state is unreadable (dev only) | — |
 | `AGENT_ROLE` | empty | This process's `agent_id` (agent apps fall back to their card name) | `supervisor`, `hr`, `research`, `mcp` |
+| `KILL_SWITCH_AUTOMATION_ALLOWED` | unset (not automation) | Set: the CLI runs in automation mode and engages only these kills (`scope:target`, comma-separated, e.g. `route:*:web_search`); never `global` or `agent supervisor`; never releases | the job only, from the Terraform kill map |
+| `KILL_SWITCH_AUTOMATION_MAX_PER_HOUR` | `3` | Automatic kills (reason `auto:`) allowed in the last hour | the job only: `kill_switch_auto_max_per_hour` |
+
+Terraform variables for automatic containment (`infra/variables.tf`; set per stage in
+`env/<stage>/stage.tfvars`):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `kill_switch_automation_enabled` | `false` (dev: `true`) | Create the Sentinel automation rule that runs the playbook. Everything else is created either way |
+| `kill_switch_auto_approval` | `true` | Ask for approval by email before engaging |
+| `kill_switch_approvers` | `[]` | Individual addresses whose answer counts; must not be empty while approval is on |
+| `kill_switch_approval_timeout` | `PT15M` | How long the playbook waits for an answer; no answer engages nothing |
+| `kill_switch_auto_web_egress_min_blocks` | `5` | Blocked web queries in 15 minutes for the detection rule to fire |
+| `kill_switch_auto_web_egress_min_users` | `2` | Distinct users among them |
+| `kill_switch_auto_max_per_hour` | `3` | `KILL_SWITCH_AUTOMATION_MAX_PER_HOUR` on the job |
+| `kill_switch_job_image` | `crigmpilot.azurecr.io/jobs/kill-switch:latest` | The job's image (`backend/kill_switch/Dockerfile`) |
 
 The CLI reads `AZURE_SUBSCRIPTION_ID`, `RESOURCE_GROUP`, `APIM_NAME`, `APIM_BASE_URL` and
 `KILL_SWITCH_TOKEN_SCOPE` as defaults for its options (see [Operating it](#operating-it)).
@@ -678,10 +715,14 @@ APIM named values:
 | [`igm_kill_switch/guards.py`](igm_kill_switch/guards.py) | `enforce` / `enforce_http` for the choke points; logs `kill_switch_blocked`. |
 | [`igm_kill_switch/controller.py`](igm_kill_switch/controller.py) | APIM named value and file stores (ETag concurrency), engage / release, verification probes. |
 | [`igm_kill_switch/cli.py`](igm_kill_switch/cli.py), [`__main__.py`](igm_kill_switch/__main__.py) | `python -m igm_kill_switch` (and the `igm-kill-switch` script). |
+| [`igm_kill_switch/automation.py`](igm_kill_switch/automation.py) | Automation mode's guardrails (allowlist, never global or supervisor, never releases, idempotent, rate limit). |
+| [`Dockerfile`](Dockerfile) | CLI-only image for the automatic containment job (`jobs/kill-switch`). |
 | [`pyproject.toml`](pyproject.toml) | Package `igm-kill-switch` 0.1.0, Python 3.11+, ships `data/*.json`. |
 | [`infra/modules/kill_switch/`](../../infra/modules/kill_switch) | Terraform module (outside this directory): named values, policy fragment, governance API, Sentinel rules, saved search. |
 | [`…/policies/kill_switch_fragment.xml`](../../infra/modules/kill_switch/policies/kill_switch_fragment.xml) | The inline check (`ksAgent`, `ksModel`, `ksRoute` variables, or the agent from the validated JWT). |
 | [`…/policies/governance.xml`](../../infra/modules/kill_switch/policies/governance.xml) | `GET /governance/kill-switch`: validate-jwt, then returns the decoded state. |
+| [`infra/modules/kill_switch_automation/`](../../infra/modules/kill_switch_automation/main.tf) | Terraform module: detection rule, automation rule, playbook and its connections, the job and its identity, the *Automatic containment failed* rule. |
+| [`infra/access/kill_switch_automation.tf`](../../infra/access/kill_switch_automation.tf) | The operator-only grants that let automation stop the platform. |
 | [`backend/tests/kill_switch/`](../tests/kill_switch) | Tests (outside this directory). |
 
 ## Tests
@@ -690,19 +731,20 @@ APIM named values:
 python -m pytest backend/tests/kill_switch -v      # or ./scripts/test.sh phase7 (check 7.1)
 ```
 
-Result: 129 passed, 0 skipped (2026-11-11; 128 at deployment on 2026-11-01). The whole backend
-suite (`pytest backend/tests`): 464 passed. No Azure access is needed: ARM, the governance
+Result: 147 passed, 0 skipped (2026-11-18; 129 on 2026-11-11, 128 at deployment on
+2026-11-01). The whole backend suite (`pytest backend/tests`): 701 passed. No Azure access is needed: ARM, the governance
 endpoint and APIM are mocked; Service Bus is replaced by the `FakeInbox` of
 `backend/tests/conftest.py` (POST, then the inbox worker drains the queue, then GET).
 
 | File | Tests | Covers |
 | --- | --- | --- |
 | `test_state.py` | 39 | Scopes, name and route validation, matching (wildcards, global first), engage / release / versions, base64 and the 4096-character limit |
-| `test_manifest.py` | 19 | The packaged manifest loads, schema file current, tools / delegation targets / deployments match the code, known and unknown targets, inconsistent manifests and unknown fields rejected |
+| `test_manifest.py` | 22 | The packaged manifest loads, schema file current, tools / delegation targets / deployments match the code, known and unknown targets, inconsistent manifests and unknown fields rejected |
 | `test_controller.py` | 17 | File and APIM stores (ETag conflicts and retries, long-running updates), operator identity, probes, `verify`, the CLI |
 | `test_enforcer.py` | 16 | Disabled, file state, caching, last good state, fail closed (stale, never read, invalid document), fail open, no retry inside the interval, evidence and block events, 503 mapping |
 | `test_choke_points.py` | 16 | Each service point: `a2a_tasks` (killed: 503 and nothing queued), the inbox worker (a kill engaged after acceptance fails the task with "temporarily unavailable" without running the handler), `aoai_client`, `mcp_client`, `fan_out`, `agent_worker`, `mcp.tools_call`, `mcp.web_search` |
 | `test_audit_envelope.py` | 14 | The kill switch with the Unified Audit Envelope (below) |
+| `test_automation.py` | 15 | Automation mode: engages only allowlisted kills, never global or supervisor even if listed, never releases, already-engaged kills not rewritten, `auto:` reason required, rate limit (only recent automatic kills count), `status` and `verify` still work, no automation without the variable, empty allowlist allows nothing, an operator's CLI unaffected |
 | `test_apim_policies.py` | 8 | Policy XML well-formed, fragment response, named values and variables, scopes match Python, encoding round trip, governance policy never includes the fragment |
 
 [`test_audit_envelope.py`](../tests/kill_switch/test_audit_envelope.py) covers the kill switch and the
@@ -754,6 +796,12 @@ the [drills](#drills) are the evidence for engaged kills.
 | `verify`: probes `passed: false`, status 401 while expecting blocked | APIM has not applied the change yet, or the scope is not enforced at APIM | Re-run `verify`; check the scope is global, agent `supervisor` or a `gpt-5-mini` / `text-embedding-3-small` model |
 | A 503 and you need to know which layer refused it | — | `X-IGM-Kill-Switch: engaged` on both. APIM's body is `{"error": "Service disabled", "requestId": ...}`; the services' body is `{"detail": {"error": "kill_switch", ...}}` and carries `X-Turn-Id` |
 | `Set --subscription-id or AZURE_SUBSCRIPTION_ID (or run az login)` | No subscription | `az login`, or pass `--subscription-id` |
+| Blocked web searches but no *Web egress blocked across users* incident | Fewer than 5 `outbound_blocked` events, or one user only, in 15 minutes; or not ingested yet (2–5 min, then up to 5 min until the rule runs) | Query `AppTraces` for `event_type == "outbound_blocked"` and count blocks and distinct `caller_oid` |
+| An incident but no playbook run | The automation rule does not exist (`kill_switch_automation_enabled` false or not applied), or Sentinel may not run the playbook (`make access-apply` not run: *Microsoft Sentinel Automation Contributor*) | Sentinel → Automation: the rule *IGM: Automatic containment (kill switch)*; apply, then `make access-plan access-apply` |
+| Playbook run failed at *Send approval email*; *Automatic containment failed* | Outlook connection `con-<prefix>-office365` not authorized, or its token expired (password change, inactivity) | Portal → API connections → `con-<prefix>-office365` → Edit API connection → Authorize → Save. Nothing was engaged: decide by hand |
+| Approved, but the incident comment says `UnknownApprover` | The answer came from an address not in `kill_switch_approvers` (a forwarded email, or a distribution list) | List the individual address and apply; engage by hand meanwhile |
+| Job execution `Failed` with `refused` | Not in the allowlist, a forbidden kill, or the rate limit (3 automatic kills in the last hour) | The execution's log names the reason. Engage by hand if the kill is still needed |
+| Several approval emails for one event | The rule fires again on the same blocks (no suppression; see [Automatic containment](#automatic-containment)) | Reject the repeats (or approve: idempotent). Don't leave them unanswered |
 
 ## Limitations and open items
 
@@ -804,6 +852,10 @@ the [drills](#drills) are the evidence for engaged kills.
   by email (Outlook; one interactive authorization of the connection). The full authority matrix
   and separation of duties for global kills remain open (agenda items 3 and 5, design facets
   7–8).
+- **One burst can raise up to three incidents.** The web egress rule has no suppression or
+  incident grouping, so it fires on each 5-minute run while the blocks are within its 15-minute
+  window, and each incident sends an approval email. Enable suppression (15 minutes) or incident
+  grouping on `azurerm_sentinel_alert_rule_scheduled.web_egress`.
 - **ServiceNow** (agenda item 7): not integrated. `--incident` records the ticket number. Sentinel
   incidents from *Kill switch engaged* can be forwarded to ServiceNow with the Sentinel
   connector once a dev instance is available.
