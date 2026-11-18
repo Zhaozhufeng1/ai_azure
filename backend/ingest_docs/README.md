@@ -110,7 +110,7 @@ within 24 hours, for example while its queue role is missing.
 
 | Concern | How it's handled |
 |---|---|
-| No secrets | Event Grid writes with its system-assigned identity (Storage Queue Data Message Sender on `doc-events`); the host reads with the Function's identity (Storage Queue Data Contributor on `st<prefix>func`). No function key, no account key. A push subscription would need the `eventgrid_extension` system key. |
+| No secrets | Event Grid writes with its system-assigned identity (Storage Queue Data Message Sender on the `st<prefix>func` account: Event Grid refuses one scoped to the queue); the host reads with the Function's identity (Storage Queue Data Contributor on `st<prefix>func`). No function key, no account key. A push subscription would need the `eventgrid_extension` system key. |
 | A burst of uploads hits the embedding quota | Messages wait in the queue; `host.json` and `doc_ingest_max_instances` (default 2) cap the work. 429s are retried. |
 | Long outages, such as the kill switch on all day | Messages keep for 7 days while nothing reads them; failed attempts end in the poison queue, where they can be moved back. |
 | Duplicates and reordering | The handler is idempotent and reads the current state. |
