@@ -5,6 +5,7 @@ contract is the shared index definition (test_doc_index.py)."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib.util
 import json
 import sys
@@ -251,6 +252,54 @@ class TestHandleEvent:
         ing = ingestor({"policies/pto-policy.md": blob()})
         assert run(ing.handle_event(event_type, subject)).action == "ignored"
         assert ing._index.docs == {}
+
+
+# --- Queue messages (Event Grid -> doc-events) ------------------------------
+
+
+def _event(**fields: Any) -> dict[str, Any]:
+    event = {
+        "id": "e-1",
+        "eventType": ingest_docs.BLOB_CREATED,
+        "subject": SUBJECT,
+        "data": {"url": "https://st.example/hr-docs/policies/pto-policy.md"},
+    }
+    event.update(fields)
+    return event
+
+
+class TestParseQueueMessage:
+    def test_event_grid_schema(self) -> None:
+        event = ingest_docs.parse_queue_message(json.dumps(_event()).encode())
+        assert event == ingest_docs.BlobEvent("e-1", ingest_docs.BLOB_CREATED, SUBJECT)
+
+    def test_base64_encoded(self) -> None:
+        body = base64.b64encode(json.dumps(_event()).encode())
+        assert ingest_docs.parse_queue_message(body).subject == SUBJECT
+
+    def test_cloud_events_schema(self) -> None:
+        body = json.dumps({"id": "c-1", "type": ingest_docs.BLOB_DELETED, "subject": SUBJECT})
+        event = ingest_docs.parse_queue_message(body)
+        assert (event.id, event.event_type) == ("c-1", ingest_docs.BLOB_DELETED)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"not json at all",
+            b"{broken",
+            json.dumps([_event()]).encode(),  # a batch, not one event
+            json.dumps(_event(subject=None)).encode(),
+            json.dumps({"id": "x", "subject": SUBJECT}).encode(),
+        ],
+    )
+    def test_malformed(self, body: bytes) -> None:
+        with pytest.raises(ingest_docs.MalformedEvent):
+            ingest_docs.parse_queue_message(body)
+
+    def test_parsed_event_drives_the_handler(self) -> None:
+        ing = ingestor({"policies/pto-policy.md": blob()})
+        event = ingest_docs.parse_queue_message(json.dumps(_event()).encode())
+        assert run(ing.handle_event(event.event_type, event.subject)).action == "indexed"
 
 
 # --- HTTP clients (APIM facades) --------------------------------------------

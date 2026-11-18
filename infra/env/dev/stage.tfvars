@@ -59,6 +59,9 @@ monthly_budget_amount     = 500
 llm_token_budget_per_hour = 500000
 
 search_index_name = "hr-docs"
+# Blob events of hr-docs -> queue doc-events, pulled by the doc ingestion
+# Function. Safe before the code is deployed: events wait in the queue.
+doc_ingest_events_enabled = true
 # Users' long-term memory (no default). Create it before the apply that
 # grants the supervisor's and the memory job's roles: make memory-index MEMORY_INDEX_NAME=<name>.
 memory_index_name = "user-lt-memory"

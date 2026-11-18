@@ -2,22 +2,29 @@
 #
 #   docs storage (hr-docs container)
 #     --BlobCreated / BlobDeleted--> Event Grid system topic
-#     --azure_function_endpoint----> func-<prefix>-doc-ingest (Flex Consumption)
+#     --storage_queue_endpoint-----> queue doc-events on st<prefix>func
+#     <--pulled by------------------ func-<prefix>-doc-ingest (Flex Consumption)
 #     --APIM /blob, /openai, /search--> the documents index
 #
-# No queue: Event Grid retries a failed delivery for up to 24 hours, then
-# dead-letters the event to the "deadletter" container of this module's
-# storage account. The handler is idempotent (it reads the blob's current
-# state), so redeliveries and out-of-order events are safe.
+# Pull, not push: Event Grid writes to a queue with its own identity, and the
+# Function's host polls the queue with the Function's identity. The Function
+# has no inbound trigger endpoint and no function key (a push subscription,
+# azure_function_endpoint, needs the eventgrid_extension system key). The
+# queue absorbs bursts; host.json sets the polling, the concurrency per
+# instance and the retries. A message that fails maxDequeueCount times moves
+# to doc-events-poison. Event Grid dead-letters only events it could not write
+# to the queue (the "deadletter" container). The handler is idempotent (it
+# reads the blob's current state), so redeliveries and out-of-order events are
+# safe.
 #
 # The Function's identity and its roles: here for this module's own resources
-# (its runtime storage); in infra/modules/identity for the docs container, the
-# documents index and the Agent app role; in apim_outbound.tf for the /blob and
-# /search facades.
+# (its runtime storage, the queues); in infra/modules/identity for the docs
+# container, the documents index and the Agent app role; in apim_outbound.tf
+# for the /blob and /search facades.
 #
-# The event subscription needs the function to exist (code deployed by
-# deploy.yml), so it is created only with events_enabled: first apply, deploy,
-# then set doc_ingest_events_enabled = true and apply again.
+# events_enabled creates the event subscription. A queue needs no endpoint
+# validation, so it can be on from the first apply: events wait in the queue
+# until the code is deployed.
 #
 # Flex Consumption is not in azurerm 3.x: the plan and the site are azapi.
 
@@ -62,7 +69,8 @@ data "azurerm_resource_group" "rg" {
 data "azurerm_client_config" "current" {}
 
 locals {
-  function_name = "ingest_docs" # @app.function_name in function_app.py
+  # QUEUE_NAME in function_app.py; the host moves failed messages to <name>-poison.
+  events_queue = "doc-events"
   # As infra/modules/core: Entra auth only, no shared keys.
   runtime_storage_body = {
     kind = "StorageV2"
@@ -87,7 +95,7 @@ resource "azurerm_user_assigned_identity" "doc_ingest" {
   tags                = var.tags
 }
 
-# --- Runtime storage: the host's state, the deployment package, dead letters ---
+# --- Runtime storage: the host's state, the deployment package, the event queue ---
 
 resource "azapi_resource" "runtime" {
   type      = "Microsoft.Storage/storageAccounts@2023-01-01"
@@ -115,10 +123,27 @@ resource "azapi_resource" "deadletter" {
   body      = { properties = { publicAccess = "None" } }
 }
 
+# Blob events, one per message (Event Grid writes, the Function pulls).
+resource "azapi_resource" "queue" {
+  for_each  = toset([local.events_queue, "${local.events_queue}-poison"])
+  type      = "Microsoft.Storage/storageAccounts/queueServices/queues@2023-01-01"
+  name      = each.key
+  parent_id = "${azapi_resource.runtime.id}/queueServices/default"
+  body      = { properties = {} }
+}
+
 # The host (AzureWebJobsStorage, identity-based) and the package download.
 resource "azurerm_role_assignment" "runtime_blob_owner" {
   scope                = azapi_resource.runtime.id
   role_definition_name = "Storage Blob Data Owner"
+  principal_id         = azurerm_user_assigned_identity.doc_ingest.principal_id
+}
+
+# The queue trigger: read, process and delete messages, move failed ones to
+# the poison queue (which the host may also create). Its own account only.
+resource "azurerm_role_assignment" "runtime_queue_contributor" {
+  scope                = azapi_resource.runtime.id
+  role_definition_name = "Storage Queue Data Contributor"
   principal_id         = azurerm_user_assigned_identity.doc_ingest.principal_id
 }
 
@@ -154,7 +179,8 @@ resource "azapi_resource" "function_app" {
     properties = {
       serverFarmId = azapi_resource.plan.id
       httpsOnly    = true
-      # Event Grid delivers to the function's webhook over the public endpoint.
+      # Deployment (deploy.yml) only: the trigger pulls from the queue, nothing
+      # calls the function.
       publicNetworkAccess = "Enabled"
       functionAppConfig = {
         deployment = {
@@ -203,8 +229,11 @@ resource "azapi_resource" "function_app" {
     }
   }
 
-  # The host must reach its storage before it starts.
-  depends_on = [azurerm_role_assignment.runtime_blob_owner]
+  # The host must reach its storage (blobs and the queue) before it starts.
+  depends_on = [
+    azurerm_role_assignment.runtime_blob_owner,
+    azurerm_role_assignment.runtime_queue_contributor,
+  ]
 }
 
 # No publishing passwords: deploy.yml deploys with its Entra identity.
@@ -219,7 +248,7 @@ resource "azapi_update_resource" "no_basic_auth" {
   body      = { properties = { allow = false } }
 }
 
-# --- Event Grid: blob events of the docs container -> the function ---
+# --- Event Grid: blob events of the docs container -> the queue ---
 
 resource "azurerm_eventgrid_system_topic" "docs" {
   name                   = "egst-${var.name_prefix}-docs"
@@ -229,7 +258,8 @@ resource "azurerm_eventgrid_system_topic" "docs" {
   topic_type             = "Microsoft.Storage.StorageAccounts"
   tags                   = var.tags
 
-  # Writes undeliverable events to the dead-letter container.
+  # Writes events to the queue, and undeliverable ones to the dead-letter
+  # container.
   identity {
     type = "SystemAssigned"
   }
@@ -241,7 +271,14 @@ resource "azurerm_role_assignment" "eventgrid_deadletter" {
   principal_id         = azurerm_eventgrid_system_topic.docs.identity[0].principal_id
 }
 
-resource "azurerm_eventgrid_system_topic_event_subscription" "docs_to_function" {
+# Send messages to the event queue only (not read or delete them).
+resource "azurerm_role_assignment" "eventgrid_queue_sender" {
+  scope                = "${azapi_resource.runtime.id}/queueServices/default/queues/${azapi_resource.queue[local.events_queue].name}"
+  role_definition_name = "Storage Queue Data Message Sender"
+  principal_id         = azurerm_eventgrid_system_topic.docs.identity[0].principal_id
+}
+
+resource "azurerm_eventgrid_system_topic_event_subscription" "docs_to_queue" {
   count               = var.events_enabled ? 1 : 0
   name                = "docs-to-doc-ingest"
   system_topic        = azurerm_eventgrid_system_topic.docs.name
@@ -261,10 +298,16 @@ resource "azurerm_eventgrid_system_topic_event_subscription" "docs_to_function" 
     }
   }
 
-  # One event per call: the handler processes exactly one blob.
-  azure_function_endpoint {
-    function_id          = "${azapi_resource.function_app.id}/functions/${local.function_name}"
-    max_events_per_batch = 1
+  # One event per message, written with the topic's identity (no account
+  # key: the runtime account has shared keys off).
+  storage_queue_endpoint {
+    storage_account_id                    = azapi_resource.runtime.id
+    queue_name                            = azapi_resource.queue[local.events_queue].name
+    queue_message_time_to_live_in_seconds = 604800 # 7 days
+  }
+
+  delivery_identity {
+    type = "SystemAssigned"
   }
 
   retry_policy {
@@ -281,12 +324,16 @@ resource "azurerm_eventgrid_system_topic_event_subscription" "docs_to_function" 
     storage_blob_container_name = azapi_resource.deadletter.name
   }
 
-  depends_on = [azurerm_role_assignment.eventgrid_deadletter]
+  depends_on = [
+    azurerm_role_assignment.eventgrid_deadletter,
+    azurerm_role_assignment.eventgrid_queue_sender,
+  ]
 }
 
 output "function_app_name" { value = azapi_resource.function_app.name }
 output "principal_id" { value = azurerm_user_assigned_identity.doc_ingest.principal_id }
 output "client_id" { value = azurerm_user_assigned_identity.doc_ingest.client_id }
+output "events_queue" { value = local.events_queue }
 output "deadletter_container_url" {
   value = "${azapi_resource.runtime.output.properties.primaryEndpoints.blob}${azapi_resource.deadletter.name}"
 }

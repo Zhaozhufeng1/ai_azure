@@ -53,7 +53,7 @@ Resources are deployed into an **existing resource group** where the operator is
 | `modules/messaging` | Service Bus namespace, topic, subscriptions (`hr`, `research`, `supervisor-replies`, `supervisor-inbox`), SQL filters |
 | `modules/network` | VNet, subnets, NSGs, private DNS zones, private endpoints |
 | `modules/container_apps` | Container Apps environment, agent and MCP apps, user-assigned identities, app settings (including the kill switch's `KILL_SWITCH_STATE_URL`, `KILL_SWITCH_TOKEN_SCOPE`, `AGENT_ROLE`) |
-| `modules/doc_ingest` | Event-driven document ingestion: Function identity, runtime storage `st<prefix>func`, Flex Consumption plan and Function App (`azapi`), Event Grid system topic and subscription on the docs account (behind `doc_ingest_events_enabled`) |
+| `modules/doc_ingest` | Event-driven document ingestion: Function identity, runtime storage `st<prefix>func`, Flex Consumption plan and Function App (`azapi`), event queue `doc-events` (pull), Event Grid system topic and subscription on the docs account writing to it (behind `doc_ingest_events_enabled`) |
 | `modules/identity` | Entra app registrations, scopes, app roles (`Gateway`, `Agent`, `KillSwitch.Read`), federated credentials, task-token keys, managed-identity RBAC, output `access_targets` (`main.tf`); document ACL groups (`document_groups.tf`); specialist user groups and the `User` app role (`agent_user_groups.tf`). Group members, people's role assignments and the GitHub identities are in `infra/access` (`github.tf` was removed from this module) |
 | `modules/waf` | Front Door Standard, WAF policy, routes, Front Door diagnostics |
 | `modules/monitoring` | Action group, metric/activity/log alerts, diagnostic settings, Sentinel and rules, saved searches, workbook, dashboard, query pack, availability tests |
@@ -509,22 +509,27 @@ Indexes each document uploaded to (or deleted from) the `hr-docs` container, one
 
 ```
 st<prefix>docs / hr-docs --BlobCreated, BlobDeleted--> Event Grid system topic
-  --> func-<prefix>-doc-ingest --> APIM /blob, /openai, /search --> index search_index_name
+  --> queue st<prefix>func/doc-events <--pulled by-- func-<prefix>-doc-ingest
+  --> APIM /blob, /openai, /search --> index search_index_name
 ```
 
 | Resource | Name | Notes |
 |---|---|---|
 | `azurerm_user_assigned_identity.doc_ingest` | `id-<prefix>-doc-ingest` | The Function's identity (data roles in `identity`; runtime storage role here) |
 | `azapi_resource.runtime` | `st<prefix>func` | Keyless, as `core`. Host state (`AzureWebJobsStorage`, identity-based), container `app-package` (the deployed zip) and container `deadletter` |
+| `azapi_resource.queue` | `doc-events`, `doc-events-poison` | On `st<prefix>func`. Event Grid writes one blob event per message; the Function pulls them. Messages that fail `maxDequeueCount` times (`host.json`) move to the poison queue |
 | `azurerm_role_assignment.runtime_blob_owner` | — | Storage Blob Data Owner on `st<prefix>func` for the Function identity |
+| `azurerm_role_assignment.runtime_queue_contributor` | — | Storage Queue Data Contributor on `st<prefix>func` for the Function identity (the queue trigger and the poison queue) |
 | `azapi_resource.plan` | `asp-<prefix>-doc-ingest` | Flex Consumption (`FC1`, Linux). `azapi`: not in azurerm 3.x |
 | `azapi_resource.function_app` | `func-<prefix>-doc-ingest` | Python 3.11, 2,048 MB instances, at most `doc_ingest_max_instances`. App settings point every call at the APIM facades; no keys. Basic publishing credentials (SCM, FTP) disabled: `deploy.yml` publishes with its Entra identity |
-| `azurerm_eventgrid_system_topic.docs` | `egst-<prefix>-docs` | System topic on `st<prefix>docs`, always created. Its system-assigned identity has Storage Blob Data Contributor on the `deadletter` container (`eventgrid_deadletter`) |
-| `azurerm_eventgrid_system_topic_event_subscription.docs_to_function` | `docs-to-doc-ingest` | Only with `doc_ingest_events_enabled`. `BlobCreated` / `BlobDeleted` under `hr-docs` with a suffix in `doc_ingest_blob_suffixes` (case-insensitive), one event per call, at most 30 attempts within 24 hours, then dead-lettered to `st<prefix>func/deadletter` |
+| `azurerm_eventgrid_system_topic.docs` | `egst-<prefix>-docs` | System topic on `st<prefix>docs`, always created. Its system-assigned identity has Storage Queue Data Message Sender on `doc-events` (`eventgrid_queue_sender`) and Storage Blob Data Contributor on the `deadletter` container (`eventgrid_deadletter`) |
+| `azurerm_eventgrid_system_topic_event_subscription.docs_to_queue` | `docs-to-doc-ingest` | Only with `doc_ingest_events_enabled`. `BlobCreated` / `BlobDeleted` under `hr-docs` with a suffix in `doc_ingest_blob_suffixes` (case-insensitive) to the queue `doc-events`, written with the topic's identity (`delivery_identity`, no account key), message time-to-live 7 days. Events it cannot write within 24 hours are dead-lettered to `st<prefix>func/deadletter` |
 
-**Outputs:** `function_app_name`, `principal_id`, `client_id`, `deadletter_container_url`.
+**Outputs:** `function_app_name`, `principal_id`, `client_id`, `events_queue`, `deadletter_container_url`.
 
-**Rollout (two applies):** the event subscription validates its function endpoint, so the code must be deployed first. (1) Apply with `doc_ingest_events_enabled = false` (default) and deploy (`deploy.yml`, `functions` toggle; CD does both). (2) Re-ingest once (`deploy.yml` with `ingest`) so documents loaded before this change get `source_blob`. (3) Set `doc_ingest_events_enabled = true` in `env/<stage>/stage.tfvars` and apply again. `scripts/doc-ingest-rollout.sh` runs these steps and an end-to-end check.
+**Pull, not push:** nothing calls the Function. Its host polls `doc-events` with the Function's identity (back-off up to `maxPollingInterval`, 10 s), so there is no trigger endpoint and no function key (a push subscription needs the `eventgrid_extension` system key). The queue absorbs bursts; `host.json` caps the work per instance (4 messages) and `doc_ingest_max_instances` the instances.
+
+**Rollout:** a queue needs no endpoint validation, so `doc_ingest_events_enabled = true` works on the first apply: events wait in the queue (7 days) until the code is deployed. Re-ingest once (`deploy.yml` with `ingest`) so documents loaded before the Function existed get `source_blob`. `scripts/doc-ingest-rollout.sh` runs these steps and an end-to-end check.
 
 **Uploading documents:** blob metadata is the ACL. `group_ids` (comma-separated Entra group object IDs, or `public`) is required; `document_id` and `title` (percent-encoded) are optional. A blob without valid `group_ids` is not indexed, and any earlier document from it is removed. Uploaders need Storage Blob Data Contributor on `st<prefix>docs` (operators and the deploy identity get it from `infra/access`).
 
@@ -968,7 +973,7 @@ Every stage sets them in `env/<stage>/stage.tfvars` (the only input of the platf
 | `memory_index_name` | string | **none (required)**; `user-lt-memory` in every `stage.tfvars` | Users' long-term memory index: `MEMORY_INDEX_NAME` of the supervisor and the memory job, and the scope of their Search Index Data Contributor roles. Validated as an Azure index name, different from `search_index_name`. Output `memory_index_name` (read by `test.sh` 6.41–6.42). Create the index (`make memory-index MEMORY_INDEX_NAME=<name>`) before the apply that grants the role |
 | `memory_job_image` | string | `crigmpilot.azurecr.io/jobs/memory-builder:latest` (per stage in `stage.tfvars`) | Image of the long-term memory job; its registry is the job's registry server |
 | `memory_job_schedule` | string | `30 2 * * *` | Cron (UTC) of the long-term memory job: one build per run. Validated as 5 fields |
-| `doc_ingest_events_enabled` | bool | `false` | Create the Event Grid subscription that delivers `hr-docs` blob events to the doc ingestion Function. Set `true` only after the Function is deployed (see [doc_ingest](#doc_ingest--event-driven-document-ingestion)) |
+| `doc_ingest_events_enabled` | bool | `false` | Create the Event Grid subscription that writes `hr-docs` blob events to the queue the doc ingestion Function reads (see [doc_ingest](#doc_ingest--event-driven-document-ingestion)). Can be `true` before the code is deployed: events wait in the queue |
 | `doc_ingest_max_instances` | number | `2` | Most Function instances at once (Flex Consumption, 1–1000): bounds the embedding calls a burst of uploads makes |
 | `doc_ingest_blob_suffixes` | list(string) | `[".md", ".txt"]` | Blob name suffixes the Function receives events for |
 | `web_search_model` | string | `gpt-4.1-mini` | Model the web search agent runs on (deployed in `aif-<prefix>`) |
@@ -1205,7 +1210,7 @@ Follow it with `tail -f infra/tf-apply.log`; the run ends with `Apply complete! 
 | Images | Terraform does not build images; `*_image` must exist in ACR before the apps can start |
 | Async intake (deploy together) | The facade URLs, `TASK_STORE_*`, `SUPERVISOR_INBOX_SUBSCRIPTION` and `TASK_TOKEN_KEYS` through `/keyvault` create new revisions; old images do not understand them. Roll out new images **and** the new SPA together with the apply (`make acr-build rollout deploy-frontend`): the old SPA expects the answer in the POST response and cannot handle 202 + polling |
 | MCP ingress internal → external | Changes the MCP FQDN (`ca-<prefix>-mcp.<env domain>`, no `.internal.`); the `/mcp` facade's backend follows from `mcp_fqdn` in the same apply |
-| Doc ingestion Function (first time) | Two applies: the first creates the Function with `doc_ingest_events_enabled = false`; deploy the code (CD does), re-ingest once, then set it `true` and apply again. Setting it `true` before the code exists fails the apply on the event subscription (endpoint validation) |
+| Doc ingestion Function (first time) | One apply: `doc_ingest_events_enabled = true` can go with it, since events wait in the queue `doc-events` until the code is deployed (CD does). Re-ingest once so earlier documents get `source_blob`. Moving a stage from the old push subscription replaces `docs-to-doc-ingest` (its endpoint type changes): events raised during that apply are not delivered, so re-upload anything changed then |
 | Keyless storage | All four accounts (docs, web, state, and the Function's `st<prefix>func`) have shared keys disabled: anything still using an account key or SAS (old scripts, Storage Explorer with keys, `az storage ... --auth-mode key`) fails with `KeyBasedAuthenticationNotPermitted`. Use `--auth-mode login` and a data-plane role |
 | Static website step | `terraform_data.frontend_static_website` runs `az storage blob service-properties update --auth-mode login` on the applying machine: it needs the Azure CLI signed in and Storage Blob Data Contributor on `st<prefix>web` (operators get it from `infra/access`). It reruns only when the account is replaced |
 | Data-plane roles for people and CI | Granted by `infra/access` and take a few minutes to propagate before `make ingest_local`, `make deploy-frontend` or the workflows can use them |

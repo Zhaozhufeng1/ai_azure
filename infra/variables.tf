@@ -67,7 +67,7 @@ variable "memory_job_schedule" {
 
 variable "doc_ingest_events_enabled" {
   type        = bool
-  description = "Deliver the docs container's blob events to the doc ingestion Function (backend/ingest_docs). Needs the function deployed first (deploy.yml): apply, deploy, then set true and apply again."
+  description = "Write the docs container's blob events to the queue the doc ingestion Function (backend/ingest_docs) pulls from. Can be on before the code is deployed: events wait in the queue (7 days)."
   default     = false
 }
 

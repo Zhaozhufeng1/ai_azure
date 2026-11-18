@@ -9,8 +9,8 @@ name: Deploy to ACA
 #              memory job and the turn-envelope curator job (the jobs'
 #              images; they run on their schedules)
 #   functions  package and publish the doc ingestion Function
-#              (backend/ingest_docs, func-<prefix>-doc-ingest; Event Grid
-#              calls it for each blob event of the docs container)
+#              (backend/ingest_docs, func-<prefix>-doc-ingest; it pulls
+#              the docs container's blob events from a storage queue)
 #   frontend   build the SPA and upload it to the static website
 #   ingest     rebuild the search index with ingest_local.py (waits for the
 #              agents only if they run)

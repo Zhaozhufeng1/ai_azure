@@ -1,10 +1,12 @@
 """Event-driven document ingestion: one blob in the docs container -> the documents index.
 
-Runs in an Azure Function (function_app.py, `func-<prefix>-doc-ingest`) that
-Event Grid calls for every BlobCreated and BlobDeleted event in the `hr-docs`
-container of the docs storage account. No queue in between: Event Grid
-retries a failed delivery (up to 24 hours) and then dead-letters the event to
-a blob container (infra/modules/doc_ingest).
+Runs in an Azure Function (function_app.py, `func-<prefix>-doc-ingest`) with
+a storage queue trigger. Event Grid writes every BlobCreated and BlobDeleted
+event in the `hr-docs` container of the docs storage account to the queue
+`doc-events` (pull, not push: the Function has no inbound trigger endpoint and
+no function key). A failed message becomes visible again and is retried; after
+the host's maxDequeueCount it moves to `doc-events-poison`
+(infra/modules/doc_ingest, host.json).
 
 Independent of the other ingestion code: the only contract is the documents
 index definition, igm_shared.doc_index (its fields and vector size). The
@@ -12,7 +14,7 @@ index is created by operators (`make doc-index`), never by the Function.
 
 What one event does
 -------------------
-Event Grid delivers at least once and does not keep order, so the event type is
+Event Grid and the queue deliver at least once and do not keep order, so the event type is
 only a hint: the handler reads the blob's *current* state and makes the index
 match it, which makes every delivery idempotent.
 
@@ -35,8 +37,8 @@ Fail closed: a blob whose ACL is missing or invalid, that is not UTF-8 text,
 or is too large to embed is *not* indexed, and any earlier document from it is
 removed (it must not stay searchable under an ACL that no longer applies).
 These are permanent: the event is acknowledged, not retried. Transient errors
-(HTTP 429 / 5xx, network, an engaged kill switch) raise, so Event Grid
-retries the delivery.
+(HTTP 429 / 5xx, network, an engaged kill switch) raise, so the queue
+message is retried.
 
 Every call goes through the APIM facades with the Function's own managed
 identity: /blob (read the docs container), /search (the documents index:
@@ -47,6 +49,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import os
 import re
@@ -86,8 +89,12 @@ class RejectedDocument(ValueError):
     """A blob that must not be indexed (permanent: retrying cannot help)."""
 
 
+class MalformedEvent(ValueError):
+    """A queue message that is not one blob event (permanent: retrying cannot help)."""
+
+
 class TransientError(RuntimeError):
-    """A failure worth a retry (Event Grid redelivers the event)."""
+    """A failure worth a retry (the queue message becomes visible again)."""
 
 
 # --- Settings ---------------------------------------------------------------
@@ -137,6 +144,40 @@ def parse_subject(subject: str) -> tuple[str, str]:
     if not match:
         raise RejectedDocument(f"Not a blob event subject: {subject!r}")
     return match["container"], match["blob"]
+
+
+@dataclass(frozen=True)
+class BlobEvent:
+    id: str
+    event_type: str
+    subject: str
+
+
+def parse_queue_message(body: bytes | str) -> BlobEvent:
+    """One event, as Event Grid writes it to the queue.
+
+    Event Grid schema (eventType) or CloudEvents (type). The host reads the
+    message as is (host.json: messageEncoding "none"), so both plain JSON and
+    base64-encoded JSON are accepted.
+    """
+    raw = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else body
+    raw = raw.strip()
+    if not raw.startswith("{"):
+        try:
+            raw = base64.b64decode(raw, validate=True).decode("utf-8")
+        except ValueError as exc:  # binascii.Error, UnicodeDecodeError
+            raise MalformedEvent("Neither JSON nor base64-encoded JSON") from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise MalformedEvent(f"Not JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise MalformedEvent("Not one event (a JSON object)")
+    event_type = data.get("eventType") or data.get("type")
+    subject = data.get("subject")
+    if not isinstance(event_type, str) or not isinstance(subject, str):
+        raise MalformedEvent("No event type or subject")
+    return BlobEvent(id=str(data.get("id") or "-"), event_type=event_type, subject=subject)
 
 
 def parse_group_ids(raw: str | None) -> list[str]:
