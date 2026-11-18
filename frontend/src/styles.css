@@ -7,7 +7,8 @@
   --surface: #ffffff;
   --border: #e5e7eb;
   --text-secondary: #6b7280;
-  --sidebar-width: 280px;
+  /* A quarter of the window, next to the chat (and over it on narrow screens). */
+  --sidebar-width: 25%;
 }
 
 * {
@@ -95,6 +96,7 @@ body {
 
 .sidebar {
   width: var(--sidebar-width);
+  flex-shrink: 0;
   background: var(--surface);
   border-right: 1px solid var(--border);
   display: flex;
