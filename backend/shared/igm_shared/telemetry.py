@@ -18,6 +18,10 @@ Helpers:
 Spans and logs inside a conversation turn also carry its turn and conversation
 IDs (igm_shared.turn_context), for the Unified Audit Envelope.
 
+The agent workflow spans (marked with igm_shared.eval_tracing) also go,
+redacted, to Phoenix for evals when PHOENIX_COLLECTOR_ENDPOINT and
+PHOENIX_API_KEY are set; App Insights gets them without their content.
+
 Text such as prompts and answers must go through igm_shared.redaction.redact()
 before being logged.
 
@@ -52,6 +56,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
+from . import eval_tracing
 from .turn_context import TurnLogFilter, TurnSpanProcessor
 
 _tracer: trace.Tracer | None = None
@@ -133,12 +138,22 @@ def setup_telemetry(
     # Stamps turn.id / conversation.id (from baggage) on every span.
     provider.add_span_processor(TurnSpanProcessor())
 
+    # The agent workflow, redacted, to Phoenix (the eval platform) when
+    # configured. Spans only: Phoenix never receives logs or metrics.
+    phoenix = eval_tracing.phoenix_span_processor()
+    if phoenix is not None:
+        provider.add_span_processor(phoenix)
+
     # Export to Application Insights. Its ingestion endpoint does not accept
     # OTLP, so use the Azure Monitor exporters, which read the connection string.
+    # Without the eval content attributes (prompts, messages, tool data):
+    # those are for Phoenix only.
     if app_insights_connection_string:
         cs = app_insights_connection_string
         provider.add_span_processor(
-            BatchSpanProcessor(AzureMonitorTraceExporter.from_connection_string(cs))
+            BatchSpanProcessor(
+                eval_tracing.without_content(AzureMonitorTraceExporter.from_connection_string(cs))
+            )
         )
 
         # Logs -> AppTraces, with the active trace/span IDs for correlation.

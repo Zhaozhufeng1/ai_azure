@@ -30,7 +30,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from igm_kill_switch import KillSwitchEngaged, enforce, this_agent
-from igm_shared import context, conversation_store
+from igm_shared import context, conversation_store, eval_tracing
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
@@ -322,17 +322,24 @@ async def answer_with_memory(
     with tracer.start_as_current_span("supervisor.route") as span:
         span.set_attribute("prompt.length", len(prompt))
         span.set_attribute("context.pieces", len(aggregation.keys))
+        # Eval platform: the routing decision (evaluated against expected routes).
+        eval_tracing.mark(span, eval_tracing.CHAIN, name="route")
+        eval_tracing.set_input(span, standalone)
         # The router is internal: it sees the aggregation's rewrite.
         targets = await _route(standalone)
         span.set_attribute("targets", ",".join(targets))
+        eval_tracing.set_output(span, {"targets": targets})
 
     if not targets:
         return GENERIC_FAILURE, [], Labels(USER), []
     if targets == [GENERAL]:
-        with tracer.start_as_current_span("supervisor.general"):
+        with tracer.start_as_current_span("supervisor.general") as span:
+            eval_tracing.mark(span, eval_tracing.CHAIN, name="general")
+            eval_tracing.set_input(span, prompt)
             content, replies, used = await _answer_general(
                 prompt, loaded, caller_groups, caller_oid, llm
             )
+            eval_tracing.set_output(span, content)
         return content, replies, used, []
 
     questions = await _questions(

@@ -1,0 +1,166 @@
+# Agent eval platform (Arize Phoenix)
+
+Phoenix keeps its own store of **agent workflow traces**: what each agent did
+in a conversation turn (routing, delegation to specialists, tool calls, LLM
+calls) with redacted inputs and outputs. It holds no HTTP, Service Bus plumbing,
+logs or metrics. Those stay in Application Insights and the audit envelope.
+
+On top of those traces, it provides:
+
+| | Where |
+|---|---|
+| Trace browsing, annotation, datasets, experiments | Phoenix UI (`terraform output phoenix_url`) |
+| User thumbs up/down on each turn | Phoenix trace annotation `user_feedback` (curator step 7, `phoenix_feedback.py`) |
+| Release regression gates | `make eval-experiment` (golden dataset → agents → evaluators) |
+| LLM-judged production turns | `make eval-annotate` (span annotations `helpfulness`, `groundedness`) |
+| Turn → trace deep links | `PhoenixTraceUrl` in `IgmRecentTurns`, `IgmTurnTimeline`, `IgmTurnEnvelope`; `phoenix_trace_url` on each rating row |
+| Stakeholder view | Azure workbook **IGM agent evals** (scores over releases, online scores, ratings) |
+
+```
+ agents ──spans──▶ igm_shared.eval_tracing ──(redacted, workflow only)──▶ Phoenix ◀── igm-eval (datasets,
+   │                        │                                              ▲   ▲        experiments, judges)
+   │                        └──(no content attributes)──▶ App Insights     │   │
+   └─ ratings ─▶ feedback table ─▶ curator (step 6: trace ID, step 7) ─────┘   └── people (Entra sign-in)
+```
+
+## Data rules
+
+- **Redacted, always.** Every text goes through `igm_shared.redaction.redact()`,
+  in two layers:
+  - at the source (`eval_tracing.set_input/set_output/...`);
+  - again in the exporter (`PhoenixSpanExporter`), which covers every string
+    attribute, event and status message. A span that cannot be redacted is
+    dropped, never sent as is.
+
+  The eval runner redacts datasets, experiment outputs and judge explanations
+  the same way. Redaction is pattern based (tokens, emails, SSNs, cards,
+  phones). Names and free-text details are not detected, so Phoenix holds
+  answers built from HR documents. Give Phoenix access only to people who may
+  read them.
+- **Workflow only.** A span goes to Phoenix only if it has an OpenInference kind
+  (`eval_tracing.mark`) and a turn ID. Caller identities (`caller.oid`,
+  `caller.groups`) are removed, and `session.id` is the conversation.
+- **Kept forever.** Phoenix has no retention policy
+  (`PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=0`). The PostgreSQL server and
+  database have `prevent_destroy`, storage auto-grows, and an alert fires at
+  80% storage use. Point-in-time restore keeps 35 days of backups.
+- **App Insights is unchanged.** The same spans reach it without the content
+  attributes (`eval_tracing.without_content`).
+
+> **Phoenix 21 permissions:** members and admins can delete traces and whole
+> projects in the UI and API. Members also need that role to annotate. Keep
+> `phoenix_members.member` and `admin` short; viewers are read-only. The
+> agents' system API key can also delete through the REST API. It lives only in
+> Key Vault and the apps.
+
+## What a turn looks like in Phoenix
+
+```
+supervisor                    AGENT  root (the inbox task; HTTP parent dropped)
+├─ llm.chat / llm.embed       LLM, EMBEDDING  (context rewrite, memory)
+├─ route                      CHAIN  output {"targets": [...]}
+├─ fan_out                    CHAIN
+│  └─ delegate.hr             CHAIN  (Service Bus publish)
+│     └─ hr                   AGENT  (specialist inbox task)
+│        └─ hr.answer         CHAIN
+│           ├─ ai_search      TOOL   (MCP call: arguments, results)
+│           └─ llm.chat       LLM    (messages, tokens)
+├─ general                    CHAIN  (simple questions answered by the supervisor)
+└─ llm.chat                   LLM    (aggregation)
+```
+
+## Rollout (per stage)
+
+1. `make phoenix-image`, then set `phoenix_enabled = true` in
+   `infra/env/<stage>/stage.tfvars` (and optionally `phoenix_allowed_ip_ranges`),
+   then run `make tf-plan tf-apply`. Phoenix starts empty and migrates its
+   database on first start.
+2. Add `phoenix_members` to `members.tfvars` (see `members.tfvars.example`) and
+   run `make access-plan access-apply`. This also gives operators Key Vault
+   Secrets Officer for the next step.
+3. `make phoenix-ingest-key`: Phoenix mints a system API key, which is stored in
+   Key Vault as `phoenix-ingest-key`. Your IP must be in
+   `phoenix_allowed_ip_ranges`, or you must be on the VNet.
+4. Set `phoenix_export_enabled = true` and apply. The agents and the curator now
+   read the key from Key Vault. Agents export immediately; ratings follow on the
+   next curator run.
+5. `make eval-dataset` uploads the golden set; `make eval-experiment
+   LABEL=<release>` runs it.
+
+Rotate the key with `make phoenix-ingest-key` again (apps pick up the new
+version within 30 minutes), then revoke the old key in Phoenix (Settings → API
+keys).
+
+Upgrade Phoenix: change the pin in `phoenix/requirements.txt`, then run
+`make phoenix-image` and `make phoenix-rollout`. Phoenix migrates the database
+forward, and there is no way back, so read the release notes first.
+
+## Sign-in
+
+Phoenix signs users in with Entra ID only (no local passwords). Its app
+registration has three app roles, `Phoenix.Admin`, `Phoenix.Member` and
+`Phoenix.Viewer`, assigned in `infra/access`. Phoenix syncs the role on every
+sign-in, and unassigned users are refused. The app has no client secret: the
+`entra-assertion` sidecar writes the container app's managed identity token to a
+shared volume, and Phoenix sends it as the client assertion (a federated
+credential on the app).
+
+If your tenant does not let users consent to `openid profile email`, grant admin
+consent once on the `<prefix>-phoenix` app registration.
+
+## The runner: `igm-eval`
+
+Install it with `pip install -e backend/shared -e backend/eval` (`make install`
+does this). The `make eval-*` targets read the settings from terraform outputs;
+see `igm_eval/settings.py`.
+
+| Command | What it does |
+|---|---|
+| `make eval-dataset [EVAL_FILE=… EVAL_DATASET=… APPEND=1]` | Upload a golden JSONL file (`datasets/golden.jsonl` format: `id`, `question`, `expected_route`, `reference`, `must_mention`, `must_not_mention`, `tags`) |
+| `make eval-feedback-dataset EVAL_DATASET=thumbs-down [DAYS=7]` | Dataset of turns users rated down; add reference answers in the UI |
+| `make eval-experiment [EVAL_DATASET=golden LABEL=v1.4]` | Ask the deployed agents each question (through APIM, as you), read each turn's trace (route, retrieved context), evaluate, check gates; exit 1 if a gate fails |
+| `make eval-annotate [HOURS=24]` | LLM-judge recent completed turns and annotate them (skips turns already judged) |
+
+Evaluators (`igm_eval/evaluators.py`), with their default gate (lowest acceptable
+mean score):
+
+| Evaluator | Kind | Gate |
+|---|---|---|
+| `answered` | code | 0.95 |
+| `route_match` | code | 0.9 |
+| `mentions` | code | 0.8 |
+| `avoids` | code | 1.0 |
+| `correctness` | LLM judge | 0.7 |
+| `groundedness` | LLM judge | 0.8 |
+| `helpfulness` | LLM judge | none |
+
+Override a gate with `--gate name=min`.
+
+Running experiments needs:
+
+- the chatbot's User role, for the APIM `/supervisor` endpoint;
+- the Agent role (`ingestion_user_ids`), for the judge on `/openai`;
+- the Phoenix key (from Key Vault, or `PHOENIX_API_KEY`).
+
+Experiment turns use `eval-…` turn IDs and no conversation ID, so they are not
+added to your chat history. They appear in Phoenix and the audit envelope like
+any other turn.
+
+Answers depend on the runner's own groups. The `acl-comp-bands` example assumes
+you are **not** in `hr-admins`.
+
+## Demo
+
+The client demo (chatbot, Phoenix UI and workbook, including the feedback loop) is in
+[`docs/demo-runbooks/agent-eval-demo-runbook.md`](../../docs/demo-runbooks/agent-eval-demo-runbook.md).
+
+## Files
+
+```
+backend/shared/igm_shared/eval_tracing.py   span marking, redacting exporter, App Insights stripping
+backend/audit_envelope/curator/phoenix_feedback.py   ratings → Phoenix annotations (curator step 7)
+backend/eval/igm_eval/                      the runner (datasets, experiments, judges, online evals, report)
+backend/eval/datasets/golden.jsonl          starter golden set (sample HR documents)
+backend/eval/phoenix/                       Phoenix image + Entra assertion sidecar
+infra/modules/phoenix/                      Phoenix app, PostgreSQL, Entra app, alert, workbook
+```

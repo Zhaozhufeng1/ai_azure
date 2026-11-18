@@ -30,3 +30,12 @@ env_group_members = {}
 # Who may call APIM /openai directly (Agent app role), e.g. to run
 # `make ingest_local` locally. Everyone else reaches the LLM only through the agents.
 ingestion_user_ids = ["00000000-0000-0000-0000-000000000000"]
+
+# Eval platform (Phoenix), when phoenix_enabled: role -> user object IDs.
+# admin: users, API keys, settings; member: annotate, datasets, experiments;
+# viewer: read only. Members and admins can delete traces: keep them few.
+phoenix_members = {
+  admin  = ["00000000-0000-0000-0000-000000000000"]
+  member = []
+  viewer = []
+}

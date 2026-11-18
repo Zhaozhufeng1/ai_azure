@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 from igm_kill_switch import enforce, this_agent
 
+from . import eval_tracing
 from .azure_auth import azure_token
 from .config import get_settings
 from .telemetry import get_tracer, record_llm_usage
@@ -67,6 +68,9 @@ class AoaiClient:
             span.set_attribute("llm.deployment", s.chat_deployment)
             span.set_attribute("llm.api_version", s.aoai_api_version)
             span.set_attribute("llm.messages.count", len(messages))
+            # The eval platform's view of the call (redacted; never in App Insights).
+            eval_tracing.mark(span, eval_tracing.LLM)
+            eval_tracing.set_llm_request(span, s.chat_deployment, messages, kwargs)
 
             started = time.perf_counter()
             try:
@@ -85,8 +89,10 @@ class AoaiClient:
                 span.set_attribute("llm.tokens.prompt", usage.get("prompt_tokens", 0))
                 span.set_attribute("llm.tokens.completion", usage.get("completion_tokens", 0))
                 span.set_attribute("llm.tokens.total", usage.get("total_tokens", 0))
+            content = data["choices"][0]["message"]["content"]
+            eval_tracing.set_llm_response(span, content, usage)
 
-        return data["choices"][0]["message"]["content"]
+        return content
 
     async def embed(self, text: str) -> list[float]:
         s = self._settings
@@ -99,6 +105,10 @@ class AoaiClient:
         with self._tracer.start_as_current_span("llm.embed") as span:
             span.set_attribute("llm.deployment", s.embedding_deployment)
             span.set_attribute("llm.input_length", len(text))
+            # The text only: an embedding vector is no use to an evaluator.
+            eval_tracing.mark(span, eval_tracing.EMBEDDING)
+            span.set_attribute("embedding.model_name", s.embedding_deployment)
+            eval_tracing.set_input(span, text)
 
             started = time.perf_counter()
             try:

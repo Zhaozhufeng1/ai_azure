@@ -96,8 +96,10 @@ class TestFeedbackStore:
         assert row["accepted_at"] == now
         assert row["rated_at"] == now + 5
         assert row["record_blob"] == f"{ALICE}/t1.record.json"
-        # The curator adds the turn's audit envelope later.
+        # The curator adds the turn's audit envelope later, then copies the
+        # rating to Phoenix.
         assert row["trace_status"] == feedback.PENDING
+        assert row["phoenix_status"] == feedback.PENDING
 
     def test_record_has_the_agent_workflow(self) -> None:
         now = time.time()
@@ -206,7 +208,11 @@ class TestFeedbackStore:
         _record(ALICE, "conv-a", "t1", when=now)
         _rate(ALICE, "conv-a", "t1", "up")
         feedback._rows[("t1", ALICE)].update(
-            trace_status=feedback.COMPLETE, trace_blob=f"{ALICE}/t1.trace.json", trace_at=now
+            trace_status=feedback.COMPLETE,
+            trace_blob=f"{ALICE}/t1.trace.json",
+            trace_at=now,
+            trace_id="0af7651916cd43dd8448eb211c80319c",
+            phoenix_status="synced",
         )
 
         _rate(ALICE, "conv-a", "t1", "down")
@@ -214,6 +220,9 @@ class TestFeedbackStore:
         row = _row(ALICE, "t1")
         assert row["trace_status"] == feedback.COMPLETE
         assert row["trace_blob"] == f"{ALICE}/t1.trace.json"
+        assert row["trace_id"] == "0af7651916cd43dd8448eb211c80319c"
+        # The new rating goes to Phoenix again (curator step 6).
+        assert row["phoenix_status"] == feedback.PENDING
 
     def test_only_the_owner_can_rate(self) -> None:
         _record(ALICE, "conv-a", "t1", when=time.time())

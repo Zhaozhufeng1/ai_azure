@@ -5,3 +5,5 @@
 // lag); this keeps the latest curation of each.
 IgmTurnEnvelope_CL
 | summarize arg_max(CuratedAt, *) by TurnId
+// The turn's agent workflow in the eval platform (empty without Phoenix).
+| extend PhoenixTraceUrl = iff(isempty("${phoenix_url}") or isempty(TraceId), "", strcat("${phoenix_url}/redirects/traces/", TraceId))

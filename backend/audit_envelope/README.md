@@ -289,10 +289,24 @@ timeout, 1 retry), with its own user-assigned identity `id-igmpilot-turn-curator
    envelope's own retention. Roles: Storage Table Data Contributor on the `feedback` table and
    Storage Blob Data Contributor on the `feedback` container, nothing else in the account. A
    failure here fails the run (exit 1) after the envelopes are uploaded; the next run retries.
+   It also stores the envelope's `TraceId` on the row (`trace_id`), for the next step.
+7. **Ratings to the eval platform** ([`curator/phoenix_feedback.py`](curator/phoenix_feedback.py),
+   only when `PHOENIX_URL` and `PHOENIX_API_KEY` are set, see
+   [Agent evals](../eval/README.md)). Rows with `phoenix_status = pending` (set by every rating
+   change) and `trace_status = complete` get the trace annotation `user_feedback` on their
+   turn's trace in Phoenix: label `up` / `down` / `none`, score 1 / 0 / none, annotator `HUMAN`,
+   one per user (identifier: the first 16 hex characters of the SHA-256 of the user's object
+   ID, never the ID itself). Upserted, so a changed rating replaces the earlier one. The row is
+   then `synced` (`phoenix_at`, `phoenix_trace_url`); if Phoenix still has no such trace a
+   day after the turn (the agents were not exporting yet), `missing`; otherwise it stays
+   pending. Uses Phoenix's REST API with a system API key, read from Key Vault
+   (`phoenix-ingest-key`, role Key Vault Secrets User on that secret only). A failure fails
+   the run (exit 1); the next run retries.
 
 It logs one line per run, `Window <start> .. <end>: N new envelope(s), M trimmed`, then
 `Uploaded N envelope(s) to IgmTurnEnvelope_CL` (nothing is uploaded when there is nothing new),
-then `Rated turns: N envelope(s) attached, M missing, P still pending`.
+then `Rated turns: N envelope(s) attached, M missing, P still pending`, then (step 7)
+`Rated turns: N rating(s) copied to Phoenix, M without a trace, P pending, F failed`.
 
 | Environment variable | Default | Set by Terraform to |
 | --- | --- | --- |
@@ -304,10 +318,12 @@ then `Rated turns: N envelope(s) attached, M missing, P still pending`.
 | `LAG_MINUTES` | `15` | `curator_lag_minutes` |
 | `CATCHUP_MINUTES` | `120` | `curator_catchup_minutes` |
 | `AZURE_CLIENT_ID` | none | The job identity's client ID (`DefaultAzureCredential`) |
-| `FEEDBACK_TABLE_ENDPOINT` | none (step 6 skipped) | The state account's table endpoint |
+| `FEEDBACK_TABLE_ENDPOINT` | none (steps 6 and 7 skipped) | The state account's table endpoint |
 | `FEEDBACK_BLOB_ENDPOINT` | required with the above | The state account's blob endpoint |
 | `FEEDBACK_TABLE` | `feedback` | same |
 | `FEEDBACK_CONTAINER` | `feedback` | same |
+| `PHOENIX_URL` | none (step 7 skipped) | Phoenix's URL, when `phoenix_export_enabled` |
+| `PHOENIX_API_KEY` | none (step 7 skipped; also while it is the placeholder `not-set`) | The Key Vault secret `phoenix-ingest-key` (a Container Apps secret reference) |
 
 Options: `--dry-run` prints the envelopes as JSON lines and uploads nothing; `--start` and
 `--end` (ISO 8601, both required together) replace the window, for backfill. The Logs Ingestion
@@ -316,7 +332,7 @@ API rejects `TimeGenerated` values more than 2 days old, so backfill is limited 
 The image ([`curator/Dockerfile`](curator/Dockerfile)): `python:3.11-slim`, the packages of
 [`requirements.txt`](curator/requirements.txt) (`azure-identity`, `azure-monitor-query`,
 `azure-monitor-ingestion`, and for step 6 `azure-data-tables`, `azure-storage-blob`),
-`curator.py` and `feedback_traces.py`, run as `nobody`. It is built from this folder only,
+`curator.py`, `feedback_traces.py` and `phoenix_feedback.py`, run as `nobody`. It is built from this folder only,
 as `audit/turn-curator` in `crigmpilot`: by CD (`deploy.yml` with `agents`, which also points
 the job at the commit's tag) or by hand (`make acr-build`, then `make rollout` points the job at
 the new tag). Terraform creates the job with `crigmpilot.azurecr.io/audit/turn-curator:latest`
@@ -328,10 +344,10 @@ and then ignores its image, so an apply never resets what was deployed.
 |---|---|
 | [`infra/modules/audit_envelope/`](../../infra/modules/audit_envelope/) | Custom table, data collection endpoint and rule, the four workspace functions, a Sentinel hunting query, the curator job and its identity and roles, and per-container-app metrics plus OpenAI `RequestResponse` diagnostic settings |
 | [`…/audit_envelope/kql/turn_envelopes.kql`](../../infra/modules/audit_envelope/kql/turn_envelopes.kql) | `IgmTurnEnvelopes(start, end)`: assembles envelopes from the source tables. This is the single definition: the curator runs it, and people can too |
-| [`…/audit_envelope/kql/turn_timeline.kql`](../../infra/modules/audit_envelope/kql/turn_timeline.kql) | `IgmTurnTimeline(turn_id, lookback = 1d)`: a live, time-ordered drill-down for one turn (requests, dependencies, logs, exceptions, console lines), with no curator lag |
-| [`…/audit_envelope/kql/turn_recent.kql`](../../infra/modules/audit_envelope/kql/turn_recent.kql) | `IgmRecentTurns(caller_oid, lookback = 3h)`: recent turns, newest first, each with its redacted prompt, outcome and trace ID, live from the source tables; finds a turn ID by what was asked (the chatbot does not show it). `caller_oid = ""` lists every caller |
-| [`…/audit_envelope/kql/turn_envelope_latest.kql`](../../infra/modules/audit_envelope/kql/turn_envelope_latest.kql) | `IgmTurnEnvelope`: the stored envelopes, one per turn (latest curation) |
-| [`curator/`](curator/) | The curator job (Python, Dockerfile): window → query → trim to the column size limit → Logs Ingestion API (`curator.py`); then the rated turns' envelopes copied to the feedback store (`feedback_traces.py`) |
+| [`…/audit_envelope/kql/turn_timeline.kql`](../../infra/modules/audit_envelope/kql/turn_timeline.kql) | `IgmTurnTimeline(turn_id, lookback = 1d)`: a live, time-ordered drill-down for one turn (requests, dependencies, logs, exceptions, console lines), with no curator lag; each row has `PhoenixTraceUrl` |
+| [`…/audit_envelope/kql/turn_recent.kql`](../../infra/modules/audit_envelope/kql/turn_recent.kql) | `IgmRecentTurns(caller_oid, lookback = 3h)`: recent turns, newest first, each with its redacted prompt, outcome, trace ID and link to the trace in Phoenix (`PhoenixTraceUrl`), live from the source tables; finds a turn ID by what was asked (the chatbot does not show it). `caller_oid = ""` lists every caller |
+| [`…/audit_envelope/kql/turn_envelope_latest.kql`](../../infra/modules/audit_envelope/kql/turn_envelope_latest.kql) | `IgmTurnEnvelope`: the stored envelopes, one per turn (latest curation), plus `PhoenixTraceUrl` |
+| [`curator/`](curator/) | The curator job (Python, Dockerfile): window → query → trim to the column size limit → Logs Ingestion API (`curator.py`); then the rated turns' envelopes copied to the feedback store (`feedback_traces.py`), and the ratings to Phoenix (`phoenix_feedback.py`) |
 | [`schema/envelope.schema.json`](schema/envelope.schema.json) | Envelope schema for consumers |
 | [`scripts/run_kql.py`](scripts/run_kql.py) | Runs the envelope KQL file (not the deployed function) against a workspace with `az monitor log-analytics query`: `--workspace <customer id>` (required), `--hours` (default 24), `--synthetic` derives turns from the supervisor's "Task ..." logs (turn ID = trace ID), `--full` prints whole envelopes instead of a summary with list lengths. Check 8.5 uses it (`--hours 48 --synthetic`) |
 | [`backend/tests/audit_envelope/`](../tests/audit_envelope/) | Pytest files for turn context, the curator and schema consistency, next to the other backend tests. Run by `scripts/test.sh` Phase 8 |
@@ -542,6 +558,8 @@ curator); 8.3 fails until they agree. Bump `SchemaVersion` in the KQL when you d
 | `TruncatedColumns` not empty | A column exceeded 30 KB (very long turns) | The full detail is still in the source tables for 30 days: `IgmTurnTimeline` or `TraceId` |
 | `EdgeRequests` always empty | No Front Door access log rows in the workspace | Check the `ds-igmpilot-frontdoor` diagnostic setting and that requests come through Front Door |
 | A turn appears twice in `IgmTurnEnvelope_CL` | A run started before the previous run's rows were queryable | Query `IgmTurnEnvelope` (latest per turn) |
+| A rating's `phoenix_status` stays `pending` | The turn's envelope is not attached yet (`trace_status` still `pending`), or step 7 is skipped (`PHOENIX_URL` / `PHOENIX_API_KEY` not set: `phoenix_export_enabled` off) | Wait for the envelope (15–25 min after the turn); check the job's env and the line `rating(s) copied to Phoenix` |
+| `phoenix_status = missing` | Phoenix never received the turn's trace (rated before the agents exported, or the export failed) | Expected for turns before `phoenix_export_enabled`; otherwise check the agents' `PHOENIX_API_KEY` secret |
 | Backfill rejected | `TimeGenerated` older than 2 days | Not possible through Logs Ingestion; use `IgmTurnEnvelopes(start, end)` while the source tables still hold the data |
 
 ## Verification so far

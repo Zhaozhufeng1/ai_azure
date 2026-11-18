@@ -45,6 +45,7 @@ identity).
 - [Kill switch](#kill-switch)
 - [Observability](#observability)
 - [Audit envelope](#audit-envelope)
+- [Agent evals](#agent-evals)
 - [Repository layout](#repository-layout)
 - [Components](#components)
 - [Prerequisites](#prerequisites)
@@ -586,6 +587,9 @@ the client, so it is unique only together with the user):
 | `record_blob` | Name of the record blob |
 | `trace_status` | `pending` (waiting for the envelope), `complete`, or `missing` (no envelope a day after the turn) |
 | `trace_blob`, `trace_at` | Name of the trace blob and when the curator wrote it (set when `complete` or `missing`) |
+| `trace_id` | The turn's W3C trace ID, from its envelope (set with `complete`) |
+| `phoenix_status` | `pending` after every rating change, then `synced` once the curator has copied it to the eval platform as the trace annotation `user_feedback`, or `missing` (no such trace in Phoenix a day after the turn) |
+| `phoenix_at`, `phoenix_trace_url` | When it was copied, and the turn's trace in the Phoenix UI (set with `synced`) |
 
 **`<oid>/<turn>.record.json`**:
 
@@ -620,12 +624,13 @@ container only, the curator likewise; nothing else in the account. Reads and wri
 (`StorageTableLogs`, `StorageBlobLogs`). To browse: portal → `st<prefix>state` → Storage browser
 → Tables → `feedback`, or Blob containers → `feedback`.
 
-Two more copies of a rating, for the app and for analysis:
+More copies of a rating, for the app, for analysis and for evals:
 
 | Where | What | Kept | Use it for |
 | --- | --- | --- | --- |
 | Turn row in the user's history (`conversations` table) | `feedback`, `feedback_at` | With the conversation | Showing the selected thumb when the conversation is reopened |
 | `AppTraces` event `turn_feedback` (`Properties.turn_id`, `conversation_id`, `rating`, `caller_oid`; no text) | Every change | 90 days | Analysis joined with the turn's audit envelope on `TurnId` and `CallerOid` ([queries](backend/audit_envelope/README.md#query)) |
+| Phoenix trace annotation `user_feedback` on the turn's trace (label `up` / `down` / `none`, score 1 / 0; annotator: a hash of the user's object ID; no text) | The latest rating per user, copied by the curator ([`phoenix_feedback.py`](backend/audit_envelope/curator/phoenix_feedback.py)) when the eval platform is on | No expiry | Reviewing rated answers with their trace, and the thumbs-down eval dataset ([Agent evals](#agent-evals)) |
 
 **Redaction.** Prompts and answers are logged only after `igm_shared.redaction.redact()`: tokens
 and JWTs, emails, US SSNs, card numbers and phone numbers are masked, and text is truncated to
@@ -760,30 +765,52 @@ Backfill a window with `python curator.py --start … --end …` in `backend/aud
 
 ---
 
+## Agent evals
+
+The eval platform ([`backend/eval/README.md`](backend/eval/README.md)) runs Arize Phoenix with
+its **own store of agent workflow traces**: routing, delegation, tool calls and LLM calls of each
+turn, redacted, and kept with no expiry. It holds no infra or app logs. The agents mark their
+workflow spans (`igm_shared.eval_tracing`). Phoenix receives only those, redacted at the source
+and again in the exporter. App Insights receives the same spans without their content.
+
+On top of the traces:
+
+- the users' thumbs up/down become Phoenix trace annotations (the curator's last step, `phoenix_feedback.py`);
+- `make eval-experiment` runs a golden dataset through the deployed agents, with release gates;
+- `make eval-annotate` LLM-judges production turns;
+- the workbook **IGM agent evals** shows the scores to stakeholders.
+
+Turn functions and rating rows link to each turn's Phoenix trace. Deployed with
+`phoenix_enabled` and then `phoenix_export_enabled` (infra/modules/phoenix). Demo in
+[`docs/demo-runbooks/agent-eval-demo-runbook.md`](docs/demo-runbooks/agent-eval-demo-runbook.md).
+
+---
+
 ## Repository layout
 
 | Path | Purpose | Docs |
 |---|---|---|
 | `backend/` | All Python services (one shared library, three agents, MCP server, ingestion, kill switch, audit envelope curator, tests) | [`backend/README.md`](backend/README.md) |
-| `backend/shared/igm_shared/` | Shared library: `config`, `auth`, `azure_auth`, `a2a`, `agent_app`, `task_intake` (`submit_task`, `InboxWorker`), `task_store` (task state in Table Storage, in-process without `TASK_STORE_ENDPOINT`), `aoai_client`, `mcp_client`, `message_bus`, `obo`, `task_token`, `delegation`, `content_safety`, `rate_limiter`, `telemetry`, `turn_context`, `redaction`, `key_vault`, `doc_index` (the documents index definition, shared by both ingestion paths) | [`backend/README.md`](backend/README.md) |
+| `backend/shared/igm_shared/` | Shared library: `config`, `auth`, `azure_auth`, `a2a`, `agent_app`, `task_intake` (`submit_task`, `InboxWorker`), `task_store` (task state in Table Storage, in-process without `TASK_STORE_ENDPOINT`), `aoai_client`, `mcp_client`, `message_bus`, `obo`, `task_token`, `delegation`, `content_safety`, `rate_limiter`, `telemetry`, `turn_context`, `redaction`, `key_vault`, `doc_index` (the documents index definition, shared by both ingestion paths), `eval_tracing` (agent workflow spans for Phoenix, redacted) | [`backend/README.md`](backend/README.md) |
 | `backend/kill_switch/` | Package `igm_kill_switch` (state model, enforcer, guards, APIM controller, agent manifest) and its CLI `python -m igm_kill_switch`; installed into every image | [`backend/kill_switch/README.md`](backend/kill_switch/README.md) |
 | `backend/audit_envelope/` | Turn-envelope curator (`curator/`, own Dockerfile, image `audit/turn-curator`), envelope JSON Schema, `scripts/run_kql.py` | [`backend/audit_envelope/README.md`](backend/audit_envelope/README.md) |
+| `backend/eval/` | Eval platform: the runner `igm-eval` (datasets, experiments with release gates, LLM judges, online evals), the golden dataset, and the Phoenix image with its Entra sign-in sidecar (`phoenix/`) | [`backend/eval/README.md`](backend/eval/README.md) |
 | `backend/agents/supervisor/` | Accepts requests (`202`), then in its inbox worker routes, seals tokens, fans out over Service Bus, aggregates and stores the answer | [`backend/README.md`](backend/README.md) |
 | `backend/agents/specialist_hr/` | Service Bus worker: answers from AI Search (group-trimmed) via MCP `ai_search` | [`backend/README.md`](backend/README.md) |
 | `backend/agents/specialist_research/` | Service Bus worker: answers from the web via MCP `web_search` (Grounding with Bing Search) | [`backend/README.md`](backend/README.md) |
 | `backend/mcp_server/` | MCP tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs` | [`backend/mcp_server/README.md`](backend/mcp_server/README.md) |
 | `backend/ingestion_local/` | Operators' ingestion: HR sample corpus, `ingest_local.py` | [`backend/ingestion_local/README.md`](backend/ingestion_local/README.md) |
 | `backend/ingest_docs/` | Event-driven ingestion: Azure Function, one blob event → the documents index | [`backend/ingest_docs/README.md`](backend/ingest_docs/README.md) |
-| `backend/tests/` | Pytest suite (738 tests): 547 for the services (phases 2–4), 147 in `kill_switch/` (Phase 7), 44 in `audit_envelope/` (Phase 8) | [`test-plan.md`](test-plan.md) |
+| `backend/tests/` | Pytest suite (798 tests): 563 for the services (phases 2–4), 147 in `kill_switch/` (Phase 7), 54 in `audit_envelope/` (Phase 8), 34 in `eval/` (the eval runner; CI only, no test.sh phase yet) | [`test-plan.md`](test-plan.md) |
 | `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` build an optional nginx image (`make images`; Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
-| `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`) | [`infra/README.md`](infra/README.md) |
+| `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`), `phoenix` (the eval platform, off unless `phoenix_enabled`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`) | [`infra/README.md`](infra/README.md) |
 | `infra/env/` | One folder per stage (`dev` = the pilot, `staging`, `prod` = templates): `stage.tfvars` (settings), `backend.hcl` (where the state lives), `access.tfvars`, `access-backend.hcl` (committed); `members.tfvars` (people, gitignored, from `env/members.tfvars.example`) | [`infra/README.md`](infra/README.md#apply) |
 | `infra/access/` | The access configuration (own state, operator only): GitHub OIDC identities (`github.tf`), GitHub environments and variables (`github_settings.tf`), people's memberships and roles (`people.tf`) | [`infra/README.md`](infra/README.md#access-configuration) |
 | `infra/bootstrap/` | `state-storage.sh`: creates the Terraform state storage (`stigmtfstate`), outside Terraform | [`infra/README.md`](infra/README.md#apply) |
 | `scripts/test.sh` | Eight-phase test runner (static checks → unit → integration → app → frontend → end-to-end → kill switch → audit envelope) | [`test-plan.md`](test-plan.md) |
 | `scripts/tf-script.sh` | Unattended `terraform apply -auto-approve` for one stage (`TF_STAGE`, default `dev`), in the background, logging to `infra/tf-apply.log` | [`infra/README.md`](infra/README.md) |
 | `scripts/github-setup.sh` | `scripts/github-setup.sh [stage]`: signs in to `gh`, then `make access-init access-plan`, asks, and `make access-apply` (the GitHub environments and variables) | — |
-| `docs/` | `plans/` (`build-scope.md`: scope and design; `conversation-history-and-memory.md`), `demo-runbooks/` (kill switch and audit envelope demos); `addnl/` (decks and agendas, gitignored) | — |
+| `docs/` | `plans/` (`build-scope.md`: scope and design; `conversation-history-and-memory.md`), `demo-runbooks/` (kill switch, audit envelope and agent eval demos); `addnl/` (decks and agendas, gitignored) | — |
 | `.github/workflows/` | `ci.yml` (checks and a read-only plan), `cd.yml` (plan, manual apply and deploy of `main` to dev), `deploy.yml` (images, rollout, SPA, optional ingestion) | [CI/CD](#cicd) |
 | `Makefile` | Developer shortcuts (`make help`) | — |
 | `.env.example` | Backend environment template | — |
@@ -1267,8 +1294,8 @@ Phase 8 uses the same defaults as Phase 6 (`APIM_URL`, `RESOURCE_GROUP`, `NAME_P
 `LOG_ANALYTICS_WORKSPACE`) and gets `AGENT_TOKEN` from the Azure CLI when unset, so 8.6 sends one
 real turn through APIM whenever `az` is signed in.
 
-Run the backend suite directly with `cd backend && python -m pytest -q` (738 tests, including
-`tests/kill_switch` and `tests/audit_envelope`; all pass on 2026-11-18); the frontend with
+Run the backend suite directly with `cd backend && python -m pytest -q` (798 tests, including
+`tests/kill_switch`, `tests/audit_envelope` and `tests/eval`; all pass on 2026-11-18); the frontend with
 `cd frontend && npm test` (60 tests). CI runs both on every push to `dev_zz1` and every pull
 request into `main`.
 
@@ -1385,7 +1412,7 @@ secretless change, the kill switch and the Unified Audit Envelope (applied 2026-
 `KillSwitch.Read` fix applied 2026-11-02). Since then: the `User` sign-in role, the asynchronous
 intake with Service Bus in front of every agent and the APIM outbound facades, secretless
 storage, remote state per stage, the access configuration and CI/CD (`ci.yml`, `cd.yml`). The
-backend suite passes (738 tests on 2026-11-18) and the frontend suite (60 tests); `test.sh` was updated for the
+backend suite passes (798 tests on 2026-11-18) and the frontend suite (60 tests); `test.sh` was updated for the
 `202` + polling flow on 2026-11-11 and its local phases pass, but Phases 6 and 8 have not been run
 against the new deployment yet ([Testing](#testing)). The last Phase 6 rerun, on 2026-11-02 before
 these changes, passed 30 of 34 checks with the 4 opt-in checks skipped. See [`test-plan.md`](test-plan.md) for details and open items.

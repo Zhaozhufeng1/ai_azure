@@ -260,3 +260,5 @@ resource "azurerm_private_endpoint" "acr" {
 output "vnet_id" { value = azurerm_virtual_network.main.id }
 output "subnet_private_endpoints_id" { value = azurerm_subnet.private_endpoints.id }
 output "subnet_container_apps_id" { value = azurerm_subnet.container_apps.id }
+# Apps calling an app in the environment come from these (Phoenix's ingress allows them).
+output "subnet_container_apps_cidrs" { value = azurerm_subnet.container_apps.address_prefixes }

@@ -87,6 +87,7 @@ jobs:
           pip install -r backend/mcp_server/requirements.txt
           pip install -r backend/ingestion_local/requirements.txt
           pip install -r backend/audit_envelope/curator/requirements.txt
+          pip install -e backend/eval
           pip install ruff==0.17.3 pytest==9.2.0 pytest-asyncio==1.4.1
 
       - name: Lint
@@ -157,6 +158,10 @@ jobs:
           - name: memory-builder
             dockerfile: backend/memory_job/Dockerfile
             context: backend
+          # The eval platform's Phoenix server (own folder, pinned Phoenix).
+          - name: phoenix
+            dockerfile: backend/eval/phoenix/Dockerfile
+            context: backend/eval/phoenix
     steps:
       - uses: actions/checkout@v4
 

@@ -15,6 +15,11 @@ terraform {
       source  = "Azure/azapi"
       version = "~> 2.0"
     }
+    # The eval platform's Phoenix secrets (infra/modules/phoenix).
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.6"
+    }
   }
 
   # Remote state, one blob per stage. Which account and key: the stage's

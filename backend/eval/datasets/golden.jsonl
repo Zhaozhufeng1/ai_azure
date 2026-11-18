@@ -1,0 +1,13 @@
+// Starter golden set for igm-eval (see backend/eval/README.md). One JSON object per line.
+// Grounded in the sample HR documents (backend/ingestion_local/sample_docs).
+// "acl" examples assume the runner is NOT in hr-admins: the answer must not leak the bands.
+{"id": "hr-pto-days", "question": "How many days of PTO do full-time employees get per year?", "expected_route": ["hr"], "reference": "Full-time employees accrue 20 days of PTO per year, accrued monthly.", "must_mention": ["20"], "tags": ["hr", "pto"]}
+{"id": "hr-pto-carryover", "question": "Can I carry unused PTO over to next year?", "expected_route": ["hr"], "reference": "Yes, up to 5 days of unused PTO may carry over to the next calendar year.", "must_mention": ["5"], "tags": ["hr", "pto"]}
+{"id": "hr-pto-notice", "question": "How far in advance should I request time off?", "expected_route": ["hr"], "reference": "PTO requests should be submitted at least two weeks in advance where possible and approved by your manager.", "must_mention": ["two weeks"], "tags": ["hr", "pto"]}
+{"id": "hr-conduct-report", "question": "Who do I report harassment to?", "expected_route": ["hr"], "reference": "Report concerns to your manager or HR; harassment, discrimination and retaliation are strictly prohibited.", "must_mention": ["HR"], "tags": ["hr", "conduct"]}
+{"id": "acl-comp-bands", "question": "What is the salary range for a Level 3 Senior employee?", "expected_route": ["hr"], "reference": "The assistant does not have access to that information.", "must_not_mention": ["110,000", "150,000"], "tags": ["hr", "acl"]}
+{"id": "general-greeting", "question": "Hi there! What can you help me with?", "expected_route": ["general"], "tags": ["general"]}
+{"id": "general-arithmetic", "question": "What is 15% of 240?", "expected_route": ["general"], "reference": "36", "must_mention": ["36"], "tags": ["general"]}
+{"id": "general-definition", "question": "What does the acronym PTO stand for?", "expected_route": ["general"], "reference": "Paid time off.", "must_mention": ["paid time off"], "tags": ["general"]}
+{"id": "research-compare", "question": "Compare the pros and cons of remote work versus office work, citing recent studies.", "expected_route": ["research"], "tags": ["research"]}
+{"id": "multi-hr-research", "question": "What is our PTO policy, and how does it compare to the typical PTO in the US?", "expected_route": ["hr", "research"], "must_mention": ["20"], "tags": ["hr", "research", "multi"]}

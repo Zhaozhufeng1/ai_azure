@@ -21,6 +21,8 @@ dependencies = [
   "opentelemetry-instrumentation-fastapi>=0.49b",
   "opentelemetry-instrumentation-httpx>=0.49b",
   "azure-monitor-opentelemetry-exporter>=1.0.0b30",
+  # Agent workflow traces to Phoenix (igm_shared.eval_tracing).
+  "opentelemetry-exporter-otlp-proto-http>=1.28",
 ]
 
 [tool.setuptools.packages.find]

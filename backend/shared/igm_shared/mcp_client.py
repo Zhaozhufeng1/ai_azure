@@ -10,7 +10,9 @@ from typing import Any
 import httpx
 from igm_kill_switch import enforce, this_agent
 
+from . import eval_tracing
 from .obo import exchange_token, get_obo_scope_for_agent
+from .telemetry import get_tracer
 
 
 class McpClient:
@@ -62,7 +64,16 @@ class McpClient:
         if token:
             headers["Authorization"] = f"Bearer {token}"
         payload = {"name": name, "arguments": arguments, "caller_groups": caller_groups or []}
-        async with httpx.AsyncClient(timeout=60) as client:
-            resp = await client.post(f"{self._base_url}/tools/call", json=payload, headers=headers)
-            resp.raise_for_status()
-            return resp.json()
+        # The agent's view of the tool call, for the eval platform: the tool,
+        # its arguments and its result (redacted; never in App Insights).
+        with get_tracer("mcp-client").start_as_current_span(f"tool.{name}") as span:
+            eval_tracing.mark(span, eval_tracing.TOOL, name=name)
+            eval_tracing.set_tool_call(span, name, arguments)
+            async with httpx.AsyncClient(timeout=60) as client:
+                resp = await client.post(
+                    f"{self._base_url}/tools/call", json=payload, headers=headers
+                )
+                resp.raise_for_status()
+                result = resp.json()
+            eval_tracing.set_output(span, result)
+            return result

@@ -1,7 +1,8 @@
 // IgmRecentTurns(caller_oid:string, lookback:timespan = 3h)
 //
 // Recent conversation turns, newest first, each with the redacted prompt that
-// started it: finds a turn ID by what was asked (the chatbot does not show it).
+// started it: finds a turn ID by what was asked (the chatbot does not show it),
+// with a link to its trace in Phoenix (PhoenixTraceUrl).
 // Straight from the source tables, so a turn appears 1-3 minutes after it
 // starts, without waiting for the curator. caller_oid = "" lists every caller.
 //
@@ -36,4 +37,6 @@ turns
 | join kind=leftouter completions on OperationId, TurnId
 | project StartedAt, TurnId, ConversationId, CallerOid, Outcome, EndedAt, DurationMs, Prompt,
           TraceId = OperationId
+// The turn's agent workflow in the eval platform (empty without Phoenix).
+| extend PhoenixTraceUrl = iff(isempty("${phoenix_url}") or isempty(TraceId), "", strcat("${phoenix_url}/redirects/traces/", TraceId))
 | order by StartedAt desc

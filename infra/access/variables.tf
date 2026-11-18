@@ -92,3 +92,14 @@ variable "ingestion_user_ids" {
   default     = []
   description = "Users given the Agent role to call APIM /openai directly (`make ingest_local`)."
 }
+
+variable "phoenix_members" {
+  type        = map(list(string))
+  default     = {}
+  description = "Eval platform (Phoenix) role -> user object IDs: admin (users, keys, settings), member (annotate, datasets, experiments), viewer (read only)."
+
+  validation {
+    condition     = alltrue([for role in keys(var.phoenix_members) : contains(["admin", "member", "viewer"], role)])
+    error_message = "phoenix_members keys must be admin, member or viewer."
+  }
+}

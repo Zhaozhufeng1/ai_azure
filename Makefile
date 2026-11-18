@@ -43,6 +43,7 @@ install: ## Install shared lib + all backend deps (into current venv)
 	for a in $(AGENTS); do pip install -r $(BACKEND)/agents/$$a/requirements.txt; done
 	pip install -r $(BACKEND)/mcp_server/requirements.txt
 	pip install -r $(BACKEND)/ingestion_local/requirements.txt
+	pip install -e $(BACKEND)/eval
 
 .PHONY: frontend-install
 frontend-install: ## Install frontend deps
@@ -221,6 +222,89 @@ min-replicas: ## Keep 1 replica of each specialist (they pull from Service Bus; 
 		az containerapp update -n "ca-$(NAME_PREFIX)-$$app" -g $(RESOURCE_GROUP) --min-replicas 1 \
 			--query properties.latestRevisionName -o tsv || exit 1; \
 	done
+
+# ---------------------------------------------------------------------------
+# Eval platform (Arize Phoenix: infra/modules/phoenix, backend/eval)
+# ---------------------------------------------------------------------------
+# Phoenix's image is pinned (backend/eval/phoenix/requirements.txt) and rolled
+# out on its own, not with `make rollout`: Phoenix migrates its database on
+# start, and never back.
+PHOENIX_DIR = $(BACKEND)/eval/phoenix
+PHOENIX_REPO = eval/phoenix
+PHOENIX_APP = ca-$(NAME_PREFIX)-phoenix
+EVAL_DATASET ?= golden
+EVAL_FILE ?= $(BACKEND)/eval/datasets/golden.jsonl
+# Settings for the eval runner, from terraform outputs unless already set.
+# The key: PHOENIX_API_KEY in the environment, else the agents' key in Key Vault.
+EVAL_ENV = \
+	PHOENIX_URL="$${PHOENIX_URL:-$$($(TF_OUT) phoenix_url)}" \
+	PHOENIX_PROJECT_NAME="$${PHOENIX_PROJECT_NAME:-$$($(TF_OUT) phoenix_project_name)}" \
+	PHOENIX_API_KEY="$${PHOENIX_API_KEY:-$$(az keyvault secret show \
+		--vault-name "$$($(TF_OUT) key_vault_name)" -n phoenix-ingest-key --query value -o tsv)}" \
+	APIM_BASE_URL="$${APIM_BASE_URL:-$$($(TF_OUT) apim_gateway_url)}" \
+	APP_INSIGHTS_CONNECTION_STRING="$${APP_INSIGHTS_CONNECTION_STRING:-$$($(TF_OUT) app_insights_connection_string)}"
+
+.PHONY: phoenix-image
+phoenix-image: ## Build + push the Phoenix image in ACR (tags TAG and git SHA)
+	sha=$$(git rev-parse --short HEAD); \
+	az acr build --registry $(ACR_NAME) \
+		--image "$(PHOENIX_REPO):$(TAG)" \
+		--image "$(PHOENIX_REPO):$$sha" \
+		$(PHOENIX_DIR)
+
+.PHONY: phoenix-rollout
+phoenix-rollout: ## Roll Phoenix (and its sign-in sidecar) to REGISTRY/eval/phoenix:TAG
+	for c in phoenix entra-assertion; do \
+		az containerapp update -n "$(PHOENIX_APP)" -g $(RESOURCE_GROUP) \
+			--container-name "$$c" \
+			--image "$(REGISTRY)/$(PHOENIX_REPO):$(TAG)" \
+			--query properties.latestRevisionName -o tsv || exit 1; \
+	done
+
+.PHONY: phoenix-ingest-key
+# Phoenix mints its API keys itself, so Terraform cannot: this creates a
+# system key with Phoenix's admin secret and stores it in Key Vault, where the
+# agents and the curator read it (phoenix_export_enabled). Run once, and to
+# rotate (the apps pick up the new version within 30 minutes). Needs az login
+# as an operator (Key Vault Secrets Officer) and network access to Phoenix.
+phoenix-ingest-key: ## Mint the agents' Phoenix system API key and store it in Key Vault
+	@set -euo pipefail; \
+	url="$$($(TF_OUT) phoenix_url)"; \
+	app="$$($(TF_OUT) phoenix_app_name)"; \
+	vault="$$($(TF_OUT) key_vault_name)"; \
+	test -n "$$url" || { echo "Phoenix is not deployed (phoenix_enabled)"; exit 1; }; \
+	admin="$$(az containerapp secret show -n "$$app" -g $(RESOURCE_GROUP) \
+		--secret-name phoenix-admin-secret --query value -o tsv)"; \
+	key="$$(curl -sSf -X POST "$$url/v1/system/api_keys" \
+		-H "Authorization: Bearer $$admin" \
+		-H "Content-Type: application/json" \
+		-d '{"data": {"name": "igm-agents-ingest", "description": "Agents and curator: make phoenix-ingest-key"}}' \
+		| python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["key"])')"; \
+	az keyvault secret set --vault-name "$$vault" -n phoenix-ingest-key \
+		--value "$$key" --content-type "Phoenix system API key" -o none; \
+	echo "Stored in $$vault/phoenix-ingest-key. Next (first time): phoenix_export_enabled = true, make tf-plan tf-apply."
+
+.PHONY: eval-dataset
+eval-dataset: ## Upload EVAL_FILE (default the golden set) as Phoenix dataset EVAL_DATASET (APPEND=1 adds a version)
+	$(EVAL_ENV) \
+	python -m igm_eval dataset upload "$(EVAL_FILE)" --name "$(EVAL_DATASET)" $(if $(APPEND),--append)
+
+.PHONY: eval-feedback-dataset
+eval-feedback-dataset: ## Dataset EVAL_DATASET of the turns users rated down in the last DAYS (default 7)
+	$(EVAL_ENV) \
+	python -m igm_eval dataset from-feedback --name "$(EVAL_DATASET)" --days "$(or $(DAYS),7)" $(if $(APPEND),--append)
+
+.PHONY: eval-experiment
+# Asks the deployed agents (APIM /supervisor) as your az login user: you need
+# the chatbot's User role and, for the LLM judge, the Agent role (ingestion_user_ids).
+eval-experiment: ## Run dataset EVAL_DATASET against the agents, judge it, check the gates (LABEL=release)
+	$(EVAL_ENV) \
+	python -m igm_eval experiment --dataset "$(EVAL_DATASET)" $(if $(LABEL),--label "$(LABEL)")
+
+.PHONY: eval-annotate
+eval-annotate: ## LLM-judge the production turns of the last HOURS (default 24) and annotate them in Phoenix
+	$(EVAL_ENV) \
+	python -m igm_eval annotate --hours "$(or $(HOURS),24)"
 
 # ---------------------------------------------------------------------------
 # Infra

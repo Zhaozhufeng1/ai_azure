@@ -10,7 +10,9 @@ more after the turn), so this step, on every run:
   2. reads their envelopes from IgmTurnEnvelope_CL by turn ID and user (a
      turn ID is chosen by the client, so it is unique only with the user);
   3. writes each one found to <oid>/<turn>.trace.json in the feedback
-     container and marks the row "complete" (trace_blob, trace_at);
+     container and marks the row "complete" (trace_blob, trace_at, and
+     trace_id: the eval platform's annotation step, phoenix_feedback.py,
+     finds the turn's trace by it);
   4. marks the row "missing" when the turn ended more than TRACE_WAIT ago and
      still has no envelope (a crashed turn, or one older than the envelope's
      retention).
@@ -132,6 +134,9 @@ def run(
                 name = trace_blob_name(str(row["caller_oid"]), str(row["turn_id"]))
                 write_trace(name, json.dumps(trace_document(envelope), default=str).encode())
                 update["trace_blob"] = name
+                # The turn's trace in the eval platform (phoenix_feedback.py).
+                if envelope.get("TraceId"):
+                    update["trace_id"] = str(envelope["TraceId"])
             update_row(update)
     return counts
 

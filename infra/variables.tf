@@ -352,3 +352,41 @@ variable "kill_switch_approval_timeout" {
     error_message = "kill_switch_approval_timeout: an ISO 8601 duration in hours and/or minutes, e.g. PT15M or PT1H."
   }
 }
+
+# --- Eval platform (Arize Phoenix, infra/modules/phoenix) ---
+
+variable "phoenix_enabled" {
+  type        = bool
+  description = "Deploy Phoenix (UI, its PostgreSQL trace store, the evals workbook). Its database is never destroyed (prevent_destroy)."
+  default     = false
+}
+
+variable "phoenix_export_enabled" {
+  type        = bool
+  description = "Agents export their workflow traces to Phoenix and the curator copies ratings to it. Only after `make phoenix-ingest-key` stored the key in Key Vault."
+  default     = false
+}
+
+variable "phoenix_image" {
+  type        = string
+  description = "Phoenix image (backend/eval/phoenix)."
+  default     = "crigmpilot.azurecr.io/eval/phoenix:latest"
+}
+
+variable "phoenix_allowed_ip_ranges" {
+  type        = list(string)
+  description = "CIDRs that may open the Phoenix UI (Entra sign-in still required). Empty: internal ingress only."
+  default     = []
+}
+
+variable "phoenix_project_name" {
+  type        = string
+  description = "Phoenix project the agents' traces go to."
+  default     = "igm-agents"
+}
+
+variable "phoenix_postgres_sku" {
+  type        = string
+  description = "PostgreSQL flexible server SKU of the trace store."
+  default     = "B_Standard_B2ms"
+}

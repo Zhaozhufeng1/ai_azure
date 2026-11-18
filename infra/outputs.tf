@@ -133,6 +133,8 @@ output "access_targets" {
     frontend_storage_id = module.core.frontend_storage_id
     search_service_id   = module.search.search_service_id
     # Automatic containment: who may write the kill state and start the job.
+    # The eval platform's app roles (null without Phoenix).
+    phoenix = var.phoenix_enabled ? module.phoenix[0].access_targets : null
     kill_switch_automation = {
       named_value_id        = module.kill_switch.state_named_value_id
       job_id                = module.kill_switch_automation.job_id
@@ -146,4 +148,29 @@ output "access_targets" {
 output "kill_switch_job_name" {
   description = "The kill-switch job started by the containment playbook."
   value       = module.kill_switch_automation.job_name
+}
+
+output "phoenix_url" {
+  description = "The eval platform (Phoenix UI and API); empty when phoenix_enabled is false."
+  value       = local.phoenix_url
+}
+
+output "phoenix_app_name" {
+  description = "Phoenix's container app (make phoenix-ingest-key reads its admin secret)."
+  value       = var.phoenix_enabled ? module.phoenix[0].app_name : ""
+}
+
+output "phoenix_project_name" {
+  value = var.phoenix_project_name
+}
+
+output "key_vault_name" {
+  description = "Where make phoenix-ingest-key stores the agents' Phoenix key."
+  value       = element(split("/", module.core.key_vault_id), length(split("/", module.core.key_vault_id)) - 1)
+}
+
+output "app_insights_connection_string" {
+  description = "Eval runner summaries for the evals workbook (make eval-*)."
+  value       = module.core.app_insights_connection_string
+  sensitive   = true
 }
