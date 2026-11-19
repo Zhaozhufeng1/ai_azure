@@ -322,7 +322,8 @@ then `Rated turns: N envelope(s) attached, M missing, P still pending`, then (st
 | `FEEDBACK_BLOB_ENDPOINT` | required with the above | The state account's blob endpoint |
 | `FEEDBACK_TABLE` | `feedback` | same |
 | `FEEDBACK_CONTAINER` | `feedback` | same |
-| `PHOENIX_URL` | none (step 7 skipped) | Phoenix's URL, when `phoenix_export_enabled` |
+| `PHOENIX_URL` | none (step 7 skipped) | Phoenix's internal URL (its API), when `phoenix_export_enabled` |
+| `PHOENIX_PUBLIC_URL` | `PHOENIX_URL` | What people open (Front Door): the base of `phoenix_trace_url` on rating rows |
 | `PHOENIX_API_KEY` | none (step 7 skipped; also while it is the placeholder `not-set`) | The Key Vault secret `phoenix-ingest-key` (a Container Apps secret reference) |
 
 Options: `--dry-run` prints the envelopes as JSON lines and uploads nothing; `--start` and

@@ -1,0 +1,71 @@
+# Phoenix edge (ca-<prefix>-phoenix-edge): Front Door's only origin for the
+# Phoenix UI. Accepts only requests that came through this platform's Front
+# Door profile (X-Azure-FDID, set by Front Door, which overwrites any value
+# the client sent) and forwards them to Phoenix's internal ingress. The agents
+# and the curator reach Phoenix directly inside the environment.
+#
+# start.sh fills in @UPSTREAM_HOST@ (Phoenix's internal FQDN) and
+# @FRONT_DOOR_ID@ (the Front Door profile's ID). Runs as nobody: every path
+# nginx writes to is under /tmp.
+
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log stderr warn;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    access_log /dev/stdout;
+    server_tokens off;
+
+    client_body_temp_path /tmp/nginx-client-body;
+    proxy_temp_path /tmp/nginx-proxy;
+    fastcgi_temp_path /tmp/nginx-fastcgi;
+    uwsgi_temp_path /tmp/nginx-uwsgi;
+    scgi_temp_path /tmp/nginx-scgi;
+
+    # Dataset uploads (make eval-dataset) go through here too.
+    client_max_body_size 100m;
+
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      '';
+    }
+
+    server {
+        listen 8080;
+
+        # Front Door's health probe and the container's liveness probe.
+        location = /edge-healthz {
+            access_log off;
+            default_type text/plain;
+            return 200 "ok\n";
+        }
+
+        location / {
+            if ($http_x_azure_fdid != "@FRONT_DOOR_ID@") {
+                return 403;
+            }
+
+            proxy_pass https://@UPSTREAM_HOST@;
+            proxy_http_version 1.1;
+            proxy_ssl_server_name on;
+            proxy_ssl_name @UPSTREAM_HOST@;
+            # The Container Apps ingress routes by Host. Phoenix builds its own
+            # links from PHOENIX_ROOT_URL (the Front Door URL); Front Door's
+            # X-Forwarded-Host and X-Forwarded-For pass through unchanged.
+            proxy_set_header Host @UPSTREAM_HOST@;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            # Absolute redirects to the internal host become relative, so the
+            # browser stays on Front Door.
+            proxy_redirect https://@UPSTREAM_HOST@/ /;
+            # Streamed responses (GraphQL subscriptions, large exports).
+            proxy_buffering off;
+            proxy_read_timeout 300s;
+        }
+    }
+}

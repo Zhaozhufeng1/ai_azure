@@ -151,8 +151,8 @@ output "kill_switch_job_name" {
 }
 
 output "phoenix_url" {
-  description = "The eval platform (Phoenix UI and API); empty when phoenix_enabled is false."
-  value       = local.phoenix_url
+  description = "The eval platform (Phoenix UI and API, through Front Door and the WAF); empty when phoenix_enabled is false."
+  value       = local.phoenix_public_url
 }
 
 output "phoenix_app_name" {

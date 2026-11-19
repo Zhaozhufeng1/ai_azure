@@ -801,7 +801,7 @@ Turn functions and rating rows link to each turn's Phoenix trace. Deployed with
 | `backend/mcp_server/` | MCP tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs` | [`backend/mcp_server/README.md`](backend/mcp_server/README.md) |
 | `backend/ingestion_local/` | Operators' ingestion: HR sample corpus, `ingest_local.py` | [`backend/ingestion_local/README.md`](backend/ingestion_local/README.md) |
 | `backend/ingest_docs/` | Event-driven ingestion: Azure Function, one blob event → the documents index | [`backend/ingest_docs/README.md`](backend/ingest_docs/README.md) |
-| `backend/tests/` | Pytest suite (798 tests): 563 for the services (phases 2–4), 147 in `kill_switch/` (Phase 7), 54 in `audit_envelope/` (Phase 8), 34 in `eval/` (the eval runner; CI only, no test.sh phase yet) | [`test-plan.md`](test-plan.md) |
+| `backend/tests/` | Pytest suite (799 tests): 563 for the services (phases 2–4), 147 in `kill_switch/` (Phase 7), 55 in `audit_envelope/` (Phase 8), 34 in `eval/` (the eval runner; CI only, no test.sh phase yet) | [`test-plan.md`](test-plan.md) |
 | `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` build an optional nginx image (`make images`; Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
 | `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`), `phoenix` (the eval platform, off unless `phoenix_enabled`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`) | [`infra/README.md`](infra/README.md) |
 | `infra/env/` | One folder per stage (`dev` = the pilot, `staging`, `prod` = templates): `stage.tfvars` (settings), `backend.hcl` (where the state lives), `access.tfvars`, `access-backend.hcl` (committed); `members.tfvars` (people, gitignored, from `env/members.tfvars.example`) | [`infra/README.md`](infra/README.md#apply) |
@@ -811,7 +811,7 @@ Turn functions and rating rows link to each turn's Phoenix trace. Deployed with
 | `scripts/tf-script.sh` | Unattended `terraform apply -auto-approve` for one stage (`TF_STAGE`, default `dev`), in the background, logging to `infra/tf-apply.log` | [`infra/README.md`](infra/README.md) |
 | `scripts/github-setup.sh` | `scripts/github-setup.sh [stage]`: signs in to `gh`, then `make access-init access-plan`, asks, and `make access-apply` (the GitHub environments and variables) | — |
 | `docs/` | `plans/` (`build-scope.md`: scope and design; `conversation-history-and-memory.md`), `demo-runbooks/` (kill switch, audit envelope and agent eval demos); `addnl/` (decks and agendas, gitignored) | — |
-| `.github/workflows/` | `ci.yml` (checks and a read-only plan), `cd.yml` (plan, manual apply and deploy of `main` to dev), `deploy.yml` (images, rollout, SPA, optional ingestion) | [CI/CD](#cicd) |
+| `.github/workflows/` | `ci.yml` (checks and a read-only plan), `cd.yml` (plan, manual apply and deploy of `main` to dev), `deploy.yml` (images, rollout, SPA, optional ingestion and Phoenix) | [CI/CD](#cicd) |
 | `Makefile` | Developer shortcuts (`make help`) | — |
 | `.env.example` | Backend environment template | — |
 | `test-plan.md` | Every `test.sh` check with its latest status | — |
@@ -1201,8 +1201,8 @@ Three workflows, all signing in to Azure with **OIDC** (no secrets), Terraform 1
 | Workflow | Runs on | Jobs |
 |---|---|---|
 | `.github/workflows/ci.yml` | Push to `dev_zz1`, pull requests into `main`, and called by `cd.yml` | `backend`: Python 3.11, `ruff check`, `ruff format --check`, `pytest` (the whole suite). `frontend`: `npm ci`, `npm test` (Vitest), `npm run build`. `terraform`: `fmt -check`, `init -backend=false`, `validate`. `plan`: `terraform plan` of dev against the remote state with the read-only plan identity (environment `dev-plan`), plan in the job summary; only when the repository variable `TF_PLAN_ENABLED` is `true`, not for forks, skipped when called by CD |
-| `.github/workflows/cd.yml` | Push to `main`, and by hand (inputs `apply`, `skip_terraform`) | `checks` (`ci.yml`) → `plan` (environment `dev-plan`, `-detailed-exitcode`, saved plan uploaded for 1 day) → `apply` (environment `dev-infra`, main only; **only in a run started by hand with `apply` ticked**, and it applies exactly the saved plan) → `deploy` (`deploy.yml`, `ingest: false`). A push whose plan has changes stops before the deploy: read the plan in the run summary, then run CD by hand with `apply`. A push with no changes deploys straight away. `skip_terraform` runs only the checks and the deploy |
-| `.github/workflows/deploy.yml` | By hand (`workflow_dispatch`, environment `dev`/`staging`/`prod`, input `ingest`, default on), or called by `cd.yml` | Builds each backend image and the curator job image in ACR under the Terraform repository names (tags `<git sha>` and `latest`), deploys the commit tag with `az containerapp update` (a new image name always creates a new revision), updates the curator job to that tag, builds the SPA with its `VITE_*` values and uploads it, then runs ingestion if `ingest`. It does **not** run Terraform (run by hand, Terraform must already match the commit) |
+| `.github/workflows/cd.yml` | Push to `main`, and by hand (inputs `apply`, `skip_terraform`, `phoenix`) | `checks` (`ci.yml`) → `plan` (environment `dev-plan`, `-detailed-exitcode`, saved plan uploaded for 1 day) → `apply` (environment `dev-infra`, main only; **only in a run started by hand with `apply` ticked**, and it applies exactly the saved plan) → `deploy` (`deploy.yml`, `ingest: false`; Phoenix only when `backend/eval/phoenix/` changed, or with `phoenix` ticked). A push whose plan has changes stops before the deploy: read the plan in the run summary, then run CD by hand with `apply`. A push with no changes deploys straight away. `skip_terraform` runs only the checks and the deploy |
+| `.github/workflows/deploy.yml` | By hand (`workflow_dispatch`, environment `dev`/`staging`/`prod`, input `ingest`, default on), or called by `cd.yml` | Builds each backend image and the curator job image in ACR under the Terraform repository names (tags `<git sha>` and `latest`), deploys the commit tag with `az containerapp update` (a new image name always creates a new revision), updates the curator job to that tag, builds the SPA with its `VITE_*` values and uploads it, then runs ingestion if `ingest`. With `phoenix` (off by default) it also builds `eval/phoenix` and rolls both containers of `ca-<prefix>-phoenix` to it, or only pushes the image while the app doesn't exist yet. It does **not** run Terraform (run by hand, Terraform must already match the commit) |
 
 Required reviewers on `dev-infra` need GitHub Enterprise for a private repository, so applying
 stays a manual run instead of an approval. CI plan and CD plan/apply share the concurrency group
@@ -1294,7 +1294,7 @@ Phase 8 uses the same defaults as Phase 6 (`APIM_URL`, `RESOURCE_GROUP`, `NAME_P
 `LOG_ANALYTICS_WORKSPACE`) and gets `AGENT_TOKEN` from the Azure CLI when unset, so 8.6 sends one
 real turn through APIM whenever `az` is signed in.
 
-Run the backend suite directly with `cd backend && python -m pytest -q` (798 tests, including
+Run the backend suite directly with `cd backend && python -m pytest -q` (799 tests, including
 `tests/kill_switch`, `tests/audit_envelope` and `tests/eval`; all pass on 2026-11-18); the frontend with
 `cd frontend && npm test` (60 tests). CI runs both on every push to `dev_zz1` and every pull
 request into `main`.
@@ -1412,7 +1412,7 @@ secretless change, the kill switch and the Unified Audit Envelope (applied 2026-
 `KillSwitch.Read` fix applied 2026-11-02). Since then: the `User` sign-in role, the asynchronous
 intake with Service Bus in front of every agent and the APIM outbound facades, secretless
 storage, remote state per stage, the access configuration and CI/CD (`ci.yml`, `cd.yml`). The
-backend suite passes (798 tests on 2026-11-18) and the frontend suite (60 tests); `test.sh` was updated for the
+backend suite passes (799 tests on 2026-11-18) and the frontend suite (60 tests); `test.sh` was updated for the
 `202` + polling flow on 2026-11-11 and its local phases pass, but Phases 6 and 8 have not been run
 against the new deployment yet ([Testing](#testing)). The last Phase 6 rerun, on 2026-11-02 before
 these changes, passed 30 of 34 checks with the 4 opt-in checks skipped. See [`test-plan.md`](test-plan.md) for details and open items.

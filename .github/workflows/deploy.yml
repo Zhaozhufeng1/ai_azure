@@ -4,7 +4,7 @@ name: Deploy to ACA
 # Run by hand (workflow_dispatch), or called by cd.yml after its Terraform
 # plan or apply. Run by hand, Terraform must already match this commit.
 #
-# Four toggles, any combination:
+# Five toggles, any combination:
 #   agents     build and roll out supervisor, research, hr, mcp, the
 #              memory job and the turn-envelope curator job (the jobs'
 #              images; they run on their schedules)
@@ -14,7 +14,14 @@ name: Deploy to ACA
 #   frontend   build the SPA and upload it to the static website
 #   ingest     rebuild the search index with ingest_local.py (waits for the
 #              agents only if they run)
-# cd.yml deploys agents, functions and frontend, never ingests. Ingest only, by hand:
+#   phoenix    build the eval platform's Phoenix image (backend/eval/phoenix)
+#              and, if Phoenix is deployed (phoenix_enabled), roll its two
+#              containers and its edge app (Front Door's origin) to it. Phoenix migrates its database on start and
+#              never back: read the release notes before changing the pin.
+#              First time: run this before applying phoenix_enabled = true,
+#              so the image exists (the rollout is then skipped).
+# cd.yml deploys agents, functions and frontend, never ingests, and Phoenix
+# only when backend/eval/phoenix changed. Ingest only, by hand:
 #   gh workflow run deploy.yml --ref main -f environment=dev \
 #     -f agents=false -f frontend=false -f ingest=true
 #
@@ -64,6 +71,10 @@ on:
         description: 'Run the ingestion pipeline (reindex the HR documents)'
         type: boolean
         default: true
+      phoenix:
+        description: 'Build the Phoenix image and roll Phoenix to it (eval platform)'
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       environment:
@@ -79,6 +90,9 @@ on:
         type: boolean
         default: true
       ingest:
+        type: boolean
+        default: false
+      phoenix:
         type: boolean
         default: false
 
@@ -171,6 +185,64 @@ jobs:
             --resource-group "${RESOURCE_GROUP}" \
             --image "${ACR_NAME}.azurecr.io/${{ matrix.service.repository }}:${{ github.sha }}" \
             --query name -o tsv
+
+  # The eval platform's Phoenix (infra/modules/phoenix): its image is pinned
+  # in backend/eval/phoenix/requirements.txt and serves both containers of
+  # ca-<prefix>-phoenix (Phoenix and its entra-assertion sidecar) and the
+  # edge app ca-<prefix>-phoenix-edge (nginx, Front Door's origin).
+  phoenix:
+    name: Build and deploy Phoenix
+    if: ${{ inputs.phoenix }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'dev' }}
+    env:
+      REPOSITORY: eval/phoenix
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push to ACR
+        run: |
+          az acr build \
+            --registry "${ACR_NAME}" \
+            --image "${REPOSITORY}:${{ github.sha }}" \
+            --image "${REPOSITORY}:latest" \
+            backend/eval/phoenix
+
+      # Skipped while phoenix_enabled is off: the image is then ready for
+      # the first apply, which creates the app with :latest.
+      - name: Deploy to Container Apps
+        run: |
+          app="ca-${NAME_PREFIX}-phoenix"
+          if ! az containerapp show -n "$app" -g "${RESOURCE_GROUP}" --query name -o tsv >/dev/null 2>&1; then
+            echo "::notice::$app does not exist (phoenix_enabled is off): image pushed, nothing rolled out."
+            exit 0
+          fi
+          for container in phoenix entra-assertion; do
+            az containerapp update \
+              --name "$app" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --container-name "$container" \
+              --image "${ACR_NAME}.azurecr.io/${REPOSITORY}:${{ github.sha }}" \
+              --query properties.latestRevisionName -o tsv
+          done
+          # The edge app (Front Door's origin) arrived later: skip it until applied.
+          if ! az containerapp show -n "${app}-edge" -g "${RESOURCE_GROUP}" --query name -o tsv >/dev/null 2>&1; then
+            echo "::notice::${app}-edge does not exist yet (apply pending): not rolled out."
+            exit 0
+          fi
+          az containerapp update \
+            --name "${app}-edge" \
+            --resource-group "${RESOURCE_GROUP}" \
+            --container-name edge \
+            --image "${ACR_NAME}.azurecr.io/${REPOSITORY}:${{ github.sha }}" \
+            --query properties.latestRevisionName -o tsv
 
   # The doc ingestion Function (Flex Consumption). igm_shared and
   # igm_kill_switch are not on an index, so the package is built here, with

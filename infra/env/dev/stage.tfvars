@@ -79,11 +79,16 @@ kill_switch_approvers = ["zach.zhao@atos.net"]
 
 # --- Eval platform (Arize Phoenix; backend/eval/README.md) ---
 # 1. make phoenix-image, then phoenix_enabled = true and apply (Phoenix, its
-#    PostgreSQL store, the evals workbook). Its database is never destroyed.
+#    PostgreSQL store, the evals workbook, its Front Door endpoint). Its
+#    database is never destroyed.
 # 2. make access-plan access-apply with phoenix_members (members.tfvars).
 # 3. make phoenix-ingest-key, then phoenix_export_enabled = true and apply:
 #    the agents export their workflow traces, the curator copies ratings.
-phoenix_enabled        = false
-phoenix_export_enabled = false
-# Who may open the UI (Entra sign-in still required); empty = VNet only.
-phoenix_allowed_ip_ranges = []
+phoenix_enabled        = true
+phoenix_export_enabled = true
+# People open the UI through Front Door with the WAF (terraform output
+# phoenix_url), from any network; only users with a Phoenix role sign in.
+# The subscription may not create PostgreSQL flexible servers in eastus
+# ("Provisioning is restricted in this region", 2026-11-18): the trace store
+# runs in eastus2, reached through a private endpoint in the eastus VNet.
+phoenix_postgres_location = "eastus2"

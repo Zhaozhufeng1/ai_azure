@@ -2,6 +2,12 @@
 #
 #   - Container app ca-<prefix>-phoenix (backend/eval/phoenix): the Phoenix UI,
 #     its REST API and OTLP ingestion. One replica (Phoenix is not clustered).
+#     Internal ingress only: the agents and the curator reach it inside the
+#     Container Apps environment.
+#   - People (and the eval runner) reach it through Front Door with the WAF:
+#     endpoint afd-<prefix>-phoenix -> container app ca-<prefix>-phoenix-edge
+#     (nginx, same image), which accepts only requests carrying this Front
+#     Door profile's X-Azure-FDID and forwards them to Phoenix.
 #     Sign-in with Entra ID only (no local passwords), as an app registration
 #     with three app roles (Phoenix.Admin / Member / Viewer, assigned to
 #     people by infra/access). Secretless: a sidecar writes the app's managed
@@ -35,7 +41,6 @@ variable "resource_group_name" { type = string }
 variable "tags" { type = map(string) }
 variable "aca_environment_id" { type = string }
 variable "aca_env_default_domain" { type = string }
-variable "aca_subnet_cidrs" { type = list(string) }
 variable "acr_id" { type = string }
 variable "acr_login_server" { type = string }
 variable "vnet_id" { type = string }
@@ -50,15 +55,24 @@ variable "image" {
   default     = "crigmpilot.azurecr.io/eval/phoenix:latest"
 }
 
-variable "allowed_ip_ranges" {
-  description = "CIDRs that may open the Phoenix UI. Empty: internal ingress only (reachable from the VNet)."
-  type        = list(string)
-  default     = []
+# Front Door (modules/waf): Phoenix gets its own endpoint in the profile. The
+# WAF policy can be attached to a profile once, so modules/waf adds this
+# endpoint to the chatbot's security policy (output frontdoor_endpoint_id).
+variable "frontdoor_profile_id" { type = string }
+variable "frontdoor_profile_guid" {
+  description = "The profile's ID as Front Door sends it in X-Azure-FDID (resource_guid)."
+  type        = string
 }
 
 variable "postgres_sku" {
   type    = string
   default = "B_Standard_B2ms"
+}
+
+variable "postgres_location" {
+  description = "Region of the PostgreSQL server; empty = location. For a subscription that may not create flexible servers in location: its private endpoint stays in the VNet's region."
+  type        = string
+  default     = ""
 }
 
 variable "postgres_storage_mb" {
@@ -93,15 +107,19 @@ variable "storage_alert_percent" {
 data "azurerm_client_config" "current" {}
 
 locals {
-  app_name = "ca-${var.name_prefix}-phoenix"
-  external = length(var.allowed_ip_ranges) > 0
-  # Container Apps FQDNs: <app>.<env domain>, or <app>.internal.<env domain>.
-  fqdn     = local.external ? "${local.app_name}.${var.aca_env_default_domain}" : "${local.app_name}.internal.${var.aca_env_default_domain}"
-  url      = "https://${local.fqdn}"
-  tenant   = data.azurerm_client_config.current.tenant_id
-  db_name  = "phoenix"
-  idp      = "ENTRA" # PHOENIX_OAUTH2_<IDP>_*; the callback is /oauth2/entra/tokens
-  callback = "${local.url}/oauth2/entra/tokens"
+  app_name  = "ca-${var.name_prefix}-phoenix"
+  edge_name = "ca-${var.name_prefix}-phoenix-edge"
+  # Container Apps FQDNs: <app>.internal.<env domain> (internal ingress), or
+  # <app>.<env domain> (external).
+  internal_fqdn = "${local.app_name}.internal.${var.aca_env_default_domain}"
+  internal_url  = "https://${local.internal_fqdn}"
+  edge_fqdn     = "${local.edge_name}.${var.aca_env_default_domain}"
+  # What people open; Phoenix's root URL (sign-in redirects, links).
+  public_url = "https://${azurerm_cdn_frontdoor_endpoint.phoenix.host_name}"
+  tenant     = data.azurerm_client_config.current.tenant_id
+  db_name    = "phoenix"
+  idp        = "ENTRA" # PHOENIX_OAUTH2_<IDP>_*; the callback is /oauth2/entra/tokens
+  callback   = "${local.public_url}/oauth2/entra/tokens"
   # Phoenix role from the Entra app roles in the ID token; nobody else signs in
   # (ROLE_ATTRIBUTE_STRICT, and the service principal requires an assignment).
   role_expression = join(" || ", [
@@ -212,7 +230,7 @@ resource "random_password" "admin_secret" {
 
 resource "azurerm_postgresql_flexible_server" "phoenix" {
   name                          = "psql-${var.name_prefix}-phoenix"
-  location                      = var.location
+  location                      = coalesce(var.postgres_location, var.location)
   resource_group_name           = var.resource_group_name
   version                       = "16"
   sku_name                      = var.postgres_sku
@@ -344,6 +362,14 @@ resource "azurerm_container_app" "phoenix" {
         path = local.assertion_dir
       }
 
+      # Listen on every interface: Phoenix defaults to 127.0.0.1, which the
+      # probes (inside the container) reach but the ingress does not (503,
+      # "connection refused").
+      env {
+        name  = "PHOENIX_HOST"
+        value = "0.0.0.0"
+      }
+
       # --- Storage: PostgreSQL with the managed identity (no password) ---
       env {
         name  = "AZURE_CLIENT_ID"
@@ -393,8 +419,9 @@ resource "azurerm_container_app" "phoenix" {
         secret_name = "phoenix-admin-secret"
       }
       env {
+        # The Front Door URL: requests arrive through the edge app.
         name  = "PHOENIX_ROOT_URL"
-        value = local.url
+        value = local.public_url
       }
       env {
         name  = "PHOENIX_USE_SECURE_COOKIES"
@@ -471,12 +498,13 @@ resource "azurerm_container_app" "phoenix" {
       }
 
       startup_probe {
-        # The first start migrates the database schema.
+        # The first start migrates the database schema: up to 5 minutes
+        # (10 checks, 30 s apart; azurerm allows at most 10).
         transport               = "HTTP"
         port                    = 6006
         path                    = "/healthz"
-        interval_seconds        = 10
-        failure_count_threshold = 30
+        interval_seconds        = 30
+        failure_count_threshold = 10
       }
       liveness_probe {
         transport = "HTTP"
@@ -509,24 +537,14 @@ resource "azurerm_container_app" "phoenix" {
   }
 
   ingress {
-    # People open the UI from var.allowed_ip_ranges (Entra sign-in still
-    # required); the agents and the curator export from the environment's
-    # subnet. Without allowed ranges, the ingress is internal only.
-    external_enabled = local.external
+    # Internal only: the agents and the curator inside the environment, and
+    # people through Front Door and the edge app.
+    external_enabled = false
     target_port      = 6006
     transport        = "auto"
     traffic_weight {
       latest_revision = true
       percentage      = 100
-    }
-
-    dynamic "ip_security_restriction" {
-      for_each = local.external ? concat(var.allowed_ip_ranges, var.aca_subnet_cidrs) : []
-      content {
-        name             = "allow-${replace(replace(ip_security_restriction.value, ".", "-"), "/", "_")}"
-        action           = "Allow"
-        ip_address_range = ip_security_restriction.value
-      }
     }
   }
 
@@ -537,11 +555,139 @@ resource "azurerm_container_app" "phoenix" {
     azurerm_private_endpoint.postgres,
   ]
 
-  # deploy.yml rolls both containers to the commit's image; Terraform keeps
-  # :latest only for the first deploy.
+  # deploy.yml (phoenix: CD runs it when backend/eval/phoenix changes) or make
+  # phoenix-rollout rolls both containers to a new image; Terraform sets
+  # :latest only when it creates the app.
   lifecycle {
     ignore_changes = [template[0].container[0].image, template[0].container[1].image]
   }
+}
+
+# --- Edge: Front Door's origin (nginx, backend/eval/phoenix/edge) ---
+# The only external way in. Front Door sets X-Azure-FDID to its profile's ID
+# (overwriting what a client sent); the edge refuses anything else with 403,
+# so the app's public address is useless without Front Door and its WAF.
+
+resource "azurerm_container_app" "edge" {
+  name                         = local.edge_name
+  container_app_environment_id = var.aca_environment_id
+  resource_group_name          = var.resource_group_name
+  revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
+  tags                         = var.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [azurerm_user_assigned_identity.phoenix.id]
+  }
+
+  registry {
+    server   = var.acr_login_server
+    identity = azurerm_user_assigned_identity.phoenix.id
+  }
+
+  template {
+    min_replicas = 1
+    max_replicas = 2
+
+    container {
+      name    = "edge"
+      image   = var.image
+      cpu     = 0.25
+      memory  = "0.5Gi"
+      command = ["sh", "/app/edge/start.sh"]
+
+      env {
+        name  = "UPSTREAM_HOST"
+        value = local.internal_fqdn
+      }
+      env {
+        name  = "FRONT_DOOR_ID"
+        value = var.frontdoor_profile_guid
+      }
+
+      liveness_probe {
+        transport = "HTTP"
+        port      = 8080
+        path      = "/edge-healthz"
+      }
+    }
+  }
+
+  ingress {
+    external_enabled = true
+    target_port      = 8080
+    transport        = "auto"
+    traffic_weight {
+      latest_revision = true
+      percentage      = 100
+    }
+  }
+
+  depends_on = [azurerm_role_assignment.phoenix_pull]
+
+  # Rolled with the Phoenix containers (deploy.yml phoenix, make phoenix-rollout).
+  lifecycle {
+    ignore_changes = [template[0].container[0].image]
+  }
+}
+
+# --- Front Door: endpoint afd-<prefix>-phoenix under the WAF ---
+
+resource "azurerm_cdn_frontdoor_endpoint" "phoenix" {
+  name                     = "afd-${var.name_prefix}-phoenix"
+  cdn_frontdoor_profile_id = var.frontdoor_profile_id
+  tags                     = var.tags
+}
+
+resource "azurerm_cdn_frontdoor_origin_group" "phoenix" {
+  name                     = "afd-${var.name_prefix}-phoenix-origin"
+  cdn_frontdoor_profile_id = var.frontdoor_profile_id
+  session_affinity_enabled = false
+
+  health_probe {
+    interval_in_seconds = 120
+    path                = "/edge-healthz"
+    protocol            = "Https"
+    request_type        = "HEAD"
+  }
+
+  load_balancing {
+    sample_size                 = 4
+    successful_samples_required = 3
+  }
+}
+
+resource "azurerm_cdn_frontdoor_origin" "phoenix" {
+  name                           = "afd-${var.name_prefix}-phoenix-origin"
+  cdn_frontdoor_origin_group_id  = azurerm_cdn_frontdoor_origin_group.phoenix.id
+  enabled                        = true
+  host_name                      = local.edge_fqdn
+  http_port                      = 80
+  https_port                     = 443
+  origin_host_header             = local.edge_fqdn
+  priority                       = 1
+  weight                         = 1000
+  certificate_name_check_enabled = true
+
+  depends_on = [azurerm_container_app.edge]
+}
+
+# Everything to Phoenix, nothing cached (no cache block).
+resource "azurerm_cdn_frontdoor_route" "phoenix" {
+  name                          = "afd-${var.name_prefix}-phoenix-route"
+  cdn_frontdoor_endpoint_id     = azurerm_cdn_frontdoor_endpoint.phoenix.id
+  cdn_frontdoor_origin_group_id = azurerm_cdn_frontdoor_origin_group.phoenix.id
+  cdn_frontdoor_origin_ids      = [azurerm_cdn_frontdoor_origin.phoenix.id]
+  cdn_frontdoor_rule_set_ids    = []
+  enabled                       = true
+
+  forwarding_protocol    = "HttpsOnly"
+  https_redirect_enabled = true
+  patterns_to_match      = ["/*"]
+  supported_protocols    = ["Http", "Https"]
+
+  link_to_default_domain = true
 }
 
 # --- Storage alert (auto-grow raises the disk; this says it is happening) ---
@@ -631,7 +777,7 @@ resource "azurerm_application_insights_workbook" "evals" {
       [{
         type    = 1
         name    = "header"
-        content = { json = "## IGM agent evals\nRelease experiment scores, online eval scores on production turns, and user ratings. Traces, examples and explanations: [Phoenix](${local.url})." }
+        content = { json = "## IGM agent evals\nRelease experiment scores, online eval scores on production turns, and user ratings. Traces, examples and explanations: [Phoenix](${local.public_url})." }
       }],
       [for i, p in local.workbook_panels : {
         type = 3
@@ -655,8 +801,20 @@ resource "azurerm_application_insights_workbook" "evals" {
   tags = var.tags
 }
 
-output "url" { value = local.url }
+output "url" {
+  description = "What people and the eval runner open: the Front Door endpoint."
+  value       = local.public_url
+}
+output "internal_url" {
+  description = "Phoenix's internal ingress: the agents' exporter and the curator."
+  value       = local.internal_url
+}
 output "app_name" { value = local.app_name }
+output "edge_app_name" { value = local.edge_name }
+output "frontdoor_endpoint_id" {
+  description = "Phoenix's Front Door endpoint: modules/waf puts it under the WAF policy."
+  value       = azurerm_cdn_frontdoor_endpoint.phoenix.id
+}
 output "principal_id" { value = azurerm_user_assigned_identity.phoenix.principal_id }
 output "postgres_server_name" { value = azurerm_postgresql_flexible_server.phoenix.name }
 output "workbook_id" { value = azurerm_application_insights_workbook.evals.id }
