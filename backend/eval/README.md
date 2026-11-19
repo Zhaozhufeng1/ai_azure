@@ -9,7 +9,7 @@ On top of those traces, it provides:
 
 | | Where |
 |---|---|
-| Trace browsing, annotation, datasets, experiments | Phoenix UI (`terraform output phoenix_url`) |
+| Trace browsing, annotation, datasets, experiments | Phoenix UI (`terraform output phoenix_url`: Front Door with the WAF) |
 | User thumbs up/down on each turn | Phoenix trace annotation `user_feedback` (curator step 7, `phoenix_feedback.py`) |
 | Release regression gates | `make eval-experiment` (golden dataset → agents → evaluators) |
 | LLM-judged production turns | `make eval-annotate` (span annotations `helpfulness`, `groundedness`) |
@@ -21,6 +21,14 @@ On top of those traces, it provides:
    │                        │                                              ▲   ▲        experiments, judges)
    │                        └──(no content attributes)──▶ App Insights     │   │
    └─ ratings ─▶ feedback table ─▶ curator (step 6: trace ID, step 7) ─────┘   └── people (Entra sign-in)
+```
+
+How it is reached:
+
+```
+ people, igm-eval ──▶ Front Door + WAF (afd-<prefix>-phoenix) ──▶ ca-<prefix>-phoenix-edge ──▶ ca-<prefix>-phoenix
+                                                                   (nginx: X-Azure-FDID only)    (internal ingress)
+ agents, curator ─────────────── inside the Container Apps environment ─────────────────────────────▲
 ```
 
 ## Data rules
@@ -74,15 +82,14 @@ supervisor                    AGENT  root (the inbox task; HTTP parent dropped)
 1. Push the image: `make phoenix-image`, or run `deploy.yml` by hand with
    only `phoenix` ticked (it skips the rollout while the app doesn't exist).
    Then set `phoenix_enabled = true` in
-   `infra/env/<stage>/stage.tfvars` (and optionally `phoenix_allowed_ip_ranges`),
-   then run `make tf-plan tf-apply`. Phoenix starts empty and migrates its
-   database on first start.
+   `infra/env/<stage>/stage.tfvars`, then run `make tf-plan tf-apply`. Phoenix
+   starts empty and migrates its database on first start. People open it
+   through Front Door (`terraform output phoenix_url`), from any network.
 2. Add `phoenix_members` to `members.tfvars` (see `members.tfvars.example`) and
    run `make access-plan access-apply`. This also gives operators Key Vault
    Secrets Officer for the next step.
 3. `make phoenix-ingest-key`: Phoenix mints a system API key, which is stored in
-   Key Vault as `phoenix-ingest-key`. Your IP must be in
-   `phoenix_allowed_ip_ranges`, or you must be on the VNet.
+   Key Vault as `phoenix-ingest-key` (through Front Door, from any network).
 4. Set `phoenix_export_enabled = true` and apply. The agents and the curator now
    read the key from Key Vault. Agents export immediately; ratings follow on the
    next curator run.
@@ -166,6 +173,6 @@ backend/shared/igm_shared/eval_tracing.py   span marking, redacting exporter, Ap
 backend/audit_envelope/curator/phoenix_feedback.py   ratings → Phoenix annotations (curator step 7)
 backend/eval/igm_eval/                      the runner (datasets, experiments, judges, online evals, report)
 backend/eval/datasets/golden.jsonl          starter golden set (sample HR documents)
-backend/eval/phoenix/                       Phoenix image + Entra assertion sidecar
-infra/modules/phoenix/                      Phoenix app, PostgreSQL, Entra app, alert, workbook
+backend/eval/phoenix/                       Phoenix image + Entra assertion sidecar + edge (nginx, edge/)
+infra/modules/phoenix/                      Phoenix and edge apps, Front Door endpoint, PostgreSQL, Entra app, alert, workbook
 ```

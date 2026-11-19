@@ -233,6 +233,8 @@ min-replicas: ## Keep 1 replica of each specialist (they pull from Service Bus; 
 PHOENIX_DIR = $(BACKEND)/eval/phoenix
 PHOENIX_REPO = eval/phoenix
 PHOENIX_APP = ca-$(NAME_PREFIX)-phoenix
+# Front Door's origin for Phoenix (nginx in the same image, edge/).
+PHOENIX_EDGE_APP = ca-$(NAME_PREFIX)-phoenix-edge
 EVAL_DATASET ?= golden
 EVAL_FILE ?= $(BACKEND)/eval/datasets/golden.jsonl
 # Settings for the eval runner, from terraform outputs unless already set.
@@ -254,20 +256,24 @@ phoenix-image: ## Build + push the Phoenix image in ACR (tags TAG and git SHA)
 		$(PHOENIX_DIR)
 
 .PHONY: phoenix-rollout
-phoenix-rollout: ## Roll Phoenix (and its sign-in sidecar) to REGISTRY/eval/phoenix:TAG
+phoenix-rollout: ## Roll Phoenix, its sign-in sidecar and its edge app to REGISTRY/eval/phoenix:TAG
 	for c in phoenix entra-assertion; do \
 		az containerapp update -n "$(PHOENIX_APP)" -g $(RESOURCE_GROUP) \
 			--container-name "$$c" \
 			--image "$(REGISTRY)/$(PHOENIX_REPO):$(TAG)" \
 			--query properties.latestRevisionName -o tsv || exit 1; \
 	done
+	az containerapp update -n "$(PHOENIX_EDGE_APP)" -g $(RESOURCE_GROUP) \
+		--container-name edge \
+		--image "$(REGISTRY)/$(PHOENIX_REPO):$(TAG)" \
+		--query properties.latestRevisionName -o tsv
 
 .PHONY: phoenix-ingest-key
 # Phoenix mints its API keys itself, so Terraform cannot: this creates a
 # system key with Phoenix's admin secret and stores it in Key Vault, where the
 # agents and the curator read it (phoenix_export_enabled). Run once, and to
 # rotate (the apps pick up the new version within 30 minutes). Needs az login
-# as an operator (Key Vault Secrets Officer) and network access to Phoenix.
+# as an operator (Key Vault Secrets Officer); goes through Front Door.
 phoenix-ingest-key: ## Mint the agents' Phoenix system API key and store it in Key Vault
 	@set -euo pipefail; \
 	url="$$($(TF_OUT) phoenix_url)"; \

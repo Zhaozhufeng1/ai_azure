@@ -373,12 +373,6 @@ variable "phoenix_image" {
   default     = "crigmpilot.azurecr.io/eval/phoenix:latest"
 }
 
-variable "phoenix_allowed_ip_ranges" {
-  type        = list(string)
-  description = "CIDRs that may open the Phoenix UI (Entra sign-in still required). Empty: internal ingress only."
-  default     = []
-}
-
 variable "phoenix_project_name" {
   type        = string
   description = "Phoenix project the agents' traces go to."
@@ -389,4 +383,10 @@ variable "phoenix_postgres_sku" {
   type        = string
   description = "PostgreSQL flexible server SKU of the trace store."
   default     = "B_Standard_B2ms"
+}
+
+variable "phoenix_postgres_location" {
+  type        = string
+  description = "Region of the trace store's PostgreSQL server; empty = location. Its private endpoint stays in the VNet. Check with az postgres flexible-server list-skus -l <region> (reason must be empty). Cannot be changed after creation (prevent_destroy)."
+  default     = ""
 }

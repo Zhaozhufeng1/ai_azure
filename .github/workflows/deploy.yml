@@ -15,8 +15,8 @@ name: Deploy to ACA
 #   ingest     rebuild the search index with ingest_local.py (waits for the
 #              agents only if they run)
 #   phoenix    build the eval platform's Phoenix image (backend/eval/phoenix)
-#              and, if Phoenix is deployed (phoenix_enabled), roll both its
-#              containers to it. Phoenix migrates its database on start and
+#              and, if Phoenix is deployed (phoenix_enabled), roll its two
+#              containers and its edge app (Front Door's origin) to it. Phoenix migrates its database on start and
 #              never back: read the release notes before changing the pin.
 #              First time: run this before applying phoenix_enabled = true,
 #              so the image exists (the rollout is then skipped).
@@ -188,7 +188,8 @@ jobs:
 
   # The eval platform's Phoenix (infra/modules/phoenix): its image is pinned
   # in backend/eval/phoenix/requirements.txt and serves both containers of
-  # ca-<prefix>-phoenix (Phoenix and its entra-assertion sidecar).
+  # ca-<prefix>-phoenix (Phoenix and its entra-assertion sidecar) and the
+  # edge app ca-<prefix>-phoenix-edge (nginx, Front Door's origin).
   phoenix:
     name: Build and deploy Phoenix
     if: ${{ inputs.phoenix }}
@@ -231,6 +232,17 @@ jobs:
               --image "${ACR_NAME}.azurecr.io/${REPOSITORY}:${{ github.sha }}" \
               --query properties.latestRevisionName -o tsv
           done
+          # The edge app (Front Door's origin) arrived later: skip it until applied.
+          if ! az containerapp show -n "${app}-edge" -g "${RESOURCE_GROUP}" --query name -o tsv >/dev/null 2>&1; then
+            echo "::notice::${app}-edge does not exist yet (apply pending): not rolled out."
+            exit 0
+          fi
+          az containerapp update \
+            --name "${app}-edge" \
+            --resource-group "${RESOURCE_GROUP}" \
+            --container-name edge \
+            --image "${ACR_NAME}.azurecr.io/${REPOSITORY}:${{ github.sha }}" \
+            --query properties.latestRevisionName -o tsv
 
   # The doc ingestion Function (Flex Consumption). igm_shared and
   # igm_kill_switch are not on an index, so the package is built here, with

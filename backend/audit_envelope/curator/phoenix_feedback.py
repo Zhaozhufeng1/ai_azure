@@ -18,8 +18,10 @@ keeps every trace and annotation (no retention policy).
 
 Settings (environment; the step is skipped without PHOENIX_URL, or while the
 key is still Terraform's placeholder):
-    PHOENIX_URL      Phoenix base URL
-    PHOENIX_API_KEY  a Phoenix system API key (make phoenix-ingest-key)
+    PHOENIX_URL         Phoenix base URL for the API (its internal ingress)
+    PHOENIX_PUBLIC_URL  what people open (Front Door), for phoenix_trace_url;
+                        PHOENIX_URL when unset
+    PHOENIX_API_KEY     a Phoenix system API key (make phoenix-ingest-key)
     and the feedback table and container of feedback_traces.py
 """
 
@@ -52,6 +54,11 @@ class TraceNotFound(Exception):
 def user_identifier(oid: str) -> str:
     """One annotation per user, without the user's object ID."""
     return "user:" + hashlib.sha256(oid.encode()).hexdigest()[:16]
+
+
+def link_base(phoenix_url: str) -> str:
+    """Where people open Phoenix (PHOENIX_PUBLIC_URL, Front Door), else the API's URL."""
+    return os.environ.get("PHOENIX_PUBLIC_URL", "").strip() or phoenix_url
 
 
 def trace_url(phoenix_url: str, trace_id: str) -> str:
@@ -182,4 +189,11 @@ def run_from_environment(now: datetime) -> dict[str, int] | None:
     def update_row(update: dict[str, Any]) -> None:
         table.update_entity(update, mode=UpdateMode.MERGE)
 
-    return run(rows, _annotator(phoenix_url, api_key), update_row, read_trace_id, phoenix_url, now)
+    return run(
+        rows,
+        _annotator(phoenix_url, api_key),
+        update_row,
+        read_trace_id,
+        link_base(phoenix_url),
+        now,
+    )

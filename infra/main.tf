@@ -418,8 +418,9 @@ module "audit_envelope" {
   state_blob_endpoint     = module.core.state_blob_endpoint
   feedback_table_name     = module.core.feedback_table_name
   feedback_container_name = module.core.feedback_container_name
-  # Turn links to Phoenix traces; ratings copied to Phoenix (curator step 6).
+  # Turn links to Phoenix traces; ratings copied to Phoenix (curator step 7).
   phoenix_url            = local.phoenix_url
+  phoenix_public_url     = local.phoenix_public_url
   phoenix_api_key_secret = local.phoenix_api_key_secret
   key_vault_id           = module.core.key_vault_id
   key_vault_uri          = module.core.key_vault_url
@@ -435,7 +436,9 @@ module "waf" {
   apim_gateway_url    = module.apim.gateway_url
   frontend_web_host   = trimsuffix(replace(module.core.frontend_storage_primary_web_endpoint, "https://", ""), "/")
   log_analytics_id    = module.core.log_analytics_id
-  tags                = var.tags
+  # Phoenix's endpoint under the same WAF policy.
+  extra_waf_domain_ids = var.phoenix_enabled ? [module.phoenix[0].frontdoor_endpoint_id] : []
+  tags                 = var.tags
 }
 
 # Eval platform: Arize Phoenix with its own store of agent workflow traces
@@ -443,7 +446,10 @@ module "waf" {
 # phoenix_enabled deploys it; after `make phoenix-ingest-key` stored the
 # agents' key in Key Vault, phoenix_export_enabled turns the export on.
 locals {
-  phoenix_url = var.phoenix_enabled ? module.phoenix[0].url : ""
+  # Inside the environment (the agents' exporter, the curator's API calls)...
+  phoenix_url = var.phoenix_enabled ? module.phoenix[0].internal_url : ""
+  # ...and what people open (Front Door): links in KQL, ratings, outputs.
+  phoenix_public_url = var.phoenix_enabled ? module.phoenix[0].url : ""
   # The Key Vault secret `make phoenix-ingest-key` writes.
   phoenix_api_key_secret = var.phoenix_enabled && var.phoenix_export_enabled ? "phoenix-ingest-key" : ""
 }
@@ -458,7 +464,6 @@ module "phoenix" {
   tags                        = var.tags
   aca_environment_id          = module.container_apps.aca_environment_id
   aca_env_default_domain      = module.container_apps.aca_env_default_domain
-  aca_subnet_cidrs            = module.network.subnet_container_apps_cidrs
   acr_id                      = module.core.acr_id
   acr_login_server            = module.core.acr_login_server
   vnet_id                     = module.network.vnet_id
@@ -467,6 +472,8 @@ module "phoenix" {
   action_group_id             = module.monitoring.action_group_id
   entra_owner_ids             = var.entra_owner_ids
   image                       = var.phoenix_image
-  allowed_ip_ranges           = var.phoenix_allowed_ip_ranges
+  frontdoor_profile_id        = module.waf.frontdoor_profile_id
+  frontdoor_profile_guid      = module.waf.frontdoor_profile_guid
   postgres_sku                = var.phoenix_postgres_sku
+  postgres_location           = var.phoenix_postgres_location
 }

@@ -52,7 +52,13 @@ variable "feedback_container_name" { type = string }
 # Eval platform (infra/modules/phoenix): the KQL functions link each turn to
 # its trace (PhoenixTraceUrl), and the curator copies the ratings to it
 # (phoenix_feedback.py) with the Phoenix key from Key Vault. "" turns each off.
+# phoenix_url: Phoenix's internal ingress (the curator's API calls);
+# phoenix_public_url: the Front Door URL people open (links).
 variable "phoenix_url" {
+  type    = string
+  default = ""
+}
+variable "phoenix_public_url" {
   type    = string
   default = ""
 }
@@ -253,7 +259,7 @@ resource "azurerm_log_analytics_saved_search" "turn_envelope" {
   category                   = "IGM Audit"
   display_name               = "Turn envelopes, stored (latest per turn)"
   function_alias             = "IgmTurnEnvelope"
-  query                      = templatefile("${path.module}/kql/turn_envelope_latest.kql", { phoenix_url = var.phoenix_url })
+  query                      = templatefile("${path.module}/kql/turn_envelope_latest.kql", { phoenix_url = var.phoenix_public_url })
   depends_on                 = [azapi_resource.envelope_table]
 }
 
@@ -264,7 +270,7 @@ resource "azurerm_log_analytics_saved_search" "turn_timeline" {
   display_name               = "Turn timeline (live, one turn)"
   function_alias             = "IgmTurnTimeline"
   function_parameters        = ["turn_id:string", "lookback:timespan=1d"]
-  query                      = templatefile("${path.module}/kql/turn_timeline.kql", { phoenix_url = var.phoenix_url })
+  query                      = templatefile("${path.module}/kql/turn_timeline.kql", { phoenix_url = var.phoenix_public_url })
 }
 
 resource "azurerm_log_analytics_saved_search" "recent_turns" {
@@ -274,7 +280,7 @@ resource "azurerm_log_analytics_saved_search" "recent_turns" {
   display_name               = "Recent turns with their prompts (live)"
   function_alias             = "IgmRecentTurns"
   function_parameters        = ["caller_oid:string", "lookback:timespan=3h"]
-  query                      = templatefile("${path.module}/kql/turn_recent.kql", { phoenix_url = var.phoenix_url })
+  query                      = templatefile("${path.module}/kql/turn_recent.kql", { phoenix_url = var.phoenix_public_url })
 }
 
 # Shows under Sentinel > Hunting.
@@ -432,12 +438,20 @@ resource "azurerm_container_app_job" "curator" {
         name  = "FEEDBACK_CONTAINER"
         value = var.feedback_container_name
       }
-      # Ratings to the eval platform (step 6).
+      # Ratings to the eval platform (step 7): the API inside the environment,
+      # the links on the rating rows to what people open.
       dynamic "env" {
         for_each = local.phoenix_sync ? ["PHOENIX_URL"] : []
         content {
           name  = env.value
           value = var.phoenix_url
+        }
+      }
+      dynamic "env" {
+        for_each = local.phoenix_sync && var.phoenix_public_url != "" ? ["PHOENIX_PUBLIC_URL"] : []
+        content {
+          name  = env.value
+          value = var.phoenix_public_url
         }
       }
       dynamic "env" {

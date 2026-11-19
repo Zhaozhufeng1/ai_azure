@@ -111,10 +111,9 @@ happy to show. Otherwise, open traces from their direct links instead of the lis
 - The eval platform is rolled out in dev, steps 1–5 of
   [Rollout](../../backend/eval/README.md#rollout-per-stage) (`phoenix_enabled` and
   `phoenix_export_enabled` applied, ingest key stored, `golden` dataset uploaded).
-- **Phoenix is reachable from the demo venue.** Its ingress only accepts the IP ranges in
-  `phoenix_allowed_ip_ranges` (`infra/env/dev/stage.tfvars`). At a client site, find out the
-  outgoing IP of the network you will use (or use your own hotspot), add it, and apply
-  **the day before**. Check from that network that the Phoenix URL opens.
+- **Phoenix opens from the demo venue.** It is served through Front Door from any network
+  (`terraform output phoenix_url`), so nothing needs adding for the venue. Some guest
+  networks block unknown sites: check from the venue's network, or bring a hotspot.
 - Accounts:
   - **Presenter:** `Phoenix.Member` or `Phoenix.Admin` in `phoenix_members`
     (`make access-apply`), to edit dataset examples. `Phoenix.Viewer` is enough to only show.
@@ -406,8 +405,6 @@ access is limited to people allowed to read those documents.
   them apart, and filtering by label keeps them out of reports.
 - Delete the demo chats from the chatbot's sidebar if the demo account is used for other
   work. This only removes them from the chat history; the traces stay.
-- If you added the venue's IP to `phoenix_allowed_ip_ranges` for the demo only, remove it
-  and apply.
 - Record the run in [`test-plan.md`](../../test-plan.md). No Azure run of the eval platform is
   recorded yet, so this demo provides the first evidence. Record:
 
@@ -423,7 +420,7 @@ access is limited to people allowed to read those documents.
 
 | Symptom | Do |
 | --- | --- |
-| The Phoenix URL doesn't open at the venue | The network's IP isn't in `phoenix_allowed_ip_ranges`. Switch to a hotspot whose IP you added, or present the Phoenix acts from screenshots taken in rehearsal |
+| The Phoenix URL doesn't open at the venue | The venue's network blocks it: switch to a hotspot, or present the Phoenix acts from screenshots taken in rehearsal. A 403 from the edge means the request did not come through Front Door: use the `phoenix_url` output, not the container app's address |
 | Phoenix sign-in is refused | The account has no `Phoenix.*` role: add it to `phoenix_members`, then `make access-apply`. Admin consent may be needed once on the `igmpilot-phoenix` app registration |
 | The live question's trace isn't in Phoenix | Refresh after 30 s. If it's still missing, check the time filter. Then show the T-45 seed trace instead, and afterwards check that the agents' `PHOENIX_API_KEY` secret resolves (Container App → Secrets) |
 | The trace shows only `supervisor` | A specialist runs an image without the trace marking. Show the day-before trace, and run `make acr-build rollout` after the demo |

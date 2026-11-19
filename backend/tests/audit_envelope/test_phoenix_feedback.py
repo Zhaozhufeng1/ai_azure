@@ -1,4 +1,4 @@
-"""Curator step 6: copy the ratings to Phoenix as trace annotations."""
+"""Curator step 7: copy the ratings to Phoenix as trace annotations."""
 
 from __future__ import annotations
 
@@ -132,6 +132,15 @@ def test_skipped_without_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PHOENIX_URL")
     monkeypatch.setenv("PHOENIX_API_KEY", "key")
     assert pf.run_from_environment(NOW) is None
+
+
+def test_links_use_the_public_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The API is Phoenix's internal ingress; people open it through Front Door."""
+    monkeypatch.delenv("PHOENIX_PUBLIC_URL", raising=False)
+    assert pf.link_base("https://phoenix.internal.example") == "https://phoenix.internal.example"
+    monkeypatch.setenv("PHOENIX_PUBLIC_URL", PHOENIX)
+    assert pf.link_base("https://phoenix.internal.example") == PHOENIX
+    assert pf.trace_url(pf.link_base("x"), TRACE) == f"{PHOENIX}/redirects/traces/{TRACE}"
 
 
 def test_envelope_step_keeps_the_trace_id() -> None:

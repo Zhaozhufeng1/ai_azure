@@ -907,8 +907,19 @@ Deployed when `phoenix_enabled` is set (`count`). It contains:
 - **Container app** `ca-<prefix>-phoenix`: one replica, on port 6006, from the image
   `eval/phoenix` (pinned Phoenix, rolled out by `deploy.yml` with `phoenix`, which CD sets only
   when `backend/eval/phoenix/` changed, or by `make phoenix-rollout`; not by `make rollout`).
-  - Ingress is external only with `phoenix_allowed_ip_ranges` (plus the Container Apps subnet);
-    otherwise it is internal.
+  - Ingress is internal only: the agents' exporter and the curator call it inside the
+    environment (`internal_url`).
+- **Front Door** (in the `waf` module's profile, under the same WAF policy as the chatbot):
+  endpoint `afd-<prefix>-phoenix` → container app `ca-<prefix>-phoenix-edge`, nginx from the same
+  image (`backend/eval/phoenix/edge/`), which forwards to Phoenix's internal ingress.
+  - The edge app answers only requests whose `X-Azure-FDID` is this profile's ID (Front Door
+    sets it and overwrites what a client sent); anything else gets 403. Its own address is
+    public but useless without Front Door.
+  - `terraform output phoenix_url` is the Front Door URL: `PHOENIX_ROOT_URL`, the sign-in
+    redirect URI, the workbook link and the `PhoenixTraceUrl` links all use it. People open it
+    from any network; only users with a Phoenix role sign in.
+  - The WAF policy is Front Door Standard: no managed rule sets (they need Premium), so it adds
+    only what custom rules are added to it.
   - Sign-in is Entra ID only, through app registration `<prefix>-phoenix` with app roles
     `Phoenix.Admin`, `Phoenix.Member` and `Phoenix.Viewer`. People are assigned in
     `infra/access` (`phoenix_members`), and the role is enforced strictly.
@@ -920,7 +931,9 @@ Deployed when `phoenix_enabled` is set (`count`). It contains:
     assistant, sandboxes, the OAuth authorization server and telemetry.
 - **PostgreSQL flexible server** `psql-<prefix>-phoenix` (v16): Entra auth only (Phoenix's
   managed identity is its admin), no public access (private endpoint plus the zone
-  `privatelink.postgres.database.azure.com`), storage auto-grow, 35-day backups.
+  `privatelink.postgres.database.azure.com`), storage auto-grow, 35-day backups. The server can
+  run in another region than the rest (`phoenix_postgres_location`, `eastus2` in dev, where the
+  subscription may not create flexible servers in `eastus`); its private endpoint stays in the VNet.
   `prevent_destroy` is set on the server and its database, because traces are kept forever
   (`PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=0`).
 - **Alert** `alert-<prefix>-phoenix-storage` at 80% storage use, sent to the monitoring action

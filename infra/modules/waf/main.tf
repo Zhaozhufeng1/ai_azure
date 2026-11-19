@@ -5,6 +5,12 @@ variable "apim_gateway_url" { type = string }
 # Static website host of the frontend storage account (e.g. x.z13.web.core.windows.net).
 variable "frontend_web_host" { type = string }
 variable "log_analytics_id" { type = string }
+# More Front Door endpoints of the profile under the WAF policy (Phoenix's):
+# a policy can be attached to a profile only once, so they share this one.
+variable "extra_waf_domain_ids" {
+  type    = list(string)
+  default = []
+}
 variable "tags" { type = map(string) }
 
 # WAF policy for Azure Front Door.
@@ -149,6 +155,12 @@ resource "azurerm_cdn_frontdoor_security_policy" "waf" {
         domain {
           cdn_frontdoor_domain_id = azurerm_cdn_frontdoor_endpoint.afd.id
         }
+        dynamic "domain" {
+          for_each = var.extra_waf_domain_ids
+          content {
+            cdn_frontdoor_domain_id = domain.value
+          }
+        }
         patterns_to_match = ["/*"]
       }
     }
@@ -181,6 +193,11 @@ output "frontdoor_endpoint" {
 
 output "frontdoor_profile_id" {
   value = azurerm_cdn_frontdoor_profile.afd.id
+}
+
+# What Front Door sends in X-Azure-FDID: origins check it to accept only this profile.
+output "frontdoor_profile_guid" {
+  value = azurerm_cdn_frontdoor_profile.afd.resource_guid
 }
 
 output "waf_policy_id" {
