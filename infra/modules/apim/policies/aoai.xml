@@ -42,10 +42,17 @@
     <include-fragment fragment-id="${kill_switch_fragment}" />
 %{ if phoenix_principal_id != "" ~}
     <choose>
-      <!-- Phoenix: its managed identity's Azure OpenAI token. -->
+      <!-- Phoenix: its managed identity's Azure OpenAI token. This only picks
+           the branch (unverified read); validate-jwt below checks it. Plain
+           loop: APIM's expression parser rejected a lambda here. -->
       <when condition="@{
-        var jwt = context.Request.Headers.GetValueOrDefault(&quot;Authorization&quot;, &quot;&quot;).Split(' ').Last().AsJwt();
-        return jwt != null &amp;&amp; jwt.Audiences.Any(a =&gt; a.TrimEnd('/') == &quot;https://cognitiveservices.azure.com&quot;);
+        string header = context.Request.Headers.GetValueOrDefault(&quot;Authorization&quot;, &quot;&quot;);
+        Jwt jwt = header.Replace(&quot;Bearer &quot;, &quot;&quot;).AsJwt();
+        if (jwt == null) { return false; }
+        foreach (string aud in jwt.Audiences) {
+          if (aud.Contains(&quot;cognitiveservices.azure.com&quot;)) { return true; }
+        }
+        return false;
       }">
         <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
           <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />

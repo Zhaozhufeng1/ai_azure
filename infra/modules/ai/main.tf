@@ -43,6 +43,8 @@ resource "azurerm_cognitive_deployment" "chat" {
 resource "azurerm_cognitive_deployment" "eval" {
   name                 = var.aoai_eval_deployment
   cognitive_account_id = azurerm_cognitive_account.openai.id
+  # Azure's default content filter; set so plans don't try to remove it.
+  rai_policy_name = "Microsoft.DefaultV2"
 
   model {
     format  = "OpenAI"
