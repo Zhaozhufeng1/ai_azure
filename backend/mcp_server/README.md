@@ -297,6 +297,9 @@ empty (local dev) nothing is ever killed.
   does not check `azp` itself, so a call to its public endpoint that bypasses APIM is limited
   only by MCP's own checks (token, rate limit, in-process kill switch, ACLs).
 
+Demo of the document trimming with three users:
+[`docs/demo-runbooks/KB-access-trimming-demo-runbook.md`](../../docs/demo-runbooks/KB-access-trimming-demo-runbook.md).
+
 ## Configuration
 
 Set by Terraform (`infra/modules/container_apps`, MCP app):

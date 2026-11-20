@@ -8,6 +8,10 @@ supervisor agent. It also shows the evidence for each kill and the release.
 Background and every detail: [`backend/kill_switch/README.md`](../../backend/kill_switch/README.md).
 This runbook only covers running the demo.
 
+Other demos: [audit envelope](audit-envelope-demo-runbook.md),
+[agent evals](agent-eval-demo-runbook.md),
+[access-trimmed knowledge base](KB-access-trimming-demo-runbook.md).
+
 ## Contents
 
 - [Demo storyline](#demo-storyline)

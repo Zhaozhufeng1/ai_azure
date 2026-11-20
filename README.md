@@ -374,7 +374,8 @@ Details: [`infra/README.md`](infra/README.md) (identities, roles, policies),
   per subscription key and `rate-limit-by-key` is unavailable); the limits are the per-user rate
   limit in the supervisor and MCP, the Azure OpenAI deployment quota and the token budget alert.
 - **Document-level trimming.** The user's group claims drive the `group_ids` OData filter in
-  AI Search and the blob metadata check in Storage.
+  AI Search and the blob metadata check in Storage. Demo:
+  [`docs/demo-runbooks/KB-access-trimming-demo-runbook.md`](docs/demo-runbooks/KB-access-trimming-demo-runbook.md).
 - **Content Safety fails closed.** Prompts, answers and MCP tool input are moderated; errors block
   content instead of passing it through.
 - **Hardened gateway.** TLS 1.2+ only; a global APIM policy strips backend-identifying headers and
@@ -810,7 +811,7 @@ Turn functions and rating rows link to each turn's Phoenix trace. Deployed with
 | `scripts/test.sh` | Eight-phase test runner (static checks → unit → integration → app → frontend → end-to-end → kill switch → audit envelope) | [`test-plan.md`](test-plan.md) |
 | `scripts/tf-script.sh` | Unattended `terraform apply -auto-approve` for one stage (`TF_STAGE`, default `dev`), in the background, logging to `infra/tf-apply.log` | [`infra/README.md`](infra/README.md) |
 | `scripts/github-setup.sh` | `scripts/github-setup.sh [stage]`: signs in to `gh`, then `make access-init access-plan`, asks, and `make access-apply` (the GitHub environments and variables) | — |
-| `docs/` | `plans/` (`build-scope.md`: scope and design; `conversation-history-and-memory.md`), `demo-runbooks/` (kill switch, audit envelope and agent eval demos); `addnl/` (decks and agendas, gitignored) | — |
+| `docs/` | `plans/` (`build-scope.md`: scope and design; `conversation-history-and-memory.md`), `demo-runbooks/` (kill switch, audit envelope, agent eval and access-trimmed knowledge base demos); `addnl/` (decks and agendas, gitignored) | — |
 | `.github/workflows/` | `ci.yml` (checks and a read-only plan), `cd.yml` (plan, manual apply and deploy of `main` to dev), `deploy.yml` (images, rollout, SPA, optional ingestion and Phoenix) | [CI/CD](#cicd) |
 | `Makefile` | Developer shortcuts (`make help`) | — |
 | `.env.example` | Backend environment template | — |
