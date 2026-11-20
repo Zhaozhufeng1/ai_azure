@@ -295,3 +295,16 @@ class TestCli:
         assert gates["answered"] == 0.95
         with pytest.raises(cli.ConfigError):
             cli._gates(["correctness"])
+
+
+def test_judge_runs_on_the_eval_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The judge's default is the eval platform's deployment, which the kill switch knows."""
+    from igm_eval.settings import EvalSettings
+    from igm_kill_switch.manifest import load_manifest
+
+    monkeypatch.delenv("JUDGE_DEPLOYMENT", raising=False)
+    monkeypatch.setenv("AOAI_CHAT_DEPLOYMENT", "gpt-5-mini")
+    judge = EvalSettings.from_env().judge_deployment
+    assert judge == "gpt-5-mini-eval"
+    entry = next(m for m in load_manifest().models if m.model_id == judge)
+    assert "apim.aoai" in entry.enforced_at

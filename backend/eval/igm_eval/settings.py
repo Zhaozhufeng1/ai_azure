@@ -25,7 +25,9 @@ class EvalSettings:
     # token scope: the operator's own user token (az login).
     agent_api_url: str
     agent_scope: str
-    # LLM judge: Azure OpenAI through APIM /openai (Agent app role).
+    # LLM judge: Azure OpenAI through APIM /openai (Agent app role), on the
+    # eval platform's own deployment (terraform output aoai_eval_deployment),
+    # never the agents'.
     apim_base_url: str
     judge_deployment: str
     aoai_api_version: str
@@ -42,7 +44,7 @@ class EvalSettings:
             agent_api_url=_env("AGENT_API_URL", f"{apim}/supervisor" if apim else "").rstrip("/"),
             agent_scope=_env("AGENT_API_SCOPE", "api://igm-pilot-agents/.default"),
             apim_base_url=apim,
-            judge_deployment=_env("JUDGE_DEPLOYMENT", _env("AOAI_CHAT_DEPLOYMENT", "gpt-5-mini")),
+            judge_deployment=_env("JUDGE_DEPLOYMENT", "gpt-5-mini-eval"),
             aoai_api_version=_env("AOAI_API_VERSION", "2024-06-01"),
             app_insights_connection_string=_env("APP_INSIGHTS_CONNECTION_STRING"),
         )

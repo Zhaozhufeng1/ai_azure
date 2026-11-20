@@ -58,6 +58,8 @@ module "ai" {
   resource_group_name  = data.azurerm_resource_group.rg.name
   aoai_chat_model      = var.aoai_chat_model
   aoai_embedding_model = var.aoai_embedding_model
+  aoai_eval_deployment = var.aoai_eval_deployment
+  aoai_eval_capacity   = var.aoai_eval_capacity
   tags                 = var.tags
 }
 
@@ -72,7 +74,10 @@ module "apim" {
   tenant_id                        = var.tenant_id
   agents_app_client_id             = module.identity.agents_app_id
   kill_switch_fragment             = module.kill_switch.fragment_name
-  tags                             = var.tags
+  # Phoenix's managed identity may call /openai with its Azure OpenAI token.
+  phoenix_principal_id = local.phoenix_llm ? module.phoenix[0].principal_id : ""
+  eval_deployment      = module.ai.eval_deployment
+  tags                 = var.tags
 }
 
 module "network" {
@@ -368,6 +373,7 @@ module "kill_switch" {
   agent_client_ids = merge(
     module.container_apps.agent_identity_client_ids,
     { mcp = module.container_apps.mcp_identity_client_id },
+    local.phoenix_llm ? { phoenix = module.phoenix[0].client_id } : {},
   )
 }
 
@@ -452,6 +458,8 @@ locals {
   phoenix_public_url = var.phoenix_enabled ? module.phoenix[0].url : ""
   # The Key Vault secret `make phoenix-ingest-key` writes.
   phoenix_api_key_secret = var.phoenix_enabled && var.phoenix_export_enabled ? "phoenix-ingest-key" : ""
+  # Phoenix's LLM features on the eval deployment (APIM /openai).
+  phoenix_llm = var.phoenix_enabled && var.phoenix_llm_enabled
 }
 
 module "phoenix" {
@@ -476,4 +484,5 @@ module "phoenix" {
   frontdoor_profile_guid      = module.waf.frontdoor_profile_guid
   postgres_sku                = var.phoenix_postgres_sku
   postgres_location           = var.phoenix_postgres_location
+  llm_endpoint                = local.phoenix_llm ? module.apim.gateway_url : ""
 }

@@ -30,6 +30,11 @@ output "openai_endpoint" {
   value = module.ai.openai_endpoint
 }
 
+output "aoai_eval_deployment" {
+  description = "The LLM judge's deployment (make eval-*: JUDGE_DEPLOYMENT)."
+  value       = module.ai.eval_deployment
+}
+
 output "apim_gateway_url" {
   value = module.apim.gateway_url
 }

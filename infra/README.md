@@ -327,9 +327,10 @@ Terraform resolves cross-references per resource, so the two-way module links do
 |---|---|---|
 | `azurerm_cognitive_account.openai` | `aoai-<prefix>` | `OpenAI`, S0, `custom_subdomain_name = aoai-<prefix>`, **`local_auth_enabled = false`** (Entra only, no API keys) |
 | `azurerm_cognitive_deployment.chat` | `aoai_chat_model` (default `gpt-5-mini`) | Model version `2025-08-07`, **GlobalStandard**, capacity 10 |
+| `azurerm_cognitive_deployment.eval` | `aoai_eval_deployment` (default `gpt-5-mini-eval`) | The eval platform's own deployment of `aoai_chat_model`: the LLM judge (`make eval-*`, `JUDGE_DEPLOYMENT` from output `aoai_eval_deployment`) and Phoenix's LLM features. Version `2025-08-07`, GlobalStandard, capacity `aoai_eval_capacity` (10). Its own quota, so evals never take the agents' tokens, and its own model kill (`engage model gpt-5-mini-eval`) |
 | `azurerm_cognitive_deployment.embedding` | `aoai_embedding_model` (default `text-embedding-3-small`) | Version `1`, Standard, capacity 1 |
 
-**Outputs:** `openai_endpoint`, `openai_account_id`.
+**Outputs:** `openai_endpoint`, `openai_account_id`, `eval_deployment`.
 
 **Connections:** `apim` proxies `/openai/*` to it; `network` adds a private endpoint; `identity` grants `Cognitive Services OpenAI User` to APIM's MI **only**, so with API keys disabled APIM is the only way in (agents, MCP and people have no OpenAI role); `container_apps` passes `AOAI_CHAT_DEPLOYMENT`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION`; `monitoring` sends `Audit` logs and `AllMetrics`; `audit_envelope` adds a second diagnostic setting with the per-request `RequestResponse` log. The deployment name in `/openai/deployments/<name>/...` is what a **model** kill (`engage model gpt-5-mini`) matches in APIM.
 
@@ -347,14 +348,14 @@ Terraform resolves cross-references per resource, so the two-way module links do
 | Named values | `tenant_id` (`tenant-id`), `agents_app_client_id` (`agents-app-client-id`) | Used by policies (`{{tenant-id}}`, `{{agents-app-client-id}}`). Both non-secret. The kill switch adds `kill-switch-state` and `kill-switch-agent-ids` (`modules/kill_switch`). No secret named values: the Content Safety endpoint/key ones were unused and are removed |
 | Logger + diagnostic | `azurerm_api_management_logger.appi`, `azurerm_api_management_diagnostic.appi` | Gateway requests to Application Insights: `verbosity = information`, `always_log_errors`, `log_client_ip`, W3C correlation, operation name = URL. `backend_request` logs the headers **`X-Turn-Id`** and **`X-Conversation-Id`** (after `agent.xml` validated them), so APIM's own request records join the turn's audit envelope. No `backend_response` / `frontend_*` blocks: empty ones log nothing and Azure does not return them, so every plan re-added them. App Insights masks IPs, so `ClientIP` shows `0.0.0.0` |
 | Global policy | `azurerm_api_management_policy.global` (`policies/global.xml`) | Applies to all APIs through `<base />` |
-| AOAI API | `azurerm_api_management_api.aoai` + policy + release `release-aoai-<prefix>` | Path `openai`, HTTPS only, **`subscription_required = false`** (the Entra token is the only credential), `service_url = <aoai endpoint>/openai`. Policy `policies/aoai.xml` rendered with `templatefile()` (variable `kill_switch_fragment` = the fragment ID from `modules/kill_switch`); depends on both named values |
+| AOAI API | `azurerm_api_management_api.aoai` + policy + release `release-aoai-<prefix>` | Path `openai`, HTTPS only, **`subscription_required = false`** (the Entra token is the only credential), `service_url = <aoai endpoint>/openai`. Policy `policies/aoai.xml` rendered with `templatefile()` (`kill_switch_fragment` = the fragment ID from `modules/kill_switch`; `phoenix_principal_id`, empty unless `phoenix_llm_enabled`; `eval_deployment`); depends on both named values |
 | Pass-through operations | `azurerm_api_management_api_operation.passthrough` | One `/*` operation per verb for `aoai` × `GET POST PUT PATCH DELETE HEAD` = 6. The gateway does not match `method = "*"`, and an API without operations returns 404 |
 
 APIs on the gateway: `/supervisor` (root `main.tf`), `/openai` (this module), `/governance` (`modules/kill_switch`) and the eight outbound facades `/content-safety`, `/keyvault`, `/tables`, `/feedback-blob`, `/blob`, `/search`, `/foundry`, `/mcp` (root `apim_outbound.tf`). No subscriptions or `mi_auth` policy. The old subscription-key tool APIs (`/search` with key injection, `/secrets`, `/storage`) were removed on 2026-11-01; `/secrets` and `/storage` still return 404, while `/search` is now the token-only facade (validate-jwt: a request without a valid token gets 401, not 404). Phase 6 check 6.6 (`scripts/test.sh`) expects that 401 on `<gateway>/search/...`, 6.7 and 6.8 the 404s, and 6.35 a 401 from every facade.
 
 The **supervisor API** and the **outbound facades** are created in the root (see [Root resources](#root-resources-apim-facades)).
 
-**Inputs:** `aoai_endpoint`, `app_insights_id`, `app_insights_instrumentation_key`, `tenant_id`, `agents_app_client_id` (from `identity`), `kill_switch_fragment` (from `kill_switch`), plus the common `name_prefix` / `location` / `resource_group_name` / `tags`.
+**Inputs:** `aoai_endpoint`, `app_insights_id`, `app_insights_instrumentation_key`, `tenant_id`, `agents_app_client_id` (from `identity`), `kill_switch_fragment` (from `kill_switch`), `phoenix_principal_id` (from `phoenix`, when `phoenix_llm_enabled`), `eval_deployment` (from `ai`), plus the common `name_prefix` / `location` / `resource_group_name` / `tags`.
 
 **Policies (`modules/apim/policies/`):**
 
@@ -369,11 +370,12 @@ The **supervisor API** and the **outbound facades** are created in the root (see
 **`aoai.xml` inbound, in order** (both policy files are templates: `${kill_switch_fragment}` is the fragment ID, `{{...}}` are named values):
 
 1. `<base />`: the global policy (nothing inbound; it only adds outbound/on-error handling).
-2. `set-variable ksModel`: the deployment name taken from `/deployments/<name>/` in the path (empty if absent).
+2. `set-variable ksModel`: the deployment name taken from `/deployments/<name>/` in the path, or for a `POST` to the v1 API (`/openai/v1/responses`, `/chat/completions`, `/embeddings`; Phoenix uses it) from the JSON body's `model` (empty if absent).
 3. `include-fragment igm-kill-switch` (**before authentication**): a `global` kill or a `model` kill on `ksModel` → 503. No token is needed to be refused, so a kill also stops callers whose tokens would fail.
+4. **Phoenix** (only rendered when `phoenix_principal_id` is set): a token whose audience is `https://cognitiveservices.azure.com` (what Phoenix's keyless Azure OpenAI client requests from its managed identity) goes to its own `validate-jwt`: that audience, issuers `https://sts.windows.net/{{tenant-id}}/` (v1) and the v2 one, and `oid` = Phoenix's managed identity, else 401. Then `ksModel` must be the eval deployment, else 403. Steps 4 and 5 below apply to every other token.
 4. `validate-jwt` against `https://login.microsoftonline.com/{{tenant-id}}/v2.0` OpenID metadata; audiences `api://igm-pilot-agents` and `{{agents-app-client-id}}` (v2 tokens carry the client ID); token kept in variable `jwt`. Failure → 401.
 5. **Caller rule:** the token's `roles` claim must contain `Agent` (agent MIs, GitHub deploy identity, `ingestion_user_ids`), else 403. Plain user tokens (`scp` only) and the MCP's `KillSwitch.Read` token are refused here.
-6. `include-fragment igm-kill-switch` (**after authentication**): no `ksAgent` is set, so the fragment reads `azp` (or `appid`) from `jwt` and maps it through `kill-switch-agent-ids` to `supervisor` / `hr` / `research` / `mcp`; an `agent` kill on that agent → 503. Global and model are evaluated again.
+6. `include-fragment igm-kill-switch` (**after authentication**): no `ksAgent` is set, so the fragment reads `azp` (or `appid`) from `jwt` and maps it through `kill-switch-agent-ids` to `supervisor` / `hr` / `research` / `mcp` / `phoenix`; an `agent` kill on that agent → 503. Global and model are evaluated again.
 7. `authentication-managed-identity` for `https://cognitiveservices.azure.com`: APIM's system MI token replaces the caller's `Authorization` towards Azure OpenAI.
 
 **`agent.xml` inbound, in order:**
@@ -927,8 +929,16 @@ Deployed when `phoenix_enabled` is set (`count`). It contains:
     token for a federated credential.
   - `PHOENIX_SECRET` and `PHOENIX_ADMIN_SECRET` come from `random_password`, as container app
     secrets.
-  - Disabled: the playground (`PHOENIX_ALLOWED_PROVIDERS=NONE` by default), the built-in
-    assistant, sandboxes, the OAuth authorization server and telemetry.
+  - LLM features (`phoenix_llm_enabled`, on in dev): the playground (`PHOENIX_ALLOWED_PROVIDERS=AZURE_OPENAI`),
+    the assistant and LLM evaluators call Azure OpenAI through APIM `/openai`
+    (`AZURE_OPENAI_ENDPOINT` = the gateway). There is no key: Phoenix gets a token from its
+    managed identity, and APIM accepts it for the eval deployment (`gpt-5-mini-eval`) only.
+    In the UI, pick Azure OpenAI with that model name. Kill switch agent `phoenix` stops it.
+    Every Admin and Member can spend tokens on it; only the deployment quota and the token
+    budget alert limit them.
+  - Disabled: the assistant's web, shell and GitHub tools, and MCP code mode; sandboxes, the
+    OAuth authorization server and telemetry. Without `phoenix_llm_enabled`, also the
+    playground and the assistant.
 - **PostgreSQL flexible server** `psql-<prefix>-phoenix` (v16): Entra auth only (Phoenix's
   managed identity is its admin), no public access (private endpoint plus the zone
   `privatelink.postgres.database.azure.com`), storage auto-grow, 35-day backups. The server can

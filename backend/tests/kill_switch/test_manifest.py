@@ -20,7 +20,7 @@ def manifest() -> Manifest:
 
 
 def test_packaged_manifest_loads(manifest: Manifest) -> None:
-    assert manifest.agent_ids == {"supervisor", "hr", "research", "mcp"}
+    assert manifest.agent_ids == {"supervisor", "hr", "research", "mcp", "phoenix"}
     assert {"supervisor:hr", "supervisor:research", "hr:ai_search"} <= manifest.route_ids
 
 
@@ -60,9 +60,14 @@ def test_models_match_default_deployments(manifest: Manifest) -> None:
     from igm_shared.config import Settings
 
     s = Settings()
-    assert {s.chat_deployment, s.embedding_deployment, s.web_search_agent_model} == (
-        manifest.model_ids
-    )
+    # Plus the eval platform's deployment (the LLM judge, Phoenix):
+    # tests/eval/test_runner.py checks the judge's default against it.
+    assert {
+        s.chat_deployment,
+        s.embedding_deployment,
+        s.web_search_agent_model,
+        "gpt-5-mini-eval",
+    } == manifest.model_ids
 
 
 @pytest.mark.parametrize(
@@ -71,6 +76,8 @@ def test_models_match_default_deployments(manifest: Manifest) -> None:
         ("global", "*"),
         ("agent", "hr"),
         ("model", "gpt-5-mini"),
+        ("agent", "phoenix"),
+        ("model", "gpt-5-mini-eval"),
         ("route", "hr:ai_search"),
         ("route", "*:web_search"),
         ("route", "supervisor:research"),

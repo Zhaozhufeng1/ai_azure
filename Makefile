@@ -245,6 +245,7 @@ EVAL_ENV = \
 	PHOENIX_API_KEY="$${PHOENIX_API_KEY:-$$(az keyvault secret show \
 		--vault-name "$$($(TF_OUT) key_vault_name)" -n phoenix-ingest-key --query value -o tsv)}" \
 	APIM_BASE_URL="$${APIM_BASE_URL:-$$($(TF_OUT) apim_gateway_url)}" \
+	JUDGE_DEPLOYMENT="$${JUDGE_DEPLOYMENT:-$$($(TF_OUT) aoai_eval_deployment)}" \
 	APP_INSIGHTS_CONNECTION_STRING="$${APP_INSIGHTS_CONNECTION_STRING:-$$($(TF_OUT) app_insights_connection_string)}"
 
 .PHONY: phoenix-image

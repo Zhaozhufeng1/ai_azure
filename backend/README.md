@@ -62,7 +62,7 @@ Infrastructure is in [../infra](../infra/README.md); the test plan is in
 | [`ingestion_local/`](ingestion_local) | Operators' document ingestion: uploads the sample HR corpus to blobs and the `hr-docs` index. Documents only. See [ingestion_local/README.md](ingestion_local/README.md). |
 | [`ingest_docs/`](ingest_docs) | Event-driven document ingestion: an Azure Function that indexes each blob event of the `hr-docs` container. See [ingest_docs/README.md](ingest_docs/README.md). |
 | [`memory_job/`](memory_job) | Long-term memory: the scheduled job that builds it (`caj-<prefix>-memory-builder`, own identity) and the operators' `create-index`. See [memory_job/README.md](memory_job/README.md). |
-| [`tests/`](tests) | pytest suite (799 tests: 563 top-level, 147 in `tests/kill_switch/`, 55 in `tests/audit_envelope/`, 34 in `tests/eval/`), run by [`../scripts/test.sh`](../scripts/test.sh) phases 2–4, 7 and 8 (not `tests/eval/`, nor the new eval tracing and Phoenix rating tests) and in full by CI (`.github/workflows/ci.yml`). |
+| [`tests/`](tests) | pytest suite (802 tests: 563 top-level, 149 in `tests/kill_switch/`, 55 in `tests/audit_envelope/`, 35 in `tests/eval/`), run by [`../scripts/test.sh`](../scripts/test.sh) phases 2–4, 7 and 8 (not `tests/eval/`, nor the new eval tracing and Phoenix rating tests) and in full by CI (`.github/workflows/ci.yml`). |
 
 Each agent and the MCP server has its own `Dockerfile` and `requirements.txt`. Each Dockerfile
 installs `/app/shared`, then `/app/kill_switch`, then the service's `requirements.txt` (build
