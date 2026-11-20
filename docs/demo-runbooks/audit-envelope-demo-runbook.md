@@ -13,6 +13,10 @@ the pre-flight checks, the optional curator act and the [terminal fallback](#app
 Background and every detail: [`backend/audit_envelope/README.md`](../../backend/audit_envelope/README.md).
 This runbook only covers running the demo.
 
+Other demos: [kill switch](kill-switch-demo-runbook.md),
+[agent evals](agent-eval-demo-runbook.md),
+[access-trimmed knowledge base](KB-access-trimming-demo-runbook.md).
+
 ## Contents
 
 - [Demo storyline](#demo-storyline)

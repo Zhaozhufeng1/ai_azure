@@ -210,6 +210,10 @@ az storage blob delete \
 
 Logs: Application Insights, `traces | where message startswith "Document "`.
 
+Act 3 of [`docs/demo-runbooks/KB-access-trimming-demo-runbook.md`](../../docs/demo-runbooks/KB-access-trimming-demo-runbook.md)
+demos this live: a manager-only document published with its ACL, its audience widened, a
+broken ACL taking it out of the index, and the delete.
+
 ## Tests
 
 ```bash

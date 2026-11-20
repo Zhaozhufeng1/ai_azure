@@ -13,6 +13,10 @@ pre-flight checks. During the demo it stays off screen.
 Background and every detail: [`backend/eval/README.md`](../../backend/eval/README.md). This
 runbook only covers running the demo.
 
+Other demos: [kill switch](kill-switch-demo-runbook.md),
+[audit envelope](audit-envelope-demo-runbook.md),
+[access-trimmed knowledge base](KB-access-trimming-demo-runbook.md).
+
 ## Contents
 
 - [Demo storyline](#demo-storyline)
@@ -119,7 +123,8 @@ happy to show. Otherwise, open traces from their direct links instead of the lis
     (`make access-apply`), to edit dataset examples. `Phoenix.Viewer` is enough to only show.
   - **Demo account** (the chatbot): in an agent user group that may use both specialists,
     and **not** in `hr-admins` (the `acl-comp-bands` test case expects the salary bands to be
-    withheld).
+    withheld; the trimming itself is the
+    [access-trimming demo](KB-access-trimming-demo-runbook.md)).
   - **Operator**, for the seed steps: the chatbot's User role, the Agent role
     (`ingestion_user_ids`, for the LLM judge), read access to the Key Vault secret
     `phoenix-ingest-key`, and **Reader** on the resource group (for the workbook).
