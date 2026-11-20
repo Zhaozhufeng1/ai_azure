@@ -92,3 +92,7 @@ phoenix_export_enabled = true
 # ("Provisioning is restricted in this region", 2026-11-18): the trace store
 # runs in eastus2, reached through a private endpoint in the eastus VNet.
 phoenix_postgres_location = "eastus2"
+# Phoenix's playground, assistant and LLM evaluators on the eval deployment
+# (aoai_eval_deployment, gpt-5-mini-eval) through APIM /openai, as Phoenix's
+# managed identity: no key. Kill switch agent `phoenix`.
+phoenix_llm_enabled = true

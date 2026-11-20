@@ -12,6 +12,10 @@
     subscription key and `rate-limit-by-key` is unavailable. Limits are the
     agents' per-user rate limit, the Azure OpenAI deployment quota, and the
     token budget alert.
+  - Phoenix (eval platform, when phoenix_principal_id is set): its managed
+    identity's Azure OpenAI token (aud https://cognitiveservices.azure.com,
+    what Phoenix's keyless Azure OpenAI client asks for) is accepted for that
+    one identity (oid), and only for the eval deployment; 403 for any other.
   - Authenticates to Azure OpenAI using APIM's system-assigned managed identity,
     the only identity with an Azure OpenAI role (local auth is disabled).
   - Kill switch (fragment, backend/kill_switch): global / model before the JWT
@@ -21,12 +25,76 @@
 <policies>
   <inbound>
     <base />
-    <!-- Kill switch, before authentication: global or the model in the path. -->
+    <!-- Kill switch, before authentication: global or the model. The
+         deployment is in the path (/openai/deployments/{name}/...), or for the
+         v1 API (/openai/v1/..., Phoenix) in the JSON body's "model". -->
     <set-variable name="ksModel" value="@{
-      var m = Regex.Match(context.Request.Url.Path, &quot;/deployments/([^/]+)&quot;);
-      return m.Success ? m.Groups[1].Value : &quot;&quot;;
+      string path = context.Request.Url.Path;
+      var m = Regex.Match(path, &quot;/deployments/([^/]+)&quot;);
+      if (m.Success) { return m.Groups[1].Value; }
+      if (context.Request.Method == &quot;POST&quot;
+          &amp;&amp; Regex.IsMatch(path, &quot;/v1/(responses|chat/completions|embeddings)$&quot;)) {
+        var body = context.Request.Body.As&lt;JObject&gt;(preserveContent: true);
+        return (string)body[&quot;model&quot;] ?? &quot;&quot;;
+      }
+      return &quot;&quot;;
     }" />
     <include-fragment fragment-id="${kill_switch_fragment}" />
+%{ if phoenix_principal_id != "" ~}
+    <choose>
+      <!-- Phoenix: its managed identity's Azure OpenAI token. -->
+      <when condition="@{
+        var jwt = context.Request.Headers.GetValueOrDefault(&quot;Authorization&quot;, &quot;&quot;).Split(' ').Last().AsJwt();
+        return jwt != null &amp;&amp; jwt.Audiences.Any(a =&gt; a.TrimEnd('/') == &quot;https://cognitiveservices.azure.com&quot;);
+      }">
+        <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
+          <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
+          <audiences>
+            <audience>https://cognitiveservices.azure.com</audience>
+            <audience>https://cognitiveservices.azure.com/</audience>
+          </audiences>
+          <!-- Resource tokens for Azure services are v1 (sts.windows.net). -->
+          <issuers>
+            <issuer>https://sts.windows.net/{{tenant-id}}/</issuer>
+            <issuer>https://login.microsoftonline.com/{{tenant-id}}/v2.0</issuer>
+          </issuers>
+          <required-claims>
+            <claim name="oid" match="all">
+              <value>${phoenix_principal_id}</value>
+            </claim>
+          </required-claims>
+        </validate-jwt>
+        <!-- Only the eval deployment: Phoenix never takes the agents' quota. -->
+        <choose>
+          <when condition="@((string)context.Variables[&quot;ksModel&quot;] != &quot;${eval_deployment}&quot;)">
+            <return-response>
+              <set-status code="403" reason="Forbidden" />
+            </return-response>
+          </when>
+        </choose>
+      </when>
+      <otherwise>
+        <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
+          <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
+          <audiences>
+            <audience>api://igm-pilot-agents</audience>
+            <!-- Entra v2 tokens carry the client ID as aud. -->
+            <audience>{{agents-app-client-id}}</audience>
+          </audiences>
+        </validate-jwt>
+        <choose>
+          <when condition="@{
+            var claims = ((Jwt)context.Variables[&quot;jwt&quot;]).Claims;
+            return !(claims.ContainsKey(&quot;roles&quot;) &amp;&amp; Array.IndexOf(claims[&quot;roles&quot;], &quot;Agent&quot;) >= 0);
+          }">
+            <return-response>
+              <set-status code="403" reason="Forbidden" />
+            </return-response>
+          </when>
+        </choose>
+      </otherwise>
+    </choose>
+%{ else ~}
     <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
       <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
       <audiences>
@@ -45,6 +113,7 @@
         </return-response>
       </when>
     </choose>
+%{ endif ~}
     <!-- Kill switch, after authentication: the calling agent (managed identity
          client ID in the token -> agent_id via kill-switch-agent-ids). -->
     <include-fragment fragment-id="${kill_switch_fragment}" />

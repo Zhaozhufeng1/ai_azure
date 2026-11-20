@@ -17,6 +17,10 @@
 #     storage auto-grow. Traces are kept forever: no Phoenix retention policy
 #     (PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=0), prevent_destroy on the server
 #     and database, and an alert before the storage fills.
+#   - LLM features (when llm_endpoint is set): the prompt playground, the
+#     assistant and LLM evaluators on Azure OpenAI through APIM /openai, as
+#     the app's managed identity (no key; APIM accepts it for the eval
+#     deployment only). The assistant's web, shell and GitHub tools stay off.
 #   - Workbook "IGM agent evals": eval scores over releases, online eval
 #     scores and user feedback, for stakeholders (Reader on the workspace).
 #
@@ -98,6 +102,12 @@ variable "playground_providers" {
   default     = "NONE"
 }
 
+variable "llm_endpoint" {
+  description = "APIM gateway URL for Phoenix's LLM features (Azure OpenAI, keyless); empty = off (no playground, no assistant)."
+  type        = string
+  default     = ""
+}
+
 variable "storage_alert_percent" {
   description = "Alert when PostgreSQL storage use passes this share (auto-grow still runs)."
   type        = number
@@ -133,8 +143,11 @@ locals {
     member = { value = "Phoenix.Member", name = "Phoenix member", description = "Annotates traces, builds datasets and runs experiments. Can delete traces." }
     viewer = { value = "Phoenix.Viewer", name = "Phoenix viewer", description = "Reads traces, annotations, datasets and experiments." }
   }
-  assertion_dir  = "/var/run/entra"
-  assertion_file = "/var/run/entra/assertion"
+  llm_enabled = var.llm_endpoint != ""
+  # With LLM features, the playground offers only Azure OpenAI (our APIM).
+  playground_providers = local.llm_enabled ? "AZURE_OPENAI" : var.playground_providers
+  assertion_dir        = "/var/run/entra"
+  assertion_file       = "/var/run/entra/assertion"
 }
 
 # --- Identity ---
@@ -472,6 +485,18 @@ resource "azurerm_container_app" "phoenix" {
         value = "true"
       }
 
+      # --- LLM features: Azure OpenAI through APIM, keyless ---
+      # No AZURE_OPENAI_API_KEY: Phoenix then uses DefaultAzureCredential, the
+      # managed identity (AZURE_CLIENT_ID above). Model name = deployment
+      # name; APIM allows only the eval deployment.
+      dynamic "env" {
+        for_each = local.llm_enabled ? [var.llm_endpoint] : []
+        content {
+          name  = "AZURE_OPENAI_ENDPOINT"
+          value = env.value
+        }
+      }
+
       # --- Off: what the platform does not need ---
       env {
         name  = "PHOENIX_TELEMETRY_ENABLED"
@@ -480,12 +505,30 @@ resource "azurerm_container_app" "phoenix" {
       env {
         # The prompt playground's model providers (NONE: no playground).
         name  = "PHOENIX_ALLOWED_PROVIDERS"
-        value = var.playground_providers
+        value = local.playground_providers
       }
       env {
-        # Phoenix's built-in assistant (web, shell and GitHub tools).
+        # Phoenix's built-in assistant: only with LLM features.
         name  = "PHOENIX_DISABLE_AGENT_ASSISTANT"
+        value = local.llm_enabled ? "false" : "true"
+      }
+      env {
+        name  = "PHOENIX_AGENTS_DISABLE_WEB_ACCESS"
         value = "true"
+      }
+      env {
+        name  = "PHOENIX_AGENTS_DISABLE_BASH"
+        value = "true"
+      }
+      env {
+        name  = "PHOENIX_AGENTS_DISABLE_GITHUB"
+        value = "true"
+      }
+      env {
+        # One tool per read-only REST endpoint, not code mode (which needs a
+        # sandbox; PHOENIX_ALLOWED_SANDBOX_PROVIDERS is NONE).
+        name  = "PHOENIX_AGENTS_ENABLE_MCP_CODE_MODE"
+        value = "false"
       }
       env {
         name  = "PHOENIX_ALLOWED_SANDBOX_PROVIDERS"
@@ -816,6 +859,10 @@ output "frontdoor_endpoint_id" {
   value       = azurerm_cdn_frontdoor_endpoint.phoenix.id
 }
 output "principal_id" { value = azurerm_user_assigned_identity.phoenix.principal_id }
+output "client_id" {
+  description = "The managed identity's client ID (the kill switch's agent `phoenix`)."
+  value       = azurerm_user_assigned_identity.phoenix.client_id
+}
 output "postgres_server_name" { value = azurerm_postgresql_flexible_server.phoenix.name }
 output "workbook_id" { value = azurerm_application_insights_workbook.evals.id }
 output "access_targets" {

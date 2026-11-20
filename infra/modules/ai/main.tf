@@ -3,6 +3,8 @@ variable "location" { type = string }
 variable "resource_group_name" { type = string }
 variable "aoai_chat_model" { type = string }
 variable "aoai_embedding_model" { type = string }
+variable "aoai_eval_deployment" { type = string }
+variable "aoai_eval_capacity" { type = number }
 variable "tags" { type = map(string) }
 
 # Azure AI Foundry backs the OpenAI models exposed (behind APIM) to the agents.
@@ -35,6 +37,28 @@ resource "azurerm_cognitive_deployment" "chat" {
   }
 }
 
+# The eval platform's own deployment of the chat model: the LLM judge
+# (igm-eval) and Phoenix (playground, assistant, LLM evaluators). Its own
+# quota, so evals never take the agents' tokens; and its own model kill.
+resource "azurerm_cognitive_deployment" "eval" {
+  name                 = var.aoai_eval_deployment
+  cognitive_account_id = azurerm_cognitive_account.openai.id
+
+  model {
+    format  = "OpenAI"
+    name    = var.aoai_chat_model
+    version = "2025-08-07"
+  }
+
+  scale {
+    type     = "GlobalStandard"
+    capacity = var.aoai_eval_capacity
+  }
+
+  # One deployment operation on the account at a time (409 otherwise).
+  depends_on = [azurerm_cognitive_deployment.chat]
+}
+
 resource "azurerm_cognitive_deployment" "embedding" {
   name                 = var.aoai_embedding_model
   cognitive_account_id = azurerm_cognitive_account.openai.id
@@ -53,3 +77,4 @@ resource "azurerm_cognitive_deployment" "embedding" {
 
 output "openai_endpoint" { value = azurerm_cognitive_account.openai.endpoint }
 output "openai_account_id" { value = azurerm_cognitive_account.openai.id }
+output "eval_deployment" { value = azurerm_cognitive_deployment.eval.name }

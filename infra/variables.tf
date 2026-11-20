@@ -43,6 +43,18 @@ variable "aoai_chat_model" {
   default     = "gpt-5-mini"
 }
 
+variable "aoai_eval_deployment" {
+  type        = string
+  description = "The eval platform's deployment of aoai_chat_model: the LLM judge and Phoenix. Separate quota and kill switch target from the agents'."
+  default     = "gpt-5-mini-eval"
+}
+
+variable "aoai_eval_capacity" {
+  type        = number
+  description = "Capacity of aoai_eval_deployment (GlobalStandard, thousands of tokens per minute)."
+  default     = 10
+}
+
 variable "aoai_embedding_model" {
   type        = string
   description = "Azure OpenAI embedding model name to deploy."
@@ -383,6 +395,12 @@ variable "phoenix_postgres_sku" {
   type        = string
   description = "PostgreSQL flexible server SKU of the trace store."
   default     = "B_Standard_B2ms"
+}
+
+variable "phoenix_llm_enabled" {
+  type        = bool
+  description = "Phoenix's prompt playground, assistant and LLM evaluators on aoai_eval_deployment through APIM /openai, as Phoenix's managed identity (no key). The assistant's web, shell and GitHub tools stay off."
+  default     = false
 }
 
 variable "phoenix_postgres_location" {
