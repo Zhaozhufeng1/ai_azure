@@ -25,7 +25,7 @@
 #                   backend/tests/)
 #   phase5  local   Frontend vitest suite (5.1-5.6; frontend/src/__tests__/)
 #   phase6  AZURE   End-to-end smoke tests against the deployed stack
-#                   (6.1-6.43). SENDS REAL REQUESTS through APIM, Front Door
+#                   (6.1-6.44). SENDS REAL REQUESTS through APIM, Front Door
 #                   and the supervisor (HR, research and ACL questions use
 #                   the LLM), and queries Entra, ARM, Log Analytics, Sentinel
 #   phase7  local   Kill switch suite (7.1; backend/tests/kill_switch/)
@@ -44,7 +44,7 @@
 #   AGENT_TOKEN             Entra access token for api://igm-pilot-agents (a
 #                           user in the agent user groups). Default: fetched
 #                           with `az account get-access-token`. Without one,
-#                           6.11, 6.12, 6.14, 6.15, 6.22-6.24, 6.26-6.28 and
+#                           6.11, 6.12, 6.14, 6.15, 6.22-6.24, 6.26-6.28, 6.44 and
 #                           8.6-8.9, 8.11 skip and 6.4 expects 401 instead of
 #                           200. Unset it to get a fresh token after a group
 #                           change (group claims are fixed at issue time).
@@ -518,6 +518,39 @@ expect_history_routes_closed() {
         fi
     done
     return $bad
+}
+
+# 6.44 GET /governance/agents: 401 without a token; with one, every agent of
+# infra/agents.yaml is listed with an owner and a status (active, restricted
+# or blocked), next to the kill switch summary.
+expect_governance_agents() {
+    local apim_url="$1" token="$2" registry="infra/agents.yaml"
+    api_call GET "$apim_url/governance/agents" ""
+    echo "  without a token -> $API_CODE (expected 401)"
+    [ "$API_CODE" = "401" ] || return 1
+    api_call GET "$apim_url/governance/agents" "$token"
+    echo "  with AGENT_TOKEN -> $API_CODE (expected 200)"
+    [ "$API_CODE" = "200" ] || return 1
+    printf '%s' "$API_BODY" | python3 -c '
+import json, sys, yaml
+body = json.load(sys.stdin)
+expected = set(yaml.safe_load(open(sys.argv[1])))
+agents = {a["name"]: a for a in body["agents"]}
+for name, a in sorted(agents.items()):
+    kills = ", ".join(k["scope"] + ":" + k["target"] for k in a["kills"]) or "-"
+    status, owner = a["status"], a["owner"]
+    print(f"  {name:<11} {status:<10} owner={owner}  kills={kills}")
+ks = body["kill_switch"]
+version, is_global, models = ks["version"], ks["global"], ks["models"]
+print(f"  kill switch v{version} global={is_global} models={models}")
+missing = expected - set(agents)
+if missing:
+    print("  missing from the response:", sorted(missing))
+ok = not missing and all(
+    a["status"] in ("active", "restricted", "blocked") and a["owner"] for a in agents.values()
+)
+sys.exit(0 if ok else 1)
+' "$registry"
 }
 
 expect_follow_up_answered() {
@@ -1063,6 +1096,10 @@ phase1() {
 #   2.9 test_delegation.py    [6]  — delegation policy: open/group-restricted
 #                                    targets, unknown targets and invalid
 #                                    policy denied
+#   2.11 test_agent_registry.py — infra/agents.yaml rules, the backend
+#                                    defaults match it, registry.py, the
+#                                    supervisor's routing built from it, the
+#                                    GET /governance/agents policy
 # ---------------------------------------------------------------------------
 
 phase2() {
@@ -1094,6 +1131,10 @@ phase2() {
     # Calls .venv/bin/python3 directly, so it needs the repo's .venv.
     check "2.10 Pytest warnings" \
         bash -c '.venv/bin/python3 -m pytest backend/tests/test_config.py -W error::DeprecationWarning -W error::UserWarning -W error::FutureWarning -q 2>&1 | tail -1 | grep -q "passed"'
+
+    # 2.11 The agent registry (infra/agents.yaml) and its runtime view.
+    check "2.11 Agent registry" \
+        python3 -m pytest backend/tests/test_agent_registry.py -q --tb=short
 
     summary "Phase 2"
 }
@@ -1891,6 +1932,15 @@ phase6() {
     # 6.43 The memory job exists on a schedule; its last run (if any) succeeded.
     check "6.43 Memory job scheduled, last run succeeded" \
         expect_memory_job "$rg" "${NAME_PREFIX:-igmpilot}"
+
+    # 6.44 The agent registry with live kill switch status (read-only).
+    if [ -n "${AGENT_TOKEN:-}" ]; then
+        check "6.44 GET /governance/agents lists every registered agent and its status" \
+            expect_governance_agents "$apim_url" "$AGENT_TOKEN"
+    else
+        echo -e "  ${SKIP} — 6.44 GET /governance/agents (AGENT_TOKEN needed)"
+        skip_count=$((skip_count + 1))
+    fi
 
     summary "Phase 6"
 }

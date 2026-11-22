@@ -2,9 +2,18 @@ variable "name_prefix" { type = string }
 variable "location" { type = string }
 variable "resource_group_name" { type = string }
 variable "log_analytics_id" { type = string }
-variable "supervisor_image" { type = string }
-variable "research_image" { type = string }
-variable "hr_image" { type = string }
+# The supervisor and the specialists (infra/agents.yaml): one container app and
+# one managed identity each.
+variable "agents" { type = list(string) }
+variable "agent_images" {
+  type        = map(string)
+  description = "Agent -> container image."
+
+  validation {
+    condition     = alltrue([for a in var.agents : contains(keys(var.agent_images), a)])
+    error_message = "agent_images needs an image for every agent."
+  }
+}
 variable "mcp_image" { type = string }
 # Long-term memory job: image and cron schedule (UTC).
 variable "memory_job_image" { type = string }
@@ -47,6 +56,7 @@ variable "feedback_blob_endpoint" { type = string }
 variable "feedback_container" { type = string }
 variable "document_group_sensitivity" { type = string }
 variable "agent_label_policy" { type = string }
+variable "agent_registry" { type = string }
 variable "supervisor_inbox_subscription" { type = string }
 # Eval platform (infra/modules/phoenix): where the agents export their
 # workflow traces, and the name of the Key Vault secret holding the Phoenix
@@ -77,12 +87,7 @@ locals {
   phoenix_export = var.phoenix_url != "" && var.phoenix_api_key_secret != ""
   # Versionless: Container Apps follows the secret's latest version.
   phoenix_api_key_secret_id = "${trimsuffix(var.key_vault_uri, "/")}/secrets/${var.phoenix_api_key_secret}"
-  agents                    = ["supervisor", "research", "hr"]
-  agent_images = {
-    supervisor = var.supervisor_image
-    research   = var.research_image
-    hr         = var.hr_image
-  }
+  agents                    = var.agents
 }
 
 resource "azurerm_container_app_environment" "env" {
@@ -168,7 +173,7 @@ resource "azurerm_container_app" "agent" {
 
     container {
       name   = each.key
-      image  = local.agent_images[each.key]
+      image  = var.agent_images[each.key]
       cpu    = 0.5
       memory = "1Gi"
 
@@ -300,6 +305,12 @@ resource "azurerm_container_app" "agent" {
       env {
         name  = "AGENT_LABEL_POLICY"
         value = var.agent_label_policy
+      }
+      env {
+        # The agent registry's runtime view (infra/agents.yaml): who the
+        # specialists are and when the supervisor routes to them.
+        name  = "AGENT_REGISTRY"
+        value = var.agent_registry
       }
       env {
         # Long-term memory (supervisor): the memory index, through the APIM

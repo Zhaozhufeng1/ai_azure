@@ -1,0 +1,128 @@
+<!--
+  GET /governance/agents: the agent registry with each agent's live kill
+  switch status. Answers "which agents exist, who owns them, and are any
+  blocked?".
+
+  Rendered by Terraform's templatefile() (modules/kill_switch/main.tf):
+  $${registry_b64} is the registry as base64 JSON (infra/main.tf,
+  local.agent_catalog, from infra/agents.yaml: kind, display name,
+  description, owner, labels, user group). The kill switch state is read at
+  request time from the named value kill-switch-state, so the status is
+  always current; the registry changes with a Terraform apply.
+
+  Response:
+    {
+      "kill_switch": {"version", "updated_at", "global": bool,
+                      "models": [killed model deployments]},
+      "agents": [{"name", "kind", "display_name", "description", "owner",
+                  "labels", "user_group",
+                  "status": "active" | "restricted" | "blocked",
+                  "kills": [{"scope", "target", "reason", "incident_id",
+                             "engaged_at"}]}]
+    }
+  status: blocked = a global kill or an agent kill on it; restricted = a
+  route kill with the agent on either side ("hr:ai_search",
+  "supervisor:hr", or "*:*"); active = neither. Model kills are listed under
+  kill_switch.models (they stop every agent that calls that model).
+  engaged_by is left out (a person's name); GET /governance/kill-switch has
+  the full state.
+
+  Same callers as GET /governance/kill-switch: any valid tenant token for the
+  agents API (the agents, operators with an Azure CLI token). Nothing secret.
+
+  No <base /> in inbound, deliberately: the governance API policy
+  (governance.xml) returns the kill switch state for every request, so it
+  must not run here; this policy validates the token itself. outbound and
+  on-error keep <base /> (the global policy's header stripping and generic
+  error bodies). Never includes the kill switch fragment: it must stay
+  readable while everything is killed.
+  {{...}} are APIM named values.
+-->
+<policies>
+  <inbound>
+    <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer">
+      <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
+      <audiences>
+        <audience>api://igm-pilot-agents</audience>
+        <!-- Entra v2 tokens carry the client ID as aud. -->
+        <audience>{{agents-app-client-id}}</audience>
+      </audiences>
+    </validate-jwt>
+    <return-response>
+      <set-status code="200" reason="OK" />
+      <set-header name="Content-Type" exists-action="override">
+        <value>application/json</value>
+      </set-header>
+      <set-header name="Cache-Control" exists-action="override">
+        <value>no-store</value>
+      </set-header>
+      <set-body>@{
+        var registry = JObject.Parse(Encoding.UTF8.GetString(Convert.FromBase64String("${registry_b64}")));
+        var state = JObject.Parse(Encoding.UTF8.GetString(Convert.FromBase64String("{{kill-switch-state}}")));
+        var kills = (JArray)state["kills"];
+
+        bool global = false;
+        var models = new JArray();
+        foreach (JToken k in kills) {
+          string scope = (string)k["scope"];
+          if (scope == "global") { global = true; }
+          if (scope == "model") { models.Add((string)k["target"]); }
+        }
+
+        var agents = new JArray();
+        foreach (JProperty entry in registry.Properties()) {
+          string name = entry.Name;
+          var agent = (JObject)entry.Value.DeepClone();
+          var applied = new JArray();
+          bool blocked = false;
+          bool restricted = false;
+          foreach (JToken k in kills) {
+            string scope = (string)k["scope"];
+            string target = (string)k["target"] ?? "";
+            bool hit = false;
+            if (scope == "global" || (scope == "agent" &amp;&amp; target == name)) {
+              hit = true;
+              blocked = true;
+            }
+            if (scope == "route") {
+              string[] t = target.Split(':');
+              if (t.Length == 2 &amp;&amp; (t[0] == name || t[1] == name || (t[0] == "*" &amp;&amp; t[1] == "*"))) {
+                hit = true;
+                restricted = true;
+              }
+            }
+            if (hit) {
+              applied.Add(new JObject(
+                new JProperty("scope", scope),
+                new JProperty("target", target),
+                new JProperty("reason", (string)k["reason"] ?? ""),
+                new JProperty("incident_id", (string)k["incident_id"] ?? ""),
+                new JProperty("engaged_at", (string)k["engaged_at"] ?? "")));
+            }
+          }
+          agent.AddFirst(new JProperty("name", name));
+          agent["status"] = blocked ? "blocked" : (restricted ? "restricted" : "active");
+          agent["kills"] = applied;
+          agents.Add(agent);
+        }
+
+        return new JObject(
+          new JProperty("kill_switch", new JObject(
+            new JProperty("version", state["version"]),
+            new JProperty("updated_at", state["updated_at"]),
+            new JProperty("global", global),
+            new JProperty("models", models))),
+          new JProperty("agents", agents)).ToString();
+      }</set-body>
+    </return-response>
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

@@ -39,7 +39,7 @@ Run one phase with `./scripts/test.sh phase<N>`; `FAIL_FAST=true` stops at the f
 
 ## Phase 2: Backend Unit Tests (shared library)
 
-`test.sh` runs 2.1–2.9 as one pytest check (109 tests) and 2.10 separately.
+`test.sh` runs 2.1–2.9 as one pytest check (109 tests), and 2.10 and 2.11 separately.
 
 | # | Test | File | Tests | Status |
 |---|------|------|-------|--------|
@@ -53,6 +53,7 @@ Run one phase with `./scripts/test.sh phase<N>`; `FAIL_FAST=true` stops at the f
 | 2.8 | Telemetry setup (traces, logs, metrics exporters) | `tests/test_telemetry.py` | 7 | ✅ |
 | 2.9 | Delegation policy | `tests/test_delegation.py` | 6 | ✅ |
 | 2.10 | Pytest warnings as errors | `pytest tests/test_config.py -W error::DeprecationWarning -W error::UserWarning -W error::FutureWarning` | — | ✅ |
+| 2.11 | Agent registry: `infra/agents.yaml` rules (kinds, one supervisor, specialists' route/labels/user group, valid labels), the backend's `AGENT_LABEL_POLICY` / `AGENT_REGISTRY` / `DELEGATION_POLICY` defaults match it, `registry.py` (fail closed on bad JSON), supervisor routing built from it; the `GET /governance/agents` policy rendered with the registry (well-formed, same token check as `/kill-switch`, skips the API policy, no kill switch fragment, only existing named values, no `engaged_by`) | `tests/test_agent_registry.py` | 29 | ✅ 2026-11-22 |
 
 ## Phase 3: Backend Integration Tests (mocked)
 
@@ -153,6 +154,7 @@ Previous run (2026-10-31 20:12 UTC, before the secretless change, 31 checks): 27
 | 6.41 | Supervisor's Search role scoped to the memory index | `expect_supervisor_memory_role`: the only Search role of `id-<prefix>-supervisor` is Search Index Data Contributor on `.../indexes/<memory index>` (`MEMORY_INDEX_NAME`, else `terraform output memory_index_name`; no default) | ⏳ | New 2026-11-13 (phase 3). Read-only (ARM). Skipped without a memory index name; fails until the phase 3 apply |
 | 6.42 | Memory job identity scoped | `expect_memory_job_roles`: `id-<prefix>-memory-builder` has exactly Storage Table Data Contributor on a table, Search Index Data Contributor on `.../indexes/<memory index>`, Cognitive Services User and AcrPull; any other role (e.g. a Search service role that could manage indexes) fails | ⏳ | New 2026-11-13. Read-only (ARM). Skipped without a memory index name; fails until the apply that creates the job |
 | 6.43 | Memory job scheduled, last run succeeded | `expect_memory_job`: `caj-<prefix>-memory-builder` has a Schedule trigger and a cron expression; its latest run, if any, Succeeded (or is Running); no run yet passes with a note | ⏳ | New 2026-11-13. Read-only (ARM). Fails until the apply that creates the job |
+| 6.44 | `GET /governance/agents` lists every registered agent and its status | `expect_governance_agents` with `AGENT_TOKEN`: 401 without a token; 200 with it, every agent of `infra/agents.yaml` present with an owner and a status `active`/`restricted`/`blocked`; prints each agent's status and kills and the kill switch summary | ⏳ | New 2026-11-22 (agent registry step 2). Read-only. Fails until the apply that creates the `get-agents` operation |
 
 ### Unified Audit Envelope (deployed 2026-11-01)
 

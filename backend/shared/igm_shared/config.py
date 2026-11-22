@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from functools import lru_cache
 
@@ -200,6 +201,62 @@ class Settings(BaseModel):
             ' "accepts": ["research"], "egress": "external"},'
             ' "general": {"default": "general", "max": "general", "group": "general",'
             ' "accepts": ["general"], "egress": "internal"}}',
+        )
+    )
+
+    # The agent registry's runtime view (registry.py), set by Terraform from
+    # infra/agents.yaml. This local-dev default mirrors that file
+    # (backend/tests/test_agent_registry.py checks it).
+    agent_registry: str = Field(
+        default_factory=lambda: _env(
+            "AGENT_REGISTRY",
+            json.dumps(
+                {
+                    "supervisor": {
+                        "kind": "supervisor",
+                        "display_name": "IGM assistant",
+                        "description": (
+                            "Routes each question to the specialists, combines their"
+                            " answers, and answers simple general questions itself."
+                        ),
+                    },
+                    "hr": {
+                        "kind": "specialist",
+                        "display_name": "HR assistant",
+                        "description": (
+                            "Answers HR policy, benefits and employee document"
+                            " questions from the HR documents."
+                        ),
+                        "route": (
+                            "internal company, HR policy, benefits or employee document questions."
+                        ),
+                    },
+                    "research": {
+                        "kind": "specialist",
+                        "display_name": "research assistant",
+                        "description": (
+                            "Researches complex or current questions on the public"
+                            " web (Bing) and cites its sources."
+                        ),
+                        "route": (
+                            "complex questions: multi-step reasoning, comparisons or"
+                            " analysis, recent or changing information (news, prices,"
+                            " current events), or anything that needs sources from"
+                            " the web."
+                        ),
+                        "route_fallback": True,
+                    },
+                    "mcp": {
+                        "kind": "tool",
+                        "display_name": "MCP tool server",
+                        "description": (
+                            "The tools the specialists call (document search, web"
+                            " search, Key Vault, document storage), with the"
+                            " caller's identity."
+                        ),
+                    },
+                }
+            ),
         )
     )
 

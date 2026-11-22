@@ -123,27 +123,9 @@ variable "mcp_image" {
   default     = "crigmpilot.azurecr.io/mcp-server:latest"
 }
 
-variable "agent_user_groups" {
-  type = map(object({
-    display_name = string
-    description  = string
-  }))
-  description = "One Entra user group per specialist (key = specialist). DELEGATION_POLICY is built from their IDs: only members may have work delegated to that specialist."
-  default = {
-    hr = {
-      display_name = "igm-pilot-hr-agent-users"
-      description  = "May use the HR specialist agent (HR policy questions). Which HR documents they see is decided by the document groups."
-    }
-    research = {
-      display_name = "igm-pilot-research-agent-users"
-      description  = "May use the research specialist agent (public web research)."
-    }
-  }
-}
-
 variable "delegation_policy" {
   type        = string
-  description = "Override for DELEGATION_POLICY (JSON map of specialist -> allowed Entra group object IDs; an empty list allows any authenticated caller, unlisted specialists are denied). Empty (default) builds it from agent_user_groups."
+  description = "Override for DELEGATION_POLICY (JSON map of specialist -> allowed Entra group object IDs; an empty list allows any authenticated caller, unlisted specialists are denied). Empty (default) builds it from the specialists' user groups (user_group in infra/agents.yaml)."
   default     = ""
 
   validation {

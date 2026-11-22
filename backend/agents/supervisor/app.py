@@ -30,7 +30,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from igm_kill_switch import KillSwitchEngaged, enforce, this_agent
-from igm_shared import context, conversation_store, eval_tracing
+from igm_shared import context, conversation_store, eval_tracing, registry
 from igm_shared.a2a import AgentCard, AgentSkill
 from igm_shared.agent_app import create_agent_app
 from igm_shared.aoai_client import AoaiClient
@@ -62,22 +62,43 @@ CARD = AgentCard(
 # tools). Governed like a specialist: its own label policy entry (general
 # only), its own kill switch route supervisor:general, RoutedTo=general.
 GENERAL = "general"
-SPECIALISTS = ("hr", "research")
 
-ROUTER_SYSTEM = (
-    "You route a user request. Reply with a comma-separated subset of: "
-    "general, hr, research.\n"
+# The router prompt's line for the supervisor's own general answers. The
+# specialists' lines come from the agent registry (infra/agents.yaml, route).
+GENERAL_ROUTE = (
     "- general: a simple question you can answer reliably from general knowledge "
     "in a few sentences: greetings and small talk, today's date or day of the week, "
     "definitions, simple arithmetic or unit conversions, well-known facts that do "
-    "not change, and questions about this conversation or this assistant.\n"
-    "- hr: internal company, HR policy, benefits or employee document questions.\n"
-    "- research: complex questions: multi-step reasoning, comparisons or analysis, "
-    "recent or changing information (news, prices, current events), or anything "
-    "that needs sources from the web.\n"
-    "You may choose hr and research together. Use general only on its own. "
-    "If unsure between general and research, choose research."
+    "not change, and questions about this conversation or this assistant."
 )
+
+
+def _specialists() -> tuple[str, ...]:
+    """The registered specialists (infra/agents.yaml), in fan-out order."""
+    return registry.specialists()
+
+
+def _router_system() -> str:
+    """The router's system prompt, built from the agent registry."""
+    names = _specialists()
+    lines = [
+        "You route a user request. Reply with a comma-separated subset of: "
+        f"{', '.join((GENERAL, *names))}.",
+        GENERAL_ROUTE,
+    ]
+    for name in names:
+        entry = registry.get(name)
+        lines.append(f"- {name}: {entry.route if entry else ''}")
+    rules = []
+    if len(names) > 1:
+        rules.append(f"You may choose {', '.join(names[:-1])} and {names[-1]} together.")
+    rules.append("Use general only on its own.")
+    fallback = [n for n in names if (e := registry.get(n)) and e.route_fallback]
+    if fallback:
+        rules.append(f"If unsure between general and {fallback[0]}, choose {fallback[0]}.")
+    lines.append(" ".join(rules))
+    return "\n".join(lines)
+
 
 GENERAL_SYSTEM = (
     "You are the IGM assistant answering a simple general question directly. "
@@ -94,11 +115,10 @@ GENERAL_UNAVAILABLE = (
     "I can still help with HR policy and research questions."
 )
 
-_ASSISTANT_NAMES = {"hr": "HR assistant", "research": "research assistant"}
-
 
 def _assistant_name(target: str) -> str:
-    return _ASSISTANT_NAMES.get(target, f"{target} assistant")
+    entry = registry.get(target)
+    return entry.display_name if entry else f"{target} assistant"
 
 
 def _no_access_message(denied: list[str]) -> str:
@@ -118,8 +138,10 @@ def _parse_route(decision: str) -> list[str]:
     nothing known (e.g. "none") is a general question, never a silent default
     to a specialist that would search documents for it.
     """
-    chosen = set(re.findall(r"\b(?:general|hr|research)\b", str(decision or "").lower()))
-    specialists = [c for c in SPECIALISTS if c in chosen]
+    names = _specialists()
+    pattern = r"\b(?:" + "|".join(re.escape(n) for n in (GENERAL, *names)) + r")\b"
+    chosen = set(re.findall(pattern, str(decision or "").lower()))
+    specialists = [c for c in names if c in chosen]
     return specialists or [GENERAL]
 
 
@@ -134,7 +156,7 @@ async def _route(prompt: str) -> list[str]:
         # cap can return an empty answer.
         decision = await llm.chat(
             [
-                {"role": "system", "content": f"{ROUTER_SYSTEM}\n{today_line()}"},
+                {"role": "system", "content": f"{_router_system()}\n{today_line()}"},
                 {"role": "user", "content": prompt},
             ],
         )

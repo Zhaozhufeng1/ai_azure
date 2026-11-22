@@ -75,6 +75,8 @@ Control plane: where the state lives and who reads it.
  │               validate-jwt, calling agent (token azp/appid) after it               │
  │ API          GET /governance/kill-switch  validate-jwt (agents API); does not      │
  │                                           include the fragment: always readable    │
+ │              GET /governance/agents       the agent registry (infra/agents.yaml)   │
+ │                                           with each agent's status from the state  │
  └─────────────────────────────────────────┬──────────────────────────────────────────┘
                                            │ polled at most once per 5 s per replica, with
                                            │ its managed identity token for

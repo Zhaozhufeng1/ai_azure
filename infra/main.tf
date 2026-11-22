@@ -13,25 +13,63 @@ locals {
   delegation_policy = var.delegation_policy != "" ? var.delegation_policy : jsonencode({
     for agent, group_id in module.identity.agent_user_group_ids : agent => [group_id]
   })
-  # The agent registry (igm_shared/labels.py; plan 1.3), reviewed here with
-  # the delegation policy:
-  #   default / max  sensitivity of its output; max also when it does not
-  #                  report its documents (fail closed), and the most it may
-  #                  receive as context
-  #   group          its agent group; accepts: the groups whose non-general
-  #                  pieces it may receive
-  #   egress         external = data leaves the tenant (Bing): general only
-  # An agent missing here fails closed.
+  # The agent registry: every agent, defined once (fields and checks in the
+  # file; backend/tests/test_agent_registry.py checks it too).
+  registry = yamldecode(file("${path.module}/agents.yaml"))
+  # Container apps with their own identity: the supervisor and the specialists
+  # (the MCP tool server has its own app in modules/container_apps).
+  agent_names = sort([for name, a in local.registry : name if contains(["supervisor", "specialist"], a.kind)])
+  specialists = sort([for name, a in local.registry : name if a.kind == "specialist"])
+  tools       = sort([for name, a in local.registry : name if a.kind == "tool"])
+  # AGENT_LABEL_POLICY (igm_shared/labels.py), keyed by label_as or the name.
   agent_label_policy = jsonencode({
-    hr       = { default = "confidential", max = "restricted", group = "hr", accepts = ["hr"], egress = "internal" }
-    research = { default = "general", max = "general", group = "research", accepts = ["research"], egress = "external" }
-    # The supervisor's own answers to simple general questions: general only.
-    general = { default = "general", max = "general", group = "general", accepts = ["general"], egress = "internal" }
+    for name, a in local.registry : try(a.label_as, name) => a.labels if can(a.labels)
   })
-  agents = {
-    supervisor = { port = 8080 }
-    research   = { port = 8080 }
-    hr         = { port = 8080 }
+  # AGENT_REGISTRY (igm_shared/registry.py): what the agents need at runtime.
+  agent_registry = jsonencode({
+    for name, a in local.registry : name => merge(
+      { kind = a.kind, display_name = a.display_name, description = a.description },
+      can(a.route) ? { route = trimspace(a.route) } : {},
+      try(a.route_fallback, false) ? { route_fallback = true } : {},
+    )
+  })
+  # The registry as GET /governance/agents shows it (modules/kill_switch):
+  # who each agent is and who owns it, plus its label policy and user group.
+  # Router hints stay internal.
+  agent_catalog = jsonencode({
+    for name, a in local.registry : name => merge(
+      { kind = a.kind, display_name = a.display_name, description = a.description, owner = a.owner },
+      can(a.labels) ? { labels = a.labels } : {},
+      can(a.user_group) ? { user_group = a.user_group.display_name } : {},
+    )
+  })
+  # One Entra user group per specialist (modules/identity).
+  agent_user_groups = { for name in local.specialists : name => local.registry[name].user_group }
+  # Image per agent container app (CD sets the variables).
+  agent_images = {
+    supervisor = var.supervisor_image
+    research   = var.research_image
+    hr         = var.hr_image
+  }
+}
+
+# The registry's rules Terraform relies on; a broken file fails the plan.
+check "agent_registry" {
+  assert {
+    condition     = alltrue([for a in values(local.registry) : contains(["supervisor", "specialist", "tool"], a.kind)])
+    error_message = "infra/agents.yaml: kind must be supervisor, specialist or tool."
+  }
+  assert {
+    condition     = length([for a in values(local.registry) : a if a.kind == "supervisor"]) == 1
+    error_message = "infra/agents.yaml: exactly one agent must have kind supervisor."
+  }
+  assert {
+    condition     = alltrue([for name in local.specialists : can(local.registry[name].labels) && can(local.registry[name].route) && can(local.registry[name].user_group)])
+    error_message = "infra/agents.yaml: every specialist needs labels, route and user_group."
+  }
+  assert {
+    condition     = alltrue([for name in local.agent_names : contains(keys(local.agent_images), name)])
+    error_message = "infra/agents.yaml: every supervisor/specialist needs an image in local.agent_images (infra/main.tf)."
   }
 }
 
@@ -99,6 +137,7 @@ module "messaging" {
   name_prefix         = local.name_prefix
   location            = var.location
   resource_group_name = data.azurerm_resource_group.rg.name
+  specialists         = local.specialists
   tags                = var.tags
 }
 
@@ -108,9 +147,8 @@ module "container_apps" {
   location            = var.location
   resource_group_name = data.azurerm_resource_group.rg.name
   log_analytics_id    = module.core.log_analytics_id
-  supervisor_image    = var.supervisor_image
-  research_image      = var.research_image
-  hr_image            = var.hr_image
+  agents              = local.agent_names
+  agent_images        = local.agent_images
   mcp_image           = var.mcp_image
   memory_job_image    = var.memory_job_image
   memory_job_schedule = var.memory_job_schedule
@@ -154,6 +192,7 @@ module "container_apps" {
   feedback_container            = module.core.feedback_container_name
   document_group_sensitivity    = module.identity.document_group_sensitivity
   agent_label_policy            = local.agent_label_policy
+  agent_registry                = local.agent_registry
   supervisor_inbox_subscription = module.messaging.servicebus_supervisor_inbox_name
   # Agent workflow traces to the eval platform (off until phoenix_export_enabled).
   phoenix_url            = local.phoenix_url
@@ -317,7 +356,7 @@ module "identity" {
   content_safety_id      = module.core.content_safety_id
   azure_ad_groups        = var.azure_ad_groups
   document_groups        = var.document_groups
-  agent_user_groups      = var.agent_user_groups
+  agent_user_groups      = local.agent_user_groups
   preauthorize_azure_cli = var.preauthorize_azure_cli
   # Members, user assignments and the GitHub identities: infra/access.
   entra_owner_ids = var.entra_owner_ids
@@ -371,6 +410,7 @@ module "kill_switch" {
   apim_id               = module.apim.apim_id
   apim_gateway_url      = module.apim.gateway_url
   sentinel_workspace_id = module.monitoring.sentinel_workspace_id
+  agent_catalog         = local.agent_catalog
   agent_client_ids = merge(
     module.container_apps.agent_identity_client_ids,
     { mcp = module.container_apps.mcp_identity_client_id },
@@ -416,6 +456,7 @@ module "audit_envelope" {
   log_analytics_id             = module.core.log_analytics_id
   log_analytics_workspace_guid = module.core.log_analytics_workspace_guid
   aca_environment_id           = module.container_apps.aca_environment_id
+  container_apps               = concat(local.agent_names, local.tools)
   acr_id                       = module.core.acr_id
   acr_login_server             = module.core.acr_login_server
   openai_account_id            = module.ai.openai_account_id

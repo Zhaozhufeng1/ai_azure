@@ -1,0 +1,102 @@
+# The agent registry: every agent of the platform, defined once.
+#
+# Terraform reads this file (infra/main.tf, local.registry) and builds from it:
+#   - the container apps and their managed identities (supervisor, specialists)
+#   - AGENT_LABEL_POLICY (labels below; igm_shared/labels.py)
+#   - one Entra user group per specialist (user_group below) and, from their
+#     IDs, DELEGATION_POLICY
+#   - one Service Bus subscription per specialist (target = '<name>')
+#   - the container apps whose metrics the audit envelope reads
+#   - AGENT_REGISTRY, the runtime view the supervisor routes with
+#     (igm_shared/registry.py)
+# backend/tests/test_agent_registry.py checks this file and that the backend's
+# local-dev defaults match it.
+#
+# Fields:
+#   kind          supervisor | specialist | tool
+#                 supervisor: exactly one; routes and aggregates
+#                 specialist: receives tasks on Service Bus; the supervisor
+#                             routes user questions to it
+#                 tool:       called by agents (MCP); never routed to
+#   display_name  how users see it ("the HR assistant")
+#   description   what it does (catalog text)
+#   owner         who is accountable for it
+#   labels        sensitivity policy (labels.py), reviewed with the delegation
+#                 policy:
+#                   default / max  sensitivity of its output; max also when it
+#                                  does not report its documents (fail
+#                                  closed), and the most it may receive as
+#                                  context
+#                   group          its agent group; accepts: the groups whose
+#                                  non-general pieces it may receive
+#                   egress         external = data leaves the tenant (Bing):
+#                                  general only
+#                 An agent missing from the label policy fails closed.
+#   label_as      (supervisor) the label policy key of its own answers
+#   route         (specialist) when the supervisor's router picks it; one line
+#                 of the router prompt
+#   route_fallback (specialist, at most one) the router picks it over the
+#                 supervisor's own general answer when unsure
+#   user_group    (specialist) the Entra group of the people who may use it
+#
+# Adding a specialist also needs: its image variable (infra/variables.tf and
+# local.agent_images in infra/main.tf), its code in
+# backend/agents/specialist_<name>/, and its CI/CD image build.
+
+supervisor:
+  kind: supervisor
+  display_name: IGM assistant
+  description: >-
+    Routes each question to the specialists, combines their answers, and
+    answers simple general questions itself.
+  owner: IGM pilot team
+  # Its own answers to simple general questions: general only.
+  label_as: general
+  labels:
+    default: general
+    max: general
+    group: general
+    accepts: [general]
+    egress: internal
+
+hr:
+  kind: specialist
+  display_name: HR assistant
+  description: Answers HR policy, benefits and employee document questions from the HR documents.
+  owner: IGM pilot team
+  labels:
+    default: confidential
+    max: restricted
+    group: hr
+    accepts: [hr]
+    egress: internal
+  route: internal company, HR policy, benefits or employee document questions.
+  user_group:
+    display_name: igm-pilot-hr-agent-users
+    description: May use the HR specialist agent (HR policy questions). Which HR documents they see is decided by the document groups.
+
+research:
+  kind: specialist
+  display_name: research assistant
+  description: Researches complex or current questions on the public web (Bing) and cites its sources.
+  owner: IGM pilot team
+  labels:
+    default: general
+    max: general
+    group: research
+    accepts: [research]
+    egress: external
+  route: >-
+    complex questions: multi-step reasoning, comparisons or analysis, recent or
+    changing information (news, prices, current events), or anything that
+    needs sources from the web.
+  route_fallback: true
+  user_group:
+    display_name: igm-pilot-research-agent-users
+    description: May use the research specialist agent (public web research).
+
+mcp:
+  kind: tool
+  display_name: MCP tool server
+  description: The tools the specialists call (document search, web search, Key Vault, document storage), with the caller's identity.
+  owner: IGM pilot team
