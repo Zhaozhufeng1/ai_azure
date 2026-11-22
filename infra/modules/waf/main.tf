@@ -13,18 +13,219 @@ variable "extra_waf_domain_ids" {
 }
 variable "tags" { type = map(string) }
 
-# WAF policy for Azure Front Door.
-resource "azurerm_cdn_frontdoor_firewall_policy" "waf" {
-  name                = "waf${var.name_prefix}"
-  resource_group_name = var.resource_group_name
-  sku_name            = "Standard_AzureFrontDoor"
-  enabled             = true
-  mode                = "Prevention"
-  tags                = var.tags
+# Per client IP, per minute. Corporate users can share one egress IP, so these
+# are generous: they stop floods and scripted abuse, not a busy office.
+variable "supervisor_rate_limit_per_minute" {
+  description = "Requests per minute per client IP to the chatbot API (/supervisor/*). A chat polls about 30/min."
+  type        = number
+  default     = 600
+}
+variable "chatbot_rate_limit_per_minute" {
+  description = "Requests per minute per client IP to the chatbot endpoint overall (SPA assets + API)."
+  type        = number
+  default     = 2000
+}
+variable "phoenix_rate_limit_per_minute" {
+  description = "Requests per minute per client IP to the Phoenix endpoint (UI + eval runner; agents export traces internally)."
+  type        = number
+  default     = 3000
+}
 
-  # Note: managed_rule blocks require Premium_AzureFrontDoor sku.
-  # With Standard sku, WAF protection comes from Front Door's built-in
-  # managed rule sets which are enabled by default.
+locals {
+  # The chatbot endpoint's host. The policy also covers Phoenix's endpoint
+  # (extra_waf_domain_ids), so "not this host" means Phoenix.
+  chatbot_host = azurerm_cdn_frontdoor_endpoint.afd.host_name
+}
+
+# WAF policy for Azure Front Door, shared by the chatbot and Phoenix endpoints.
+#
+# Standard sku has no managed rule sets (the Default Rule Set and Bot Manager
+# need Premium_AzureFrontDoor), so protection here is custom rules only:
+# lightweight stand-ins for the most common attacks plus per-IP rate limits.
+# Rules run in priority order (lowest first); a Block ends evaluation.
+resource "azurerm_cdn_frontdoor_firewall_policy" "waf" {
+  name                              = "waf${var.name_prefix}"
+  resource_group_name               = var.resource_group_name
+  sku_name                          = "Standard_AzureFrontDoor"
+  enabled                           = true
+  mode                              = "Prevention"
+  custom_block_response_status_code = 403
+  tags                              = var.tags
+
+  # --- Signature rules (both endpoints) ---
+
+  # Probes for files and admin pages these apps don't have.
+  custom_rule {
+    name     = "BlockScannerPaths"
+    enabled  = true
+    priority = 100
+    type     = "MatchRule"
+    action   = "Block"
+
+    match_condition {
+      match_variable = "RequestUri"
+      operator       = "Contains"
+      transforms     = ["Lowercase", "UrlDecode"]
+      match_values = [
+        "/.env", "/.git/", "/.aws/", "/wp-admin", "/wp-login",
+        "/xmlrpc.php", "/phpmyadmin", "/cgi-bin/", "/server-status", "/actuator",
+      ]
+    }
+  }
+
+  # Well-known attack and scanning tools by User-Agent.
+  custom_rule {
+    name     = "BlockScannerAgents"
+    enabled  = true
+    priority = 110
+    type     = "MatchRule"
+    action   = "Block"
+
+    match_condition {
+      match_variable = "RequestHeader"
+      selector       = "User-Agent"
+      operator       = "Contains"
+      transforms     = ["Lowercase"]
+      match_values = [
+        "sqlmap", "nikto", "nmap", "masscan", "zgrab",
+        "nuclei", "acunetix", "wpscan", "dirbuster", "gobuster",
+      ]
+    }
+  }
+
+  # Path traversal and local file inclusion.
+  custom_rule {
+    name     = "BlockPathTraversal"
+    enabled  = true
+    priority = 120
+    type     = "MatchRule"
+    action   = "Block"
+
+    match_condition {
+      match_variable = "RequestUri"
+      operator       = "Contains"
+      transforms     = ["Lowercase", "UrlDecode"]
+      match_values   = ["../", "..\\", "/etc/passwd", "/etc/shadow", "/proc/self/", "win.ini"]
+    }
+  }
+
+  # Common SQL injection in the query string (the APIs take JSON bodies;
+  # Standard sku can't inspect them, Premium's managed rules can).
+  custom_rule {
+    name     = "BlockSqlInjection"
+    enabled  = true
+    priority = 130
+    type     = "MatchRule"
+    action   = "Block"
+
+    match_condition {
+      match_variable = "QueryString"
+      operator       = "Contains"
+      transforms     = ["Lowercase", "UrlDecode"]
+      match_values = [
+        "union select", "union+select", "union all select", "' or '1'='1", "' or 1=1",
+        "information_schema", "xp_cmdshell", "waitfor delay", "sleep(", "benchmark(",
+      ]
+    }
+  }
+
+  # Common cross-site scripting in the query string.
+  custom_rule {
+    name     = "BlockXss"
+    enabled  = true
+    priority = 140
+    type     = "MatchRule"
+    action   = "Block"
+
+    match_condition {
+      match_variable = "QueryString"
+      operator       = "Contains"
+      transforms     = ["Lowercase", "UrlDecode"]
+      match_values = [
+        "<script", "javascript:", "vbscript:", "onerror=", "onload=",
+        "<iframe", "<svg", "<img", "srcdoc=", "document.cookie",
+      ]
+    }
+  }
+
+  # Only the methods the SPA, the APIs and Phoenix use (TRACE, CONNECT, ... blocked).
+  custom_rule {
+    name     = "BlockUnusedMethods"
+    enabled  = true
+    priority = 150
+    type     = "MatchRule"
+    action   = "Block"
+
+    match_condition {
+      match_variable     = "RequestMethod"
+      operator           = "Equal"
+      negation_condition = true
+      match_values       = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+    }
+  }
+
+  # --- Rate limits (per client IP, 1-minute window) ---
+
+  custom_rule {
+    name                           = "RateLimitSupervisorApi"
+    enabled                        = true
+    priority                       = 200
+    type                           = "RateLimitRule"
+    action                         = "Block"
+    rate_limit_duration_in_minutes = 1
+    rate_limit_threshold           = var.supervisor_rate_limit_per_minute
+
+    match_condition {
+      match_variable = "RequestHeader"
+      selector       = "Host"
+      operator       = "Equal"
+      transforms     = ["Lowercase"]
+      match_values   = [local.chatbot_host]
+    }
+    match_condition {
+      match_variable = "RequestUri"
+      operator       = "Contains"
+      transforms     = ["Lowercase"]
+      match_values   = ["/supervisor/"]
+    }
+  }
+
+  custom_rule {
+    name                           = "RateLimitChatbot"
+    enabled                        = true
+    priority                       = 210
+    type                           = "RateLimitRule"
+    action                         = "Block"
+    rate_limit_duration_in_minutes = 1
+    rate_limit_threshold           = var.chatbot_rate_limit_per_minute
+
+    match_condition {
+      match_variable = "RequestHeader"
+      selector       = "Host"
+      operator       = "Equal"
+      transforms     = ["Lowercase"]
+      match_values   = [local.chatbot_host]
+    }
+  }
+
+  custom_rule {
+    name                           = "RateLimitPhoenix"
+    enabled                        = true
+    priority                       = 220
+    type                           = "RateLimitRule"
+    action                         = "Block"
+    rate_limit_duration_in_minutes = 1
+    rate_limit_threshold           = var.phoenix_rate_limit_per_minute
+
+    match_condition {
+      match_variable     = "RequestHeader"
+      selector           = "Host"
+      operator           = "Equal"
+      negation_condition = true
+      transforms         = ["Lowercase"]
+      match_values       = [local.chatbot_host]
+    }
+  }
 }
 
 # Azure Front Door profile (Front Door Standard).
