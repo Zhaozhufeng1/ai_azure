@@ -10,6 +10,9 @@ variable "memory_job_principal_id" { type = string }
 variable "doc_ingest_principal_id" { type = string }
 # The kill-switch job's managed identity (kill_switch_automation module).
 variable "kill_switch_job_principal_id" { type = string }
+# Application Insights (core module): local auth is disabled, so its senders
+# need Monitoring Metrics Publisher on it.
+variable "app_insights_id" { type = string }
 variable "openai_account_id" { type = string }
 variable "search_service_id" { type = string }
 variable "search_index_name" { type = string }
@@ -470,6 +473,29 @@ resource "azurerm_role_assignment" "mcp_content_safety" {
   scope                = var.content_safety_id
   role_definition_name = "Cognitive Services User"
   principal_id         = var.mcp_principal_id
+}
+
+# Telemetry senders -> Application Insights. Local auth is disabled there, so
+# the exporters sign in with these identities (igm_shared.telemetry for the
+# agents, MCP and memory job; APPLICATIONINSIGHTS_AUTHENTICATION_STRING for the
+# doc-ingest Function host). The role name says "metrics" but covers all
+# telemetry. APIM's logger has its own grant (modules/apim).
+locals {
+  telemetry_senders = merge(
+    { for k, id in var.agent_principal_ids : "agent-${k}" => id },
+    {
+      mcp        = var.mcp_principal_id
+      memory_job = var.memory_job_principal_id
+      doc_ingest = var.doc_ingest_principal_id
+    },
+  )
+}
+
+resource "azurerm_role_assignment" "telemetry_publisher" {
+  for_each             = local.telemetry_senders
+  scope                = var.app_insights_id
+  role_definition_name = "Monitoring Metrics Publisher"
+  principal_id         = each.value
 }
 
 # Agents read no secrets: their only Key Vault access is the task-token keys below.

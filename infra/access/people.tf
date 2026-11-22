@@ -76,10 +76,16 @@ locals {
     search_data    = { scope = local.t.search_service_id, role = "Search Index Data Contributor" }
     frontend_blob  = { scope = local.t.frontend_storage_id, role = "Storage Blob Data Contributor" }
   }
-  # With the eval platform: write the agents' Phoenix key (make phoenix-ingest-key).
-  phoenix_operator_roles = try(local.t.phoenix, null) == null ? {} : {
-    kv_secrets = { scope = local.t.key_vault_id, role = "Key Vault Secrets Officer" }
-  }
+  # With the eval platform: write the agents' Phoenix key (make phoenix-ingest-key)
+  # and publish the eval report to Application Insights (`make eval-*`: local
+  # auth is disabled there, so the exporter signs in with the operator's az login).
+  phoenix_operator_roles = try(local.t.phoenix, null) == null ? {} : merge(
+    { kv_secrets = { scope = local.t.key_vault_id, role = "Key Vault Secrets Officer" } },
+    # Until the main stack is applied with this output.
+    try(local.t.app_insights_id, null) == null ? {} : {
+      appi_publish = { scope = local.t.app_insights_id, role = "Monitoring Metrics Publisher" }
+    },
+  )
   all_operator_roles = merge(local.operator_roles, local.phoenix_operator_roles)
 }
 

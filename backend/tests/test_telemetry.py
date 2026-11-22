@@ -70,8 +70,9 @@ class TestSetupTelemetry:
         assert resource.attributes["agent.type"] == "supervisor"
 
     def test_with_connection_string(self) -> None:
-        """With a connection string, traces, logs and metrics all go to Azure Monitor."""
+        """With a connection string, all three signals go to Azure Monitor, signed in."""
         cs = "InstrumentationKey=abc-123;IngestionEndpoint=https://example.com/"
+        cred = object()
         with (
             patch("igm_shared.telemetry.FastAPIInstrumentor"),
             patch("igm_shared.telemetry.HTTPXClientInstrumentor"),
@@ -88,14 +89,42 @@ class TestSetupTelemetry:
                 side_effect=lambda **_: logging.NullHandler(),
             ),
         ):
-            setup_telemetry(service_name="test", app_insights_connection_string=cs)
+            setup_telemetry(service_name="test", app_insights_connection_string=cs, credential=cred)
 
-        trace_exporter.from_connection_string.assert_called_once_with(cs)
-        log_exporter.from_connection_string.assert_called_once_with(cs)
-        metric_exporter.from_connection_string.assert_called_once_with(cs)
+        # App Insights has local auth disabled: every exporter signs in with Entra.
+        trace_exporter.from_connection_string.assert_called_once_with(cs, credential=cred)
+        log_exporter.from_connection_string.assert_called_once_with(cs, credential=cred)
+        metric_exporter.from_connection_string.assert_called_once_with(cs, credential=cred)
         span_processor.assert_called_once()
         set_logger_provider.assert_called_once()
         set_meter_provider.assert_called_once()
+
+    def test_default_credential(self) -> None:
+        """Without a credential, the exporters use DefaultAzureCredential (the managed identity)."""
+        cs = "InstrumentationKey=abc-123;IngestionEndpoint=https://example.com/"
+        with (
+            patch("igm_shared.telemetry.FastAPIInstrumentor"),
+            patch("igm_shared.telemetry.HTTPXClientInstrumentor"),
+            patch("igm_shared.telemetry.AzureMonitorTraceExporter") as trace_exporter,
+            patch("igm_shared.telemetry.AzureMonitorLogExporter"),
+            patch("igm_shared.telemetry.AzureMonitorMetricExporter"),
+            patch("igm_shared.telemetry.BatchSpanProcessor"),
+            patch("igm_shared.telemetry.BatchLogRecordProcessor"),
+            patch("igm_shared.telemetry.PeriodicExportingMetricReader"),
+            patch("igm_shared.telemetry.set_logger_provider"),
+            patch("igm_shared.telemetry.metrics.set_meter_provider"),
+            patch(
+                "igm_shared.telemetry.LoggingHandler",
+                side_effect=lambda **_: logging.NullHandler(),
+            ),
+            patch("azure.identity.DefaultAzureCredential") as default_credential,
+        ):
+            setup_telemetry(service_name="test", app_insights_connection_string=cs)
+
+        default_credential.assert_called_once_with()
+        trace_exporter.from_connection_string.assert_called_once_with(
+            cs, credential=default_credential.return_value
+        )
 
 
 class TestGetTracer:

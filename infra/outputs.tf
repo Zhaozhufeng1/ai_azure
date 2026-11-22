@@ -137,6 +137,8 @@ output "access_targets" {
     storage_docs_id     = module.core.storage_docs_id
     frontend_storage_id = module.core.frontend_storage_id
     search_service_id   = module.search.search_service_id
+    # Entra-only ingestion: operators publish the eval report with az login.
+    app_insights_id = module.core.app_insights_id
     # Automatic containment: who may write the kill state and start the job.
     # The eval platform's app roles (null without Phoenix).
     phoenix = var.phoenix_enabled ? module.phoenix[0].access_targets : null

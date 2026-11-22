@@ -64,16 +64,16 @@ module "ai" {
 }
 
 module "apim" {
-  source                           = "./modules/apim"
-  name_prefix                      = local.name_prefix
-  location                         = var.location
-  resource_group_name              = data.azurerm_resource_group.rg.name
-  aoai_endpoint                    = module.ai.openai_endpoint
-  app_insights_id                  = module.core.app_insights_id
-  app_insights_instrumentation_key = module.core.app_insights_instrumentation_key
-  tenant_id                        = var.tenant_id
-  agents_app_client_id             = module.identity.agents_app_id
-  kill_switch_fragment             = module.kill_switch.fragment_name
+  source                         = "./modules/apim"
+  name_prefix                    = local.name_prefix
+  location                       = var.location
+  resource_group_name            = data.azurerm_resource_group.rg.name
+  aoai_endpoint                  = module.ai.openai_endpoint
+  app_insights_id                = module.core.app_insights_id
+  app_insights_connection_string = module.core.app_insights_connection_string
+  tenant_id                      = var.tenant_id
+  agents_app_client_id           = module.identity.agents_app_id
+  kill_switch_fragment           = module.kill_switch.fragment_name
   # Phoenix's managed identity may call /openai with its Azure OpenAI token.
   phoenix_principal_id = local.phoenix_llm ? module.phoenix[0].principal_id : ""
   eval_deployment      = module.ai.eval_deployment
@@ -285,6 +285,7 @@ module "identity" {
   mcp_principal_id        = module.container_apps.mcp_identity_principal_id
   memory_job_principal_id = module.container_apps.memory_job_principal_id
   doc_ingest_principal_id = module.doc_ingest.principal_id
+  app_insights_id         = module.core.app_insights_id
   openai_account_id       = module.ai.openai_account_id
   search_service_id       = module.search.search_service_id
   search_index_name       = var.search_index_name

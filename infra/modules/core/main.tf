@@ -28,13 +28,21 @@ resource "azurerm_log_analytics_workspace" "law" {
   tags                = var.tags
 }
 
+# Secretless ingestion: local auth is disabled, so App Insights accepts only
+# telemetry signed with an Entra token. The connection string (and its
+# instrumentation key) is then only an address: holding it no longer lets
+# anyone write telemetry. Every sender's identity holds Monitoring Metrics
+# Publisher on this resource: the agents, MCP, memory job and doc-ingest
+# Function (modules/identity), APIM's logger (modules/apim) and operators
+# running the eval report (infra/access).
 resource "azurerm_application_insights" "appi" {
-  name                = "appi-${var.name_prefix}"
-  location            = var.location
-  resource_group_name = var.resource_group_name
-  workspace_id        = azurerm_log_analytics_workspace.law.id
-  application_type    = "web"
-  tags                = var.tags
+  name                          = "appi-${var.name_prefix}"
+  location                      = var.location
+  resource_group_name           = var.resource_group_name
+  workspace_id                  = azurerm_log_analytics_workspace.law.id
+  application_type              = "web"
+  local_authentication_disabled = true
+  tags                          = var.tags
 }
 
 resource "azurerm_key_vault" "kv" {
@@ -292,10 +300,6 @@ data "azurerm_client_config" "current" {}
 output "log_analytics_id" { value = azurerm_log_analytics_workspace.law.id }
 output "log_analytics_workspace_guid" { value = azurerm_log_analytics_workspace.law.workspace_id }
 output "app_insights_id" { value = azurerm_application_insights.appi.id }
-output "app_insights_instrumentation_key" {
-  value     = azurerm_application_insights.appi.instrumentation_key
-  sensitive = true
-}
 output "app_insights_connection_string" {
   value     = azurerm_application_insights.appi.connection_string
   sensitive = true
