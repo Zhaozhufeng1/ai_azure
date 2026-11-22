@@ -39,7 +39,7 @@ Run one phase with `./scripts/test.sh phase<N>`; `FAIL_FAST=true` stops at the f
 
 ## Phase 2: Backend Unit Tests (shared library)
 
-`test.sh` runs 2.1–2.9 as one pytest check (109 tests) and 2.10 separately.
+`test.sh` runs 2.1–2.9 as one pytest check (109 tests), and 2.10 and 2.11 separately.
 
 | # | Test | File | Tests | Status |
 |---|------|------|-------|--------|
@@ -53,6 +53,7 @@ Run one phase with `./scripts/test.sh phase<N>`; `FAIL_FAST=true` stops at the f
 | 2.8 | Telemetry setup (traces, logs, metrics exporters) | `tests/test_telemetry.py` | 7 | ✅ |
 | 2.9 | Delegation policy | `tests/test_delegation.py` | 6 | ✅ |
 | 2.10 | Pytest warnings as errors | `pytest tests/test_config.py -W error::DeprecationWarning -W error::UserWarning -W error::FutureWarning` | — | ✅ |
+| 2.11 | Agent registry: `infra/agents.yaml` rules (kinds, one supervisor, specialists' route/labels/user group, valid labels), the backend's `AGENT_LABEL_POLICY` / `AGENT_REGISTRY` / `DELEGATION_POLICY` defaults match it, `registry.py` (fail closed on bad JSON), supervisor routing built from it | `tests/test_agent_registry.py` | 21 | ✅ 2026-11-22 |
 
 ## Phase 3: Backend Integration Tests (mocked)
 

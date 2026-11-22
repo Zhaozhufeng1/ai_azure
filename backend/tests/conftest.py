@@ -50,6 +50,11 @@ def _reset_globals() -> Any:
     _history_mod._memory.clear()
     _labels_mod.reset_cache()
 
+    # The cached agent registry
+    import igm_shared.registry as _registry_mod
+
+    _registry_mod.reset_cache()
+
     # In-process kept ratings (table rows and record blobs)
     import igm_shared.feedback_store as _feedback_mod
 

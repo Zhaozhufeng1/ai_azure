@@ -1063,6 +1063,9 @@ phase1() {
 #   2.9 test_delegation.py    [6]  — delegation policy: open/group-restricted
 #                                    targets, unknown targets and invalid
 #                                    policy denied
+#   2.11 test_agent_registry.py — infra/agents.yaml rules, the backend
+#                                    defaults match it, registry.py, the
+#                                    supervisor's routing built from it
 # ---------------------------------------------------------------------------
 
 phase2() {
@@ -1094,6 +1097,10 @@ phase2() {
     # Calls .venv/bin/python3 directly, so it needs the repo's .venv.
     check "2.10 Pytest warnings" \
         bash -c '.venv/bin/python3 -m pytest backend/tests/test_config.py -W error::DeprecationWarning -W error::UserWarning -W error::FutureWarning -q 2>&1 | tail -1 | grep -q "passed"'
+
+    # 2.11 The agent registry (infra/agents.yaml) and its runtime view.
+    check "2.11 Agent registry" \
+        python3 -m pytest backend/tests/test_agent_registry.py -q --tb=short
 
     summary "Phase 2"
 }

@@ -1,6 +1,8 @@
 variable "name_prefix" { type = string }
 variable "location" { type = string }
 variable "resource_group_name" { type = string }
+# The specialists (infra/agents.yaml): one subscription each.
+variable "specialists" { type = list(string) }
 variable "tags" { type = map(string) }
 
 # Service Bus Namespace for async agent workflow orchestration.
@@ -26,9 +28,11 @@ resource "azurerm_servicebus_topic" "agent_tasks" {
   default_message_ttl          = "PT5M" # 5 minutes TTL
 }
 
-# Subscription for HR specialist — only receives messages with target = "hr"
-resource "azurerm_servicebus_subscription" "hr" {
-  name                = "hr"
+# One subscription per specialist; it only receives messages with
+# target = '<specialist>'.
+resource "azurerm_servicebus_subscription" "specialist" {
+  for_each            = toset(var.specialists)
+  name                = each.key
   topic_id            = azurerm_servicebus_topic.agent_tasks.id
   max_delivery_count  = 3
   requires_session    = true
@@ -38,29 +42,12 @@ resource "azurerm_servicebus_subscription" "hr" {
   # Stuck messages are bounded by default_message_ttl + max_delivery_count.
 }
 
-# SQL filter rule for HR subscription: only route messages targeting HR
-resource "azurerm_servicebus_subscription_rule" "hr_filter" {
-  name            = "hr-filter"
-  subscription_id = azurerm_servicebus_subscription.hr.id
+resource "azurerm_servicebus_subscription_rule" "specialist_filter" {
+  for_each        = toset(var.specialists)
+  name            = "${each.key}-filter"
+  subscription_id = azurerm_servicebus_subscription.specialist[each.key].id
   filter_type     = "SqlFilter"
-  sql_filter      = "target = 'hr'"
-}
-
-# Subscription for Research specialist — only receives messages with target = "research"
-resource "azurerm_servicebus_subscription" "research" {
-  name                = "research"
-  topic_id            = azurerm_servicebus_topic.agent_tasks.id
-  max_delivery_count  = 3
-  requires_session    = true
-  default_message_ttl = "PT5M"
-}
-
-# SQL filter rule for Research subscription
-resource "azurerm_servicebus_subscription_rule" "research_filter" {
-  name            = "research-filter"
-  subscription_id = azurerm_servicebus_subscription.research.id
-  filter_type     = "SqlFilter"
-  sql_filter      = "target = 'research'"
+  sql_filter      = "target = '${each.key}'"
 }
 
 # Subscription for Supervisor replies — receives completed task results
@@ -119,11 +106,10 @@ output "servicebus_topic_id" {
 
 # Subscription each agent receives from, keyed by agent name.
 output "servicebus_subscription_ids" {
-  value = {
-    supervisor = azurerm_servicebus_subscription.supervisor_replies.id
-    hr         = azurerm_servicebus_subscription.hr.id
-    research   = azurerm_servicebus_subscription.research.id
-  }
+  value = merge(
+    { supervisor = azurerm_servicebus_subscription.supervisor_replies.id },
+    { for k, sub in azurerm_servicebus_subscription.specialist : k => sub.id },
+  )
 }
 
 output "servicebus_supervisor_inbox_id" {

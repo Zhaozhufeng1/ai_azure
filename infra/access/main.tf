@@ -11,7 +11,8 @@ data "terraform_remote_state" "main" {
   }
 }
 
-# Microsoft Graph, for the CI identities' application permissions.
+# Microsoft Graph, for the CI identities' application permissions and the
+# Phoenix sign-in consent (people.tf).
 data "azuread_service_principal" "msgraph" {
   client_id = "00000003-0000-0000-c000-000000000000"
 }

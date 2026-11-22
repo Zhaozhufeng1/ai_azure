@@ -76,9 +76,8 @@ variable "key_vault_uri" {
 }
 
 variable "container_apps" {
-  description = "Short names of the container apps (ca-<prefix>-<name>) whose metrics the envelope reads."
+  description = "Short names of the container apps (ca-<prefix>-<name>) whose metrics the envelope reads: the agents and tools of infra/agents.yaml."
   type        = list(string)
-  default     = ["supervisor", "hr", "research", "mcp"]
 }
 
 variable "curator_image" {

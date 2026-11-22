@@ -115,3 +115,16 @@ resource "azuread_app_role_assignment" "phoenix" {
   principal_object_id = each.value.id
   resource_object_id  = local.t.phoenix.sp_object_id
 }
+
+# Admin consent for the Phoenix app's OIDC sign-in scopes (openid, profile,
+# email on Microsoft Graph, requested by modules/phoenix), for every user. The
+# tenant does not let users consent themselves, so without it every user but
+# one who consented earlier gets "Need admin approval". Who may sign in is
+# still decided by the role assignments above (assignment required).
+resource "azuread_service_principal_delegated_permission_grant" "phoenix_signin" {
+  count = try(local.t.phoenix, null) == null ? 0 : 1
+
+  service_principal_object_id          = local.t.phoenix.sp_object_id
+  resource_service_principal_object_id = data.azuread_service_principal.msgraph.object_id
+  claim_values                         = ["openid", "profile", "email"]
+}
