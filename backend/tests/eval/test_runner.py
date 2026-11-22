@@ -277,6 +277,20 @@ class TestSummary:
             == 24
         )
 
+    def test_publish_signs_in_with_entra(self) -> None:
+        """App Insights has local auth disabled: the exporter gets a credential."""
+        from unittest.mock import patch
+
+        cs = "InstrumentationKey=abc;IngestionEndpoint=https://example.com/"
+        cred = object()
+        with patch("azure.monitor.opentelemetry.exporter.AzureMonitorLogExporter") as exporter:
+            summary.publish(
+                summary.online_records({"helpfulness": {"count": 3, "mean_score": 0.8}}, 24),
+                cs,
+                credential=cred,
+            )
+        exporter.from_connection_string.assert_called_once_with(cs, credential=cred)
+
 
 class TestCli:
     def test_redaction_keeps_ids(self) -> None:

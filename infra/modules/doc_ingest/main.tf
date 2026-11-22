@@ -227,6 +227,13 @@ resource "azapi_resource" "function_app" {
           { name = "AzureWebJobsStorage__credential", value = "managedidentity" },
           { name = "AzureWebJobsStorage__clientId", value = azurerm_user_assigned_identity.doc_ingest.client_id },
           { name = "APPLICATIONINSIGHTS_CONNECTION_STRING", value = var.app_insights_connection_string },
+          # App Insights has local auth disabled: the host signs its telemetry
+          # in with the user-assigned identity (Monitoring Metrics Publisher,
+          # modules/identity).
+          {
+            name  = "APPLICATIONINSIGHTS_AUTHENTICATION_STRING"
+            value = "Authorization=AAD;ClientId=${azurerm_user_assigned_identity.doc_ingest.client_id}"
+          },
           # DefaultAzureCredential: the user-assigned identity.
           { name = "AZURE_CLIENT_ID", value = azurerm_user_assigned_identity.doc_ingest.client_id },
           { name = "AZURE_TENANT_ID", value = data.azurerm_client_config.current.tenant_id },

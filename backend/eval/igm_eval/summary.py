@@ -115,8 +115,14 @@ def online_records(stats: dict[str, dict[str, float]], window_hours: float) -> l
     ]
 
 
-def publish(records: list[dict[str, Any]], connection_string: str) -> None:
-    """Send the records to Application Insights (AppTraces, AppRoleName igm-pilot.eval-runner)."""
+def publish(records: list[dict[str, Any]], connection_string: str, credential: Any = None) -> None:
+    """Send the records to Application Insights (AppTraces, AppRoleName igm-pilot.eval-runner).
+
+    App Insights accepts Entra-authenticated telemetry only: the exporter signs
+    in with `credential`, default DefaultAzureCredential (your `az login`),
+    which needs Monitoring Metrics Publisher on App Insights (infra/access gives
+    it to operators). The connection string only gives the endpoint.
+    """
     if not records:
         return
     from azure.monitor.opentelemetry.exporter import AzureMonitorLogExporter
@@ -124,11 +130,17 @@ def publish(records: list[dict[str, Any]], connection_string: str) -> None:
     from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
     from opentelemetry.sdk.resources import Resource
 
+    if credential is None:
+        from azure.identity import DefaultAzureCredential
+
+        credential = DefaultAzureCredential()
     provider = LoggerProvider(
         resource=Resource({"service.name": "eval-runner", "service.namespace": "igm-pilot"})
     )
     provider.add_log_record_processor(
-        BatchLogRecordProcessor(AzureMonitorLogExporter.from_connection_string(connection_string))
+        BatchLogRecordProcessor(
+            AzureMonitorLogExporter.from_connection_string(connection_string, credential=credential)
+        )
     )
     handler = LoggingHandler(level=logging.INFO, logger_provider=provider)
     report = logging.getLogger("igm.eval.report")

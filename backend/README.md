@@ -700,12 +700,14 @@ security event. Per replica only (no shared store).
 
 ### `telemetry`
 
-- `setup_telemetry(service_name, app_insights_connection_string, agent_type)`: resource
+- `setup_telemetry(service_name, app_insights_connection_string, agent_type, credential)`: resource
   `service.name`, `service.namespace = igm-pilot`, `agent.type` (Application Insights role name
   `igm-pilot.<service_name>`); console logging at INFO (`azure` and `httpx` loggers at WARNING)
   in the format `LEVEL logger [turn=<id> trace=<id>]: message` (`-` outside a turn or span), via
   `TurnLogFilter` on the console handler; `TurnSpanProcessor` on the tracer provider; with a
-  connection string, the Azure Monitor **trace, log and metric** exporters (logs through a
+  connection string, the Azure Monitor **trace, log and metric** exporters, signed in with
+  `credential` (default `DefaultAzureCredential`: the managed identity, `az login` locally),
+  since App Insights has local auth disabled (logs through a
   `LoggingHandler` on the root logger with `TurnLogFilter`, excluding the exporters' own and the
   Azure SDK loggers; metrics every 60 s); FastAPI and HTTPX auto-instrumentation (which also
   propagate `baggage`). Skipped when `OTEL_SDK_DISABLED=true` (tests).
@@ -1461,7 +1463,7 @@ Start with the logs: `az containerapp logs show -n <app> -g rg-igm-architecture-
 | Research specialist error `Server error '500 ...' for url '.../tools/call'` | MCP `web_search` raised (`WebSearchError`): `FOUNDRY_PROJECT_ENDPOINT`/`BING_CONNECTION_ID` not set, the MCP identity lacks the Foundry agent runner role, or the agent run did not complete. See the MCP app's logs. |
 | 500 with `Name or service not known` in `content_safety` | `CONTENT_SAFETY_ENDPOINT` does not resolve (needs the account's custom subdomain). |
 | `SessionLockLostError` | A held session outlived its lock without renewal (fixed by `AutoLockRenewer`). |
-| No data in Application Insights | `APP_INSIGHTS_CONNECTION_STRING` missing, or an old image; data takes a few minutes to appear. |
+| No data in Application Insights | `APP_INSIGHTS_CONNECTION_STRING` missing, or an old image; data takes a few minutes to appear. Exporter 401/403: the identity lacks Monitoring Metrics Publisher on App Insights (local auth is disabled, so the connection string alone is refused), or the role is still propagating; locally, your `az login` needs that role. |
 | 503 `{"error": "kill_switch", ...}` with `X-IGM-Kill-Switch: engaged` | A kill is engaged (APIM or the service). `make kill-switch-status` (or `python -m igm_kill_switch status`) lists them; the `kill_switch_blocked` event names the point and scope. |
 | Everything refused, kill reason `Kill switch state unavailable (fail closed)`, no kill engaged | The service cannot read the state: `KILL_SWITCH_STATE_URL` wrong, APIM governance API returns 401/5xx (no `KILL_SWITCH_TOKEN_SCOPE`, or the identity has no app role on the agents app, e.g. MCP without `KillSwitch.Read`), or the named value is not valid. Look for `Kill switch state could not be read` in the console logs. |
 | Specialist error `Disabled by kill switch (...)` | A fan-out (`fan_out`) or worker (`agent_worker`) kill, or a model/route kill raised inside the handler. |

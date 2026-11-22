@@ -31,9 +31,12 @@ resource "azurerm_cognitive_deployment" "chat" {
     version = "2025-08-07"
   }
 
+  # 100K tokens per minute. One chatbot question is a supervisor call plus up
+  # to two specialist calls, so 10 would 429 with a few concurrent users.
+  # GlobalStandard bills per token, not per unit of capacity.
   scale {
     type     = "GlobalStandard"
-    capacity = 10
+    capacity = 100
   }
 }
 

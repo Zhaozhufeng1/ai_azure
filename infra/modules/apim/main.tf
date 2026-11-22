@@ -1,9 +1,23 @@
+terraform {
+  required_providers {
+    azurerm = {
+      source = "hashicorp/azurerm"
+    }
+    azapi = {
+      source = "Azure/azapi"
+    }
+  }
+}
+
 variable "name_prefix" { type = string }
 variable "location" { type = string }
 variable "resource_group_name" { type = string }
 variable "aoai_endpoint" { type = string }
 variable "app_insights_id" { type = string }
-variable "app_insights_instrumentation_key" { type = string }
+variable "app_insights_connection_string" {
+  type      = string
+  sensitive = true
+}
 variable "tenant_id" { type = string }
 variable "tags" { type = map(string) }
 variable "agents_app_client_id" { type = string }
@@ -67,16 +81,43 @@ resource "azurerm_api_management_named_value" "agents_app_client_id" {
   secret              = false
 }
 
-# Logger for Application Insights.
-resource "azurerm_api_management_logger" "appi" {
-  name                = "appi-${var.name_prefix}"
-  resource_group_name = var.resource_group_name
-  api_management_name = azurerm_api_management.apim.name
-  resource_id         = var.app_insights_id
+# APIM's identity may publish to Application Insights (local auth is disabled
+# there, so the logger signs in with it).
+resource "azurerm_role_assignment" "apim_telemetry_publisher" {
+  scope                = var.app_insights_id
+  role_definition_name = "Monitoring Metrics Publisher"
+  principal_id         = azurerm_api_management.apim.identity[0].principal_id
+}
 
-  application_insights {
-    instrumentation_key = var.app_insights_instrumentation_key
+# Logger for Application Insights, signed in with APIM's system-assigned
+# identity (credentials.identityClientId), not the instrumentation key: App
+# Insights has local auth disabled. azurerm 3.x's logger takes only a key or
+# connection string, so this one is azapi. It has a new name: the old key-based
+# logger "appi-<prefix>" is destroyed after the diagnostic below moves here.
+# The credentials go in sensitive_body: APIM stores them as a named value and
+# returns only a reference, so they are written on create and not compared.
+resource "azapi_resource" "appi_logger" {
+  type      = "Microsoft.ApiManagement/service/loggers@2022-08-01"
+  name      = "appi-mi-${var.name_prefix}"
+  parent_id = azurerm_api_management.apim.id
+
+  body = {
+    properties = {
+      loggerType  = "applicationInsights"
+      description = "Application Insights, managed identity"
+      resourceId  = var.app_insights_id
+    }
   }
+  sensitive_body = {
+    properties = {
+      credentials = {
+        connectionString = var.app_insights_connection_string
+        identityClientId = "SystemAssigned"
+      }
+    }
+  }
+
+  depends_on = [azurerm_role_assignment.apim_telemetry_publisher]
 }
 
 # Global (all APIs) policy: strips backend-identifying response headers and
@@ -91,7 +132,7 @@ resource "azurerm_api_management_diagnostic" "appi" {
   identifier                = "applicationinsights"
   resource_group_name       = var.resource_group_name
   api_management_name       = azurerm_api_management.apim.name
-  api_management_logger_id  = azurerm_api_management_logger.appi.id
+  api_management_logger_id  = azapi_resource.appi_logger.id
   always_log_errors         = true
   log_client_ip             = true
   http_correlation_protocol = "W3C"

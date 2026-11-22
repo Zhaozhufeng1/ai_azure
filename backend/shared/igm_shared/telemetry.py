@@ -1,7 +1,11 @@
 """OpenTelemetry setup and observability helpers for agent and MCP applications.
 
 Exports all three signals to Application Insights (workspace-based, so they
-also land in Log Analytics, where Azure Monitor alerts and Sentinel read them):
+also land in Log Analytics, where Azure Monitor alerts and Sentinel read them).
+App Insights accepts Entra-authenticated telemetry only (local auth disabled):
+the exporters sign in with DefaultAzureCredential (the app's managed identity,
+AZURE_CLIENT_ID, which holds Monitoring Metrics Publisher on App Insights; your
+`az login` locally). The connection string only says where to send.
 
   - Traces  -> AppRequests / AppDependencies (FastAPI + HTTPX instrumentation,
                custom spans).
@@ -67,7 +71,13 @@ security_logger = logging.getLogger("igm.security")
 
 # Loggers whose records must not be exported: the exporters' own logs would
 # feed back into themselves, and the Azure SDKs are noisy.
-_NOT_EXPORTED = ("azure.monitor.opentelemetry", "opentelemetry", "azure.core", "urllib3")
+_NOT_EXPORTED = (
+    "azure.monitor.opentelemetry",
+    "opentelemetry",
+    "azure.core",
+    "azure.identity",
+    "urllib3",
+)
 
 # Console lines (ContainerAppConsoleLogs_CL) carry the turn and trace IDs, so
 # container logs join the turn's audit envelope (backend/audit_envelope/).
@@ -100,6 +110,7 @@ def setup_telemetry(
     service_name: str,
     app_insights_connection_string: str | None = None,
     agent_type: str | None = None,
+    credential: Any = None,
 ) -> None:
     """Initialize OpenTelemetry traces, logs and metrics with export to Application Insights.
 
@@ -112,6 +123,8 @@ def setup_telemetry(
         app_insights_connection_string: Optional App Insights connection string.
             If not set, telemetry is still collected but not exported (useful for local dev).
         agent_type: Optional agent type for ABAC context (e.g. "supervisor", "research").
+        credential: Entra credential the exporters sign in with; default
+            DefaultAzureCredential (the managed identity in Azure).
     """
     global _tracer, _service_name
     _service_name = service_name or _service_name
@@ -145,21 +158,30 @@ def setup_telemetry(
         provider.add_span_processor(phoenix)
 
     # Export to Application Insights. Its ingestion endpoint does not accept
-    # OTLP, so use the Azure Monitor exporters, which read the connection string.
-    # Without the eval content attributes (prompts, messages, tool data):
-    # those are for Phoenix only.
+    # OTLP, so use the Azure Monitor exporters: the connection string gives the
+    # endpoint, the credential the Entra token (local auth is disabled, so
+    # telemetry without a token is rejected). Without the eval content
+    # attributes (prompts, messages, tool data): those are for Phoenix only.
     if app_insights_connection_string:
         cs = app_insights_connection_string
+        if credential is None:
+            from azure.identity import DefaultAzureCredential
+
+            credential = DefaultAzureCredential()
         provider.add_span_processor(
             BatchSpanProcessor(
-                eval_tracing.without_content(AzureMonitorTraceExporter.from_connection_string(cs))
+                eval_tracing.without_content(
+                    AzureMonitorTraceExporter.from_connection_string(cs, credential=credential)
+                )
             )
         )
 
         # Logs -> AppTraces, with the active trace/span IDs for correlation.
         logger_provider = LoggerProvider(resource=resource)
         logger_provider.add_log_record_processor(
-            BatchLogRecordProcessor(AzureMonitorLogExporter.from_connection_string(cs))
+            BatchLogRecordProcessor(
+                AzureMonitorLogExporter.from_connection_string(cs, credential=credential)
+            )
         )
         set_logger_provider(logger_provider)
         handler = LoggingHandler(level=logging.INFO, logger_provider=logger_provider)
@@ -169,7 +191,8 @@ def setup_telemetry(
 
         # Metrics -> AppMetrics, exported every minute.
         reader = PeriodicExportingMetricReader(
-            AzureMonitorMetricExporter.from_connection_string(cs), export_interval_millis=60_000
+            AzureMonitorMetricExporter.from_connection_string(cs, credential=credential),
+            export_interval_millis=60_000,
         )
         metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=[reader]))
 

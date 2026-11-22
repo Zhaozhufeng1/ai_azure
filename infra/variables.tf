@@ -51,8 +51,8 @@ variable "aoai_eval_deployment" {
 
 variable "aoai_eval_capacity" {
   type        = number
-  description = "Capacity of aoai_eval_deployment (GlobalStandard, thousands of tokens per minute)."
-  default     = 10
+  description = "Capacity of aoai_eval_deployment (GlobalStandard, thousands of tokens per minute). Phoenix's assistant sends ~10K tokens per request (system prompt and tool definitions), so 10 returned 429 on the first call; 500 leaves room for several assistant turns, playground runs and the LLM judge at once. Billed per token, not per unit."
+  default     = 500
 }
 
 variable "aoai_embedding_model" {
