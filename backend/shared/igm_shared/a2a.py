@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
+from . import registry
 from .obo import exchange_token, get_obo_scope_for_agent
 
 
@@ -20,16 +21,59 @@ class AgentSkill(BaseModel):
     id: str
     name: str
     description: str
+    tags: list[str] = []
+
+
+class AgentProvider(BaseModel):
+    """Who provides the agent (A2A AgentProvider): the registry's owner."""
+
+    organization: str
+    url: str = ""
+
+
+class AgentCapabilities(BaseModel):
+    """A2A AgentCapabilities. Answers are complete messages: no streaming or push."""
+
+    streaming: bool = False
+    pushNotifications: bool = False  # A2A field name
 
 
 class AgentCard(BaseModel):
-    """Published at /.well-known/agent-card.json for discovery."""
+    """Published at /.well-known/agent-card.json for discovery.
+
+    Field names follow the A2A agent card (camelCase where A2A uses it). The
+    transport is this platform's own (tasks over Service Bus, POST /a2a/tasks
+    on the supervisor), not A2A JSON-RPC, so no protocolVersion or
+    preferredTransport is claimed. create_agent_app fills description and
+    provider from the agent registry (infra/agents.yaml) when the agent is
+    registered.
+    """
 
     name: str
     description: str
     version: str = "0.1.0"
     url: str
+    provider: AgentProvider | None = None
+    capabilities: AgentCapabilities = AgentCapabilities()
+    defaultInputModes: list[str] = ["text/plain"]  # A2A field name
+    defaultOutputModes: list[str] = ["text/plain"]  # A2A field name
     skills: list[AgentSkill] = []
+
+
+def registry_card(card: AgentCard, agent_id: str) -> AgentCard:
+    """The agent's card with description and provider from the agent registry.
+
+    `agent_id` is the agent's registry name (AGENT_ROLE, e.g. "hr"). An agent
+    missing from the registry (local runs without AGENT_ROLE) keeps its card
+    as written.
+    """
+    entry = registry.get(agent_id)
+    if entry is None:
+        return card
+    update: dict[str, Any] = {"description": entry.description or card.description}
+    if entry.owner:
+        update["provider"] = AgentProvider(organization=entry.owner)
+    return card.model_copy(update=update)
 
 
 class A2AMessage(BaseModel):

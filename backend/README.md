@@ -369,8 +369,12 @@ Every variable is listed under [Configuration](#configuration-environment-variab
 
 ### `a2a`
 
-Pydantic models for a minimal A2A protocol: `AgentSkill`, `AgentCard` (served at
-`/.well-known/agent-card.json`), `A2AMessage` (`role`, `content`), `A2ATaskRequest` (`turn_id`,
+Pydantic models for a minimal A2A protocol: `AgentSkill` (with `tags`), `AgentCard` (served at
+`/.well-known/agent-card.json`, with the A2A card fields `provider`, `capabilities` (no streaming,
+no push notifications), `defaultInputModes` / `defaultOutputModes` (`text/plain`); no
+`protocolVersion` or `preferredTransport`, since the transport is this platform's own, not A2A
+JSON-RPC). `registry_card(card, agent_id)` fills `description` and `provider.organization` from
+the agent registry (`AGENT_REGISTRY`) for a registered agent, `A2AMessage` (`role`, `content`), `A2ATaskRequest` (`turn_id`,
 the client's turn ID, optional and informational: the entry agent issues its own task ID;
 `message`, `caller_oid`, `caller_groups`), `A2ATaskResponse` (`task_id`, `status`, `content`).
 `A2AClient(base_url, bearer_token, target_agent)` can fetch a card and `POST /a2a/tasks`
@@ -385,7 +389,8 @@ which talk over Service Bus (and only the supervisor has `/a2a/tasks`).
   Terraform: `supervisor`, `hr`, `research`), else the card name;
 - calls `setup_telemetry(service_name=card.name, APP_INSIGHTS_CONNECTION_STRING)`;
 - `GET /healthz` → `{"status": "ok", "agent": <name>}` (no auth, no kill switch check);
-- `GET /.well-known/agent-card.json`.
+- `GET /.well-known/agent-card.json`: the card, with description and provider (owner) from the
+  agent registry when `AGENT_ROLE` names a registered agent (`a2a.registry_card`).
 
 That is all a specialist serves (`accept_tasks=False`): no HTTP task endpoint, work comes only
 from its `AgentWorker`, started in the `lifespan` the agent passes. With `accept_tasks=True` (the
@@ -1188,7 +1193,7 @@ Read by `igm_shared.config.Settings` unless noted. "Azure" lists where Terraform
 | `FEEDBACK_BLOB_ENDPOINT` | empty | Feedback store blobs: the account's blob endpoint or its APIM facade. **Empty = in-process** (local dev, tests). | supervisor: `{gw}/feedback-blob` |
 | `FEEDBACK_CONTAINER` | `feedback` | Feedback store container. | supervisor |
 | `DOCUMENT_GROUP_SENSITIVITY` | `{}` | JSON: document group object ID → `general`/`confidential`/`restricted` (Terraform). Missing group = `confidential`. | supervisor |
-| `AGENT_REGISTRY` | the entries of `infra/agents.yaml` | The agent registry's runtime view ([`registry.py`](shared/igm_shared/registry.py)), built by Terraform from `infra/agents.yaml`. JSON: agent → `{"kind", "display_name", "description", "route", "route_fallback"}`. The supervisor routes to the `specialist` entries: the router prompt lists them with their `route`, and users see their `display_name`. Unreadable = no specialists (fail closed). The default mirrors `infra/agents.yaml` (`tests/test_agent_registry.py`). | supervisor |
+| `AGENT_REGISTRY` | the entries of `infra/agents.yaml` | The agent registry's runtime view ([`registry.py`](shared/igm_shared/registry.py)), built by Terraform from `infra/agents.yaml`. JSON: agent → `{"kind", "display_name", "description", "owner", "route", "route_fallback"}`. The supervisor routes to the `specialist` entries: the router prompt lists them with their `route`, and users see their `display_name`. Unreadable = no specialists (fail closed). The default mirrors `infra/agents.yaml` (`tests/test_agent_registry.py`). | supervisor |
 | `AGENT_LABEL_POLICY` | hr confidential/restricted, group hr, internal; research general/general, group research, external | Each agent's label policy, built by Terraform from the `labels` of `infra/agents.yaml`. JSON: agent → `{"default", "max", "group", "accepts", "egress"}`: sensitivity of its replies (`max` also when it did not report its documents, and the most it may receive as context), its agent group, the groups whose non-general pieces it accepts, `internal`/`external` (external receives general pieces only). Missing agent or field fails closed: confidential/restricted, accepts only its own group, external. | supervisor |
 | `SHORT_TERM_DAYS` | `10` | Short-term context: conversations whose last turn is this recent. | supervisor |
 | `CONTEXT_CURRENT_TOKENS` / `CONTEXT_OTHER_TOKENS` | `2000` / `1000` | Context budgets (about 4 characters per token): the current conversation, newest first; summaries of other recent conversations. | supervisor |

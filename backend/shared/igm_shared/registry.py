@@ -6,6 +6,7 @@ the agents need at runtime as AGENT_REGISTRY, a JSON map of agent name ->
   kind            "supervisor" | "specialist" | "tool"
   display_name    how users see it ("HR assistant")
   description     what it does
+  owner           who is accountable for it
   route           (specialist) when the supervisor's router picks it
   route_fallback  (specialist) picked over the supervisor's own general
                   answer when the router is unsure
@@ -42,6 +43,7 @@ class AgentEntry:
     kind: str
     display_name: str
     description: str
+    owner: str = ""
     route: str = ""
     route_fallback: bool = False
 
@@ -55,6 +57,7 @@ def _entry(name: str, raw: Any) -> AgentEntry | None:
         kind=str(raw["kind"]),
         display_name=str(raw.get("display_name") or name),
         description=str(raw.get("description") or ""),
+        owner=str(raw.get("owner") or ""),
         route=str(raw.get("route") or ""),
         route_fallback=bool(raw.get("route_fallback", False)),
     )

@@ -96,3 +96,9 @@ phoenix_postgres_location = "eastus2"
 # (aoai_eval_deployment, gpt-5-mini-eval) through APIM /openai, as Phoenix's
 # managed identity: no key. Kill switch agent `phoenix`.
 phoenix_llm_enabled = true
+
+# --- Agent catalog (Azure API Center, Free; infra/modules/api_center) ---
+# The agents of infra/agents.yaml as API Center entries with their metadata.
+# Needs the resource provider registered once per subscription (subscription
+# scope): az provider register -n Microsoft.ApiCenter
+api_center_enabled = true

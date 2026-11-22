@@ -28,7 +28,7 @@ locals {
   # AGENT_REGISTRY (igm_shared/registry.py): what the agents need at runtime.
   agent_registry = jsonencode({
     for name, a in local.registry : name => merge(
-      { kind = a.kind, display_name = a.display_name, description = a.description },
+      { kind = a.kind, display_name = a.display_name, description = a.description, owner = a.owner },
       can(a.route) ? { route = trimspace(a.route) } : {},
       try(a.route_fallback, false) ? { route_fallback = true } : {},
     )
@@ -527,4 +527,20 @@ module "phoenix" {
   postgres_sku                = var.phoenix_postgres_sku
   postgres_location           = var.phoenix_postgres_location
   llm_endpoint                = local.phoenix_llm ? module.apim.gateway_url : ""
+}
+
+# Agent catalog: the agents of infra/agents.yaml in Azure API Center (Free),
+# with their metadata and a link to GET /governance/agents. A copy written on
+# apply; nothing on the request path reads it.
+module "api_center" {
+  source = "./modules/api_center"
+  count  = var.api_center_enabled ? 1 : 0
+
+  name_prefix           = local.name_prefix
+  location              = var.location
+  resource_group_id     = data.azurerm_resource_group.rg.id
+  tags                  = var.tags
+  agents                = local.registry
+  governance_agents_url = "${module.apim.gateway_url}/governance/agents"
+  lifecycle_stage       = var.api_center_lifecycle_stage
 }

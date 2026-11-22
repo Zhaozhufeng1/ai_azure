@@ -8,7 +8,12 @@
 #   - one Service Bus subscription per specialist (target = '<name>')
 #   - the container apps whose metrics the audit envelope reads
 #   - AGENT_REGISTRY, the runtime view the supervisor routes with
-#     (igm_shared/registry.py)
+#     (igm_shared/registry.py); each agent's card at
+#     /.well-known/agent-card.json takes its description and owner from it
+#   - GET /governance/agents: the registry with live kill switch status
+#     (modules/kill_switch)
+#   - the agent catalog in Azure API Center (modules/api_center, when
+#     api_center_enabled)
 # backend/tests/test_agent_registry.py checks this file and that the backend's
 # local-dev defaults match it.
 #

@@ -215,6 +215,7 @@ class Settings(BaseModel):
                     "supervisor": {
                         "kind": "supervisor",
                         "display_name": "IGM assistant",
+                        "owner": "IGM pilot team",
                         "description": (
                             "Routes each question to the specialists, combines their"
                             " answers, and answers simple general questions itself."
@@ -223,6 +224,7 @@ class Settings(BaseModel):
                     "hr": {
                         "kind": "specialist",
                         "display_name": "HR assistant",
+                        "owner": "IGM pilot team",
                         "description": (
                             "Answers HR policy, benefits and employee document"
                             " questions from the HR documents."
@@ -234,6 +236,7 @@ class Settings(BaseModel):
                     "research": {
                         "kind": "specialist",
                         "display_name": "research assistant",
+                        "owner": "IGM pilot team",
                         "description": (
                             "Researches complex or current questions on the public"
                             " web (Bing) and cites its sources."
@@ -249,6 +252,7 @@ class Settings(BaseModel):
                     "mcp": {
                         "kind": "tool",
                         "display_name": "MCP tool server",
+                        "owner": "IGM pilot team",
                         "description": (
                             "The tools the specialists call (document search, web"
                             " search, Key Vault, document storage), with the"
