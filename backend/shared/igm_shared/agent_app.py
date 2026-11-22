@@ -40,7 +40,7 @@ from igm_kill_switch import enforce_http, this_agent
 from pydantic import BaseModel
 
 from . import conversation_store, feedback_store, memory_store, task_store
-from .a2a import A2ATaskRequest, A2ATaskResponse, AgentCard
+from .a2a import A2ATaskRequest, A2ATaskResponse, AgentCard, registry_card
 from .auth import CallerContext, require_gateway, validate_token
 from .config import get_settings
 from .content_safety import format_categories, moderate_text
@@ -121,7 +121,7 @@ def create_agent_app(
 
     @app.get("/.well-known/agent-card.json")
     async def agent_card() -> dict:
-        return card.model_dump()
+        return registry_card(card, agent_id).model_dump()
 
     if not accept_tasks:
         return app

@@ -1231,8 +1231,11 @@ is put back by the next `make access-apply`. Then add the apply identity to `ent
 (see [Provision infrastructure](#1-provision-infrastructure)). Until the CI identities exist, apply
 Terraform locally and run CD by hand with `skip_terraform`.
 
-Registering the agents in **Agent 365 / AI Foundry** is still a manual, admin-level step
-(see `docs/plans/build-scope.md`).
+The agents are defined once in `infra/agents.yaml` (the agent registry). Terraform builds the
+platform from it, serves it with live kill switch status at `GET /governance/agents`, and, with
+`api_center_enabled`, registers every agent in **Azure API Center** (Free plan, `apic-<prefix>`)
+as the catalog (`infra/modules/api_center`). Registering them in **Agent 365** needs an Agent 365
+license in the tenant and is not done (see `docs/plans/build-scope.md`).
 
 ---
 
@@ -1404,7 +1407,8 @@ request into `main`.
   `traceparent`, which APIM continues (turn IDs make a reused one detectable); the APIM
   Consumption tier exports no gateway logs and no Front Door logs arrive, so `EdgeRequests` stays
   empty; no manifest or policy version columns yet.
-- Registering the agents in Agent 365 / AI Foundry and private networking for APIM are not done
+- Registering the agents in Agent 365 and private networking for APIM are not done (the agents are
+  catalogued in Azure API Center instead, as APIs: its Agent asset type has no ARM/CLI support yet)
   (the only Foundry agent is the web search agent behind the MCP tool).
 
 ## Status

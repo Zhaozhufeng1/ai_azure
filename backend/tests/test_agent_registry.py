@@ -72,6 +72,7 @@ def _runtime_registry(data: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "kind": a["kind"],
             "display_name": a["display_name"],
             "description": a["description"],
+            "owner": a["owner"],
         }
         if "route" in a:
             entry["route"] = a["route"].strip()
@@ -339,3 +340,107 @@ class TestGovernanceAgentsPolicy:
         assert 'url_template        = "/agents"' in main_tf
         assert "policies/governance_agents.xml" in main_tf
         assert "registry_b64 = base64encode(var.agent_catalog)" in main_tf
+
+
+class TestAgentCard:
+    """/.well-known/agent-card.json: A2A card fields, filled from the registry."""
+
+    def _card(self) -> Any:
+        from igm_shared.a2a import AgentCard, AgentSkill
+
+        return AgentCard(
+            name="specialist-hr",
+            description="Written in code.",
+            url="/",
+            skills=[AgentSkill(id="hr-qa", name="HR Q&A", description="Grounded HR answers.")],
+        )
+
+    def test_registered_agent_gets_registry_description_and_owner(self) -> None:
+        from igm_shared.a2a import registry_card
+
+        card = registry_card(self._card(), "hr").model_dump()
+        entry = _load()["hr"]
+        assert card["description"] == entry["description"]
+        assert card["provider"] == {"organization": entry["owner"], "url": ""}
+        assert card["name"] == "specialist-hr", "the name (telemetry, kill switch) is kept"
+
+    def test_unregistered_agent_keeps_its_card(self) -> None:
+        from igm_shared.a2a import registry_card
+
+        card = registry_card(self._card(), "specialist-hr").model_dump()
+        assert card["description"] == "Written in code."
+        assert card["provider"] is None
+
+    def test_a2a_card_fields(self) -> None:
+        card = self._card().model_dump()
+        assert card["capabilities"] == {"streaming": False, "pushNotifications": False}
+        assert card["defaultInputModes"] == ["text/plain"]
+        assert card["defaultOutputModes"] == ["text/plain"]
+        assert card["skills"][0]["tags"] == []
+        # The transport is the platform's own, not A2A JSON-RPC: nothing claims it.
+        assert "protocolVersion" not in card and "preferredTransport" not in card
+
+    def test_served_by_the_agent_app(self) -> None:
+        from fastapi.testclient import TestClient
+        from igm_kill_switch.enforcer import get_kill_switch
+        from igm_shared.agent_app import create_agent_app
+
+        # this_agent() reads AGENT_ROLE through the cached kill switch.
+        os.environ["AGENT_ROLE"] = "hr"
+        get_kill_switch.cache_clear()
+        try:
+            with TestClient(create_agent_app(self._card())) as client:
+                data = client.get("/.well-known/agent-card.json").json()
+        finally:
+            get_kill_switch.cache_clear()
+        assert data["description"] == _load()["hr"]["description"]
+        assert data["provider"]["organization"] == _load()["hr"]["owner"]
+
+
+API_CENTER = REPO / "infra" / "modules" / "api_center" / "main.tf"
+API_CENTER_NAME = re.compile(r"^[a-zA-Z0-9-]{3,90}$")
+
+
+class TestApiCenterCatalog:
+    """infra/modules/api_center registers every agent; the entries must fit its limits."""
+
+    def test_entries_fit_api_center_limits(self) -> None:
+        for name, entry in _load().items():
+            assert API_CENTER_NAME.match(f"agent-{name}"), name
+            assert len(entry["display_name"]) <= 50, f"{name}: title over 50 characters"
+            assert len(entry["description"]) <= 200, f"{name}: summary over 200 characters"
+            assert len(entry["owner"]) <= 100, f"{name}: contact name over 100 characters"
+            description = (
+                f'IGM agent "{name}" ({entry["kind"]}), owned by {entry["owner"]}. Defined in '
+                "infra/agents.yaml; live kill switch status at GET /governance/agents."
+            )
+            assert len(description) <= 1000, name
+
+    def test_metadata_enums_cover_the_registry_values(self) -> None:
+        """API Center rejects a custom property outside its schema's enum."""
+        module = API_CENTER.read_text()
+        values = set()
+        for entry in _load().values():
+            values.add(entry["kind"])
+            labels = entry.get("labels") or {}
+            values.update(labels.get(k) for k in ("default", "max", "egress") if k in labels)
+        for value in values:
+            assert f'"{value}"' in module, f"{value} missing from the metadata schemas"
+
+    def test_choice_schemas_use_one_of_const(self) -> None:
+        """API Center rejects `enum` ("Invalid metadata schema"); choices are oneOf/const."""
+        module = API_CENTER.read_text()
+        assert "oneOf = [for v in each.value.enum : { const = v" in module
+        assert "jsonencode(each.value)" not in module, "the raw enum would be sent"
+
+    def test_names_are_valid_api_center_names(self) -> None:
+        module = API_CENTER.read_text()
+        for name in re.findall(r'^    "([a-z-]+)" = \{', module, re.M):
+            assert API_CENTER_NAME.match(name), name
+        assert 'name      = "version-1"' in module
+
+    def test_root_wires_the_registry_and_governance_url(self) -> None:
+        main_tf = (REPO / "infra" / "main.tf").read_text()
+        assert 'source = "./modules/api_center"' in main_tf
+        assert "agents                = local.registry" in main_tf
+        assert '"${module.apim.gateway_url}/governance/agents"' in main_tf

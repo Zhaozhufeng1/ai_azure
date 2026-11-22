@@ -25,7 +25,7 @@
 #                   backend/tests/)
 #   phase5  local   Frontend vitest suite (5.1-5.6; frontend/src/__tests__/)
 #   phase6  AZURE   End-to-end smoke tests against the deployed stack
-#                   (6.1-6.44). SENDS REAL REQUESTS through APIM, Front Door
+#                   (6.1-6.45). SENDS REAL REQUESTS through APIM, Front Door
 #                   and the supervisor (HR, research and ACL questions use
 #                   the LLM), and queries Entra, ARM, Log Analytics, Sentinel
 #   phase7  local   Kill switch suite (7.1; backend/tests/kill_switch/)
@@ -551,6 +551,34 @@ ok = not missing and all(
 )
 sys.exit(0 if ok else 1)
 ' "$registry"
+}
+
+# 6.45 The agent catalog in API Center (infra/modules/api_center): every agent
+# of infra/agents.yaml is an API "agent-<name>" with its owner and agent kind.
+# Read-only (ARM); needs api_center_enabled and the apply that creates it.
+expect_api_center_catalog() {
+    local rg="$1" prefix="$2" sub url out
+    sub=$(az account show --query id -o tsv 2>/dev/null) || return 1
+    url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.ApiCenter/services/apic-$prefix/workspaces/default/apis?api-version=2024-03-01"
+    out=$(az rest --method get --url "$url" 2>&1) || { echo "  $out" | head -3; return 1; }
+    printf '%s' "$out" | python3 -c '
+import json, sys, yaml
+apis = {a["name"]: a["properties"] for a in json.load(sys.stdin).get("value", [])}
+registry = yaml.safe_load(open(sys.argv[1]))
+bad = 0
+for name, entry in sorted(registry.items()):
+    api = apis.get("agent-" + name)
+    if api is None:
+        print(f"  agent-{name}: MISSING")
+        bad = 1
+        continue
+    custom = api.get("customProperties") or {}
+    ok = custom.get("owner") == entry["owner"] and custom.get("agent-kind") == entry["kind"]
+    bad = bad or not ok
+    kind, owner = custom.get("agent-kind"), custom.get("owner")
+    print(f"  agent-{name:<11} {kind:<11} owner={owner}" + ("" if ok else "  (differs from agents.yaml)"))
+sys.exit(bad)
+' infra/agents.yaml
 }
 
 expect_follow_up_answered() {
@@ -1941,6 +1969,10 @@ phase6() {
         echo -e "  ${SKIP} — 6.44 GET /governance/agents (AGENT_TOKEN needed)"
         skip_count=$((skip_count + 1))
     fi
+
+    # 6.45 The agent catalog in API Center (read-only, ARM).
+    check "6.45 API Center lists every registered agent with its owner and kind" \
+        expect_api_center_catalog "$rg" "${NAME_PREFIX:-igmpilot}"
 
     summary "Phase 6"
 }

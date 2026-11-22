@@ -390,3 +390,17 @@ variable "phoenix_postgres_location" {
   description = "Region of the trace store's PostgreSQL server; empty = location. Its private endpoint stays in the VNet. Check with az postgres flexible-server list-skus -l <region> (reason must be empty). Cannot be changed after creation (prevent_destroy)."
   default     = ""
 }
+
+# --- Agent catalog (Azure API Center, infra/modules/api_center) ---
+
+variable "api_center_enabled" {
+  type        = bool
+  description = "Register the agents of infra/agents.yaml in Azure API Center (Free plan). The resource provider Microsoft.ApiCenter must be registered in the subscription first: az provider register -n Microsoft.ApiCenter."
+  default     = false
+}
+
+variable "api_center_lifecycle_stage" {
+  type        = string
+  description = "API Center lifecycle stage of the agents' versions (development, testing, production, ...)."
+  default     = "development"
+}
