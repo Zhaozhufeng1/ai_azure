@@ -1256,7 +1256,7 @@ The platform configuration also runs in GitHub Actions (Terraform 1.17.0, `TF_DA
 
 | Workflow | Terraform jobs |
 |---|---|
-| `ci.yml` (push to `dev_zz1`, PRs to `main`, `workflow_call` from `cd.yml`) | `terraform`: `fmt -recursive -check`, `init -backend=false`, `validate`. `plan`: dev, plan identity, environment `dev-plan`, only when the repository variable `TF_PLAN_ENABLED == 'true'` (and not for forks); plan text in the job summary |
+| `ci.yml` (push to any branch but `main`, PRs to `main`, `workflow_call` from `cd.yml`) | `terraform`: `fmt -recursive -check`, `init -backend=false`, `validate`. `plan`: dev, plan identity, environment `dev-plan`, only when the repository variable `TF_PLAN_ENABLED == 'true'` (and not for forks); plan text in the job summary |
 | `cd.yml` (push to `main`, or by hand) | `checks` (`ci.yml` with `skip_plan`) → `plan` (`dev-plan`, `-detailed-exitcode`, plan saved as an artifact for 1 day) → `apply` (`dev-infra`, only in a manual run with the `apply` input ticked and a plan with changes) → `deploy` (`deploy.yml`, `ingest: false`, `phoenix` only when `backend/eval/phoenix/` changed or the `phoenix` input is ticked). A push whose plan has changes stops before deploy. `skip_terraform` skips plan and apply (Terraform applied by an operator). Concurrency group `tfstate-dev` |
 
 Both plan jobs fail if the initialized backend is not `azurerm`, so CI never plans against an empty local state.

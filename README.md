@@ -1202,7 +1202,7 @@ Three workflows, all signing in to Azure with **OIDC** (no secrets), Terraform 1
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `.github/workflows/ci.yml` | Push to `dev_zz1`, pull requests into `main`, and called by `cd.yml` | `backend`: Python 3.11, `ruff check`, `ruff format --check`, `pytest` (the whole suite). `frontend`: `npm ci`, `npm test` (Vitest), `npm run build`. `terraform`: `fmt -check`, `init -backend=false`, `validate`. `plan`: `terraform plan` of dev against the remote state with the read-only plan identity (environment `dev-plan`), plan in the job summary; only when the repository variable `TF_PLAN_ENABLED` is `true`, not for forks, skipped when called by CD |
+| `.github/workflows/ci.yml` | Push to any branch but `main`, pull requests into `main`, and called by `cd.yml` (the `main` gate) | `backend`: Python 3.11, `ruff check`, `ruff format --check`, `pytest` (the whole suite). `frontend`: `npm ci`, `npm test` (Vitest), `npm run build`. `terraform`: `fmt -check`, `init -backend=false`, `validate`. `plan`: `terraform plan` of dev against the remote state with the read-only plan identity (environment `dev-plan`), plan in the job summary; only when the repository variable `TF_PLAN_ENABLED` is `true`, not for forks, skipped when called by CD |
 | `.github/workflows/cd.yml` | Push to `main`, and by hand (inputs `apply`, `skip_terraform`, `phoenix`) | `checks` (`ci.yml`) → `plan` (environment `dev-plan`, `-detailed-exitcode`, saved plan uploaded for 1 day) → `apply` (environment `dev-infra`, main only; **only in a run started by hand with `apply` ticked**, and it applies exactly the saved plan) → `deploy` (`deploy.yml`, `ingest: false`; Phoenix only when `backend/eval/phoenix/` changed, or with `phoenix` ticked). A push whose plan has changes stops before the deploy: read the plan in the run summary, then run CD by hand with `apply`. A push with no changes deploys straight away. `skip_terraform` runs only the checks and the deploy |
 | `.github/workflows/deploy.yml` | By hand (`workflow_dispatch`, environment `dev`/`staging`/`prod`, input `ingest`, default on), or called by `cd.yml` | Builds each backend image and the curator job image in ACR under the Terraform repository names (tags `<git sha>` and `latest`), deploys the commit tag with `az containerapp update` (a new image name always creates a new revision), updates the curator job to that tag, builds the SPA with its `VITE_*` values and uploads it, then runs ingestion if `ingest`. With `phoenix` (off by default) it also builds `eval/phoenix` and rolls both containers of `ca-<prefix>-phoenix` to it, or only pushes the image while the app doesn't exist yet. It does **not** run Terraform (run by hand, Terraform must already match the commit) |
 
@@ -1298,7 +1298,7 @@ real turn through APIM whenever `az` is signed in.
 
 Run the backend suite directly with `cd backend && python -m pytest -q` (802 tests, including
 `tests/kill_switch`, `tests/audit_envelope` and `tests/eval`; all pass on 2026-11-18); the frontend with
-`cd frontend && npm test` (60 tests). CI runs both on every push to `dev_zz1` and every pull
+`cd frontend && npm test` (60 tests). CI runs both on every push to a branch other than `main` and every pull
 request into `main`.
 
 ---

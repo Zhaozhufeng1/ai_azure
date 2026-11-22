@@ -76,7 +76,7 @@ pushing. It is skipped unless one of these is true:
   workflow, your branch), or:
 
   ```bash
-  gh workflow run ci.yml --ref dev_zz1 -f images=true
+  gh workflow run ci.yml --ref "$(git branch --show-current)" -f images=true
   gh run watch
   ```
 

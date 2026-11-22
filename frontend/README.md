@@ -439,7 +439,7 @@ The `frontend` job of `.github/workflows/deploy.yml` (manual `workflow_dispatch`
 `infra/access/github.tf`, which the access configuration grants Storage Blob Data Contributor on
 the storage account (`deploy:frontend_blob`). The same workflow builds and rolls out the images
 (`build-and-deploy`), so the SPA and the supervisor change together (see [API](#api)); the two
-jobs run in parallel. The `frontend` job of `ci.yml` (pushes to `dev_zz1`, pull requests into
+jobs run in parallel. The `frontend` job of `ci.yml` (pushes to any branch but `main`, pull requests into
 `main`, and the CD gate) runs `npm ci`, `npm test` and the build.
 
 ## Testing

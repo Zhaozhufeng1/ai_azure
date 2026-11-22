@@ -42,7 +42,7 @@ locals {
 
   # Only main may use the apply and deploy environments: a workflow run from
   # any other branch cannot get their Azure identities. The plan environment is
-  # open to every branch and PR (CI plans dev_zz1 and PRs into main).
+  # open to every branch and PR (CI plans pushes to any branch but main, and PRs into main).
   github_main_only = toset(["apply", "deploy"])
 
   github_env_var_list = merge([
