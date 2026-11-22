@@ -2,4 +2,10 @@
 # (Phoenix migrates its database schema on start, and never back).
 #   pg     PostgreSQL (Azure Database for PostgreSQL flexible server)
 #   azure  Entra (managed identity) sign-in to PostgreSQL, no password
-arize-phoenix[pg,azure]==21.0.0
+arize-phoenix[pg,azure]==21.3.0
+# Phoenix's assistant (PXI) runs on pydantic-ai, which Phoenix allows in a
+# range (>=2.71,<3). Pinned because Phoenix validates pydantic-ai's message
+# metadata strictly: a newer pydantic-ai that adds a field breaks every
+# assistant turn (21.0.0 with pydantic-ai 2.63+ failed with "canonical_system:
+# Extra inputs are not permitted"). Move it together with arize-phoenix.
+pydantic-ai-slim==2.71.0

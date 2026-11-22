@@ -21,6 +21,10 @@ RUN apt-get update \
 
 COPY entra_assertion.py /app/
 COPY edge/ /app/edge/
+# COPY keeps the build context's modes: from a checkout with owner-only files
+# (a local `make phoenix-image`), nobody could not read them ("Permission
+# denied" on start.sh and entra_assertion.py).
+RUN chmod -R a+rX /app/entra_assertion.py /app/edge
 
 USER nobody
 EXPOSE 6006
