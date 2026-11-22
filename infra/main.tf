@@ -33,6 +33,16 @@ locals {
       try(a.route_fallback, false) ? { route_fallback = true } : {},
     )
   })
+  # The registry as GET /governance/agents shows it (modules/kill_switch):
+  # who each agent is and who owns it, plus its label policy and user group.
+  # Router hints stay internal.
+  agent_catalog = jsonencode({
+    for name, a in local.registry : name => merge(
+      { kind = a.kind, display_name = a.display_name, description = a.description, owner = a.owner },
+      can(a.labels) ? { labels = a.labels } : {},
+      can(a.user_group) ? { user_group = a.user_group.display_name } : {},
+    )
+  })
   # One Entra user group per specialist (modules/identity).
   agent_user_groups = { for name in local.specialists : name => local.registry[name].user_group }
   # Image per agent container app (CD sets the variables).
@@ -400,6 +410,7 @@ module "kill_switch" {
   apim_id               = module.apim.apim_id
   apim_gateway_url      = module.apim.gateway_url
   sentinel_workspace_id = module.monitoring.sentinel_workspace_id
+  agent_catalog         = local.agent_catalog
   agent_client_ids = merge(
     module.container_apps.agent_identity_client_ids,
     { mcp = module.container_apps.mcp_identity_client_id },

@@ -60,7 +60,7 @@ Resources are deployed into an **existing resource group** where the operator is
 | `modules/monitoring` | Action group, metric/activity/log alerts, diagnostic settings, Sentinel and rules, saved searches, workbook, dashboard, query pack, availability tests |
 | `modules/cost` | Resource-group monthly budget |
 | `modules/kill_switch_automation` | Automatic containment: Sentinel detection rule *Web egress blocked across users*, automation rule (behind `kill_switch_automation_enabled`), playbook `la-<prefix>-kill-switch` (Logic App, `azapi`) with its Sentinel connection (managed identity) and its Outlook connection for the approval email (authorized once by an operator), Container Apps job `caj-<prefix>-kill-switch` (manual trigger) and its identity, playbook diagnostics and the *Automatic containment failed* rule. The roles that let it stop the platform are in `infra/access/kill_switch_automation.tf`. See [`backend/kill_switch/README.md`](../backend/kill_switch/README.md#automatic-containment) |
-| `modules/kill_switch` | Kill switch, APIM side: named values `kill-switch-state` / `kill-switch-agent-ids`, policy fragment `igm-kill-switch` (`policies/kill_switch_fragment.xml`, included by `agent.xml` and `aoai.xml`), the governance API `GET /governance/kill-switch` (`policies/governance.xml`), three Sentinel rules and a saved search. The CLI and the in-service enforcement are in [`backend/kill_switch/`](../backend/kill_switch/README.md) |
+| `modules/kill_switch` | Kill switch, APIM side: named values `kill-switch-state` / `kill-switch-agent-ids`, policy fragment `igm-kill-switch` (`policies/kill_switch_fragment.xml`, included by `agent.xml` and `aoai.xml`), the governance API: `GET /governance/kill-switch` (`policies/governance.xml`) and `GET /governance/agents`, the agent registry with each agent's live kill switch status (`policies/governance_agents.xml`, an operation policy rendered with the registry from `agents.yaml`), three Sentinel rules and a saved search. The CLI and the in-service enforcement are in [`backend/kill_switch/`](../backend/kill_switch/README.md) |
 | `modules/audit_envelope` | Unified Audit Envelope (one stored record per conversation turn): custom table `IgmTurnEnvelope_CL` (`azapi`), data collection endpoint and rule, workspace functions (`kql/`), Sentinel hunting query, scheduled curator job with its identity, per-app metrics and OpenAI request diagnostics. See [`backend/audit_envelope/README.md`](../backend/audit_envelope/README.md) |
 
 ## Providers and state
@@ -106,8 +106,11 @@ APIM (Consumption; outside the VNet, reaches backends on their public endpoints)
    │                  audience (else 401) → caller allow-list on azp/appid (else 403)
    │                  → [KS calling agent] → caller's token forwarded UNCHANGED
    │                  ──► the service's public endpoint (it authorizes the caller itself)
-   └── /governance/kill-switch (GET)  validate-jwt → 200, JSON decoded from the named
-                      value kill-switch-state (no fragment: readable while all is killed)
+   ├── /governance/kill-switch (GET)  validate-jwt → 200, JSON decoded from the named
+   │                  value kill-switch-state (no fragment: readable while all is killed)
+   └── /governance/agents (GET)  operation policy (skips the API policy) → validate-jwt
+                      → 200, the registry embedded from agents.yaml + each agent's status
+                      (active / restricted / blocked) from kill-switch-state (no fragment)
 
    [KS] = <include-fragment igm-kill-switch>: killed → 503, X-IGM-Kill-Switch: engaged
 
@@ -831,7 +834,8 @@ The workbook and query-pack queries have stable GUID names (`uuidv5`); previousl
 | `azurerm_api_management_named_value.state` | `kill-switch-state` | Base64 of the state JSON `{version, updated_at, kills[]}`; each kill has `scope`, `target` (plus `reason`, `incident_id`, `engaged_by`, `engaged_at` written by the CLI). Terraform creates it empty (`{"version": 0, "updated_at": "", "kills": []}`) and then **ignores `value`** (`lifecycle.ignore_changes`), so `terraform apply` never releases an engaged kill. Not secret |
 | `azurerm_api_management_named_value.agent_ids` | `kill-switch-agent-ids` | `"<MI client ID>=<agent_id>;..."` for supervisor, hr, research and mcp. Managed by Terraform (updated when an identity is recreated). Lets the fragment name the agent behind an `/openai` token |
 | `azurerm_api_management_policy_fragment.kill_switch` | `igm-kill-switch` | `policies/kill_switch_fragment.xml`, XML format, depends on both named values. Included by `aoai.xml` (twice), `agent.xml` (once) and `passthrough.xml` (twice, on each outbound facade) |
-| `azurerm_api_management_api.governance` + operation `get-kill-switch` + policy + release `release-governance-<prefix>` | API `governance`, display name "IGM Governance", path `governance` | HTTPS only, `subscription_required = false`, no `service_url` (the policy answers itself). One operation: `GET /kill-switch`. Policy `policies/governance.xml` |
+| `azurerm_api_management_api.governance` + operation `get-kill-switch` + policy + release `release-governance-<prefix>` | API `governance`, display name "IGM Governance", path `governance` | HTTPS only, `subscription_required = false`, no `service_url` (the policy answers itself). Operations: `GET /kill-switch` (API policy `policies/governance.xml`), and `GET /agents` (operation `get-agents`) |
+| `azurerm_api_management_api_operation_policy.agents` | Operation policy of `GET /governance/agents` | `templatefile("policies/governance_agents.xml", { registry_b64 })`: the registry as `agent_catalog` (root `local.agent_catalog` from `agents.yaml`: kind, display name, description, owner, labels, user group; no router hints) embedded as base64, merged at request time with `kill-switch-state`. Each agent gets `status` (`blocked`: global or agent kill; `restricted`: a route kill with the agent on either side; `active`), and its matching kills (scope, target, reason, incident ID, time; no `engaged_by`); `kill_switch` summarizes version, global and killed models. No `<base />` in inbound, because the API policy answers every request with the kill switch state; it validates the same token itself. No fragment. Changes to the registry need an apply; the status is live |
 | `azurerm_sentinel_alert_rule_scheduled.kill_switch` (for_each `engaged`, `fail_closed`, `blocked_traffic`) | `<prefix>-kill-switch-engaged`, `-fail-closed`, `-blocked-traffic` | See the [Sentinel table](#monitoring--observability-alerting-and-siem) |
 | `azurerm_log_analytics_saved_search.kill_switch` | `<prefix>-kill-switch-activity` ("Kill switch activity", category "IGM Pilot") | Union of the services' `kill_switch_*` events and APIM's `Kill switch blocked ...` traces, newest first |
 
@@ -847,6 +851,8 @@ Only `passthrough.xml` sets `ksRoute`, to `*:<facade>` (`*:keyvault`, `*:mcp`, .
 **`governance.xml`, in order:** `<base />` → `validate-jwt` (tenant v2 metadata; audiences `api://igm-pilot-agents` and `{{agents-app-client-id}}`; no role check: the state names scopes and incidents, nothing secret) → `return-response` 200 with `Content-Type: application/json`, `Cache-Control: no-store` and the decoded state as the body. It deliberately does **not** include the fragment: the state must stay readable while everything is killed, or the services could never see a release.
 
 **How state changes flow:** the operator runs the CLI (`az login`; needs API Management Service Contributor on `apim-<prefix>`), which PATCHes the named value through ARM with `If-Match` (ETag concurrency). APIM evaluates the new value on the next request. Each service polls `KILL_SWITCH_STATE_URL` every `KILL_SWITCH_REFRESH_SECONDS` (default 5 s) with its MI token; if it cannot read the state for `KILL_SWITCH_MAX_STALE_SECONDS` (default 60 s), or never could, it behaves as if a global kill were engaged. `make kill-switch-status` shows the engaged kills.
+
+**Inputs (registry):** `agent_catalog` (root `local.agent_catalog`).
 
 **Outputs:** `fragment_name` (`igm-kill-switch`; used by `apim` for `aoai.xml` and by the root for `agent.xml` and `passthrough.xml`), `state_url` (`<gateway>/governance/kill-switch`; the root builds the same string for `KILL_SWITCH_STATE_URL` instead of using this output).
 

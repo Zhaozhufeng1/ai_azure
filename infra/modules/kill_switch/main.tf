@@ -10,7 +10,10 @@
 #                                      facade, aoai and tool API policies
 #   API governance                     GET /governance/kill-switch: the state
 #                                      for the services' in-process checks
-#                                      (Entra token for the agents API)
+#                                      (Entra token for the agents API);
+#                                      GET /governance/agents: the agent
+#                                      registry with each agent's live kill
+#                                      switch status
 #   Sentinel rules + saved search      kill switch engaged / failing closed /
 #                                      blocked traffic
 #
@@ -37,6 +40,11 @@ variable "sentinel_workspace_id" { type = string }
 
 # agent_id -> client ID of the agent's user-assigned managed identity.
 variable "agent_client_ids" { type = map(string) }
+
+# The agent registry as GET /governance/agents shows it: JSON, agent name ->
+# kind, display name, description, owner, labels, user group (infra/main.tf,
+# local.agent_catalog, from infra/agents.yaml).
+variable "agent_catalog" { type = string }
 
 locals {
   empty_state = base64encode(jsonencode({ version = 0, updated_at = "", kills = [] }))
@@ -113,6 +121,33 @@ resource "azurerm_api_management_api_policy" "governance" {
   api_management_name = var.apim_name
   resource_group_name = var.resource_group_name
   xml_content         = file("${path.module}/policies/governance.xml")
+
+  # Also references {{tenant-id}} and {{agents-app-client-id}} (apim module).
+  depends_on = [azurerm_api_management_named_value.state]
+}
+
+# GET /governance/agents: the registry (embedded at deploy time) merged with
+# the live kill switch state. Its own operation policy, which skips the API
+# policy above (that one answers every request with the kill switch state).
+resource "azurerm_api_management_api_operation" "agents" {
+  api_name            = azurerm_api_management_api.governance.name
+  api_management_name = var.apim_name
+  resource_group_name = var.resource_group_name
+  operation_id        = "get-agents"
+  display_name        = "Agent registry"
+  method              = "GET"
+  url_template        = "/agents"
+  description         = "Every registered agent, its owner, and whether the kill switch blocks it."
+}
+
+resource "azurerm_api_management_api_operation_policy" "agents" {
+  api_name            = azurerm_api_management_api.governance.name
+  api_management_name = var.apim_name
+  resource_group_name = var.resource_group_name
+  operation_id        = azurerm_api_management_api_operation.agents.operation_id
+  xml_content = templatefile("${path.module}/policies/governance_agents.xml", {
+    registry_b64 = base64encode(var.agent_catalog)
+  })
 
   # Also references {{tenant-id}} and {{agents-app-client-id}} (apim module).
   depends_on = [azurerm_api_management_named_value.state]

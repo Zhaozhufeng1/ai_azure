@@ -5,14 +5,17 @@ AGENT_LABEL_POLICY, AGENT_REGISTRY, the agent container apps, the specialists'
 user groups and Service Bus subscriptions from it (infra/main.tf). These tests
 check the file itself, rebuild the two JSON settings the way Terraform does and
 compare them with the backend's local-dev defaults (config.py), so the defaults
-cannot drift from the registry.
+cannot drift from the registry. They also render the GET /governance/agents
+policy (modules/kill_switch) with the registry, as Terraform does.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,9 @@ from igm_shared.labels import EXTERNAL, INTERNAL, LEVELS
 
 REPO = Path(__file__).resolve().parents[2]
 REGISTRY_FILE = REPO / "infra" / "agents.yaml"
+KILL_SWITCH = REPO / "infra" / "modules" / "kill_switch"
+AGENTS_POLICY = KILL_SWITCH / "policies" / "governance_agents.xml"
+GOVERNANCE_POLICY = KILL_SWITCH / "policies" / "governance.xml"
 KINDS = ("supervisor", "specialist", "tool")
 # Names end up in resource names (ca-<prefix>-<name>), Service Bus SQL filters
 # and the router's regex: lowercase letters, digits and hyphens only.
@@ -38,6 +44,24 @@ def _load() -> dict[str, dict[str, Any]]:
 def _label_policy(data: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """AGENT_LABEL_POLICY as infra/main.tf builds it."""
     return {a.get("label_as", name): a["labels"] for name, a in data.items() if "labels" in a}
+
+
+def _catalog(data: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """local.agent_catalog (GET /governance/agents) as infra/main.tf builds it."""
+    out: dict[str, Any] = {}
+    for name, a in data.items():
+        entry = {
+            "kind": a["kind"],
+            "display_name": a["display_name"],
+            "description": a["description"],
+            "owner": a["owner"],
+        }
+        if "labels" in a:
+            entry["labels"] = a["labels"]
+        if "user_group" in a:
+            entry["user_group"] = a["user_group"]["display_name"]
+        out[name] = entry
+    return out
 
 
 def _runtime_registry(data: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -240,3 +264,78 @@ class TestSupervisorRouting:
 
         assert _parse_route("research") == ["general"]
         assert _parse_route("hr, research") == ["hr"]
+
+
+def _render_agents_policy() -> str:
+    """templatefile() of governance_agents.xml with the real registry."""
+    text = AGENTS_POLICY.read_text()
+    b64 = base64.b64encode(json.dumps(_catalog(_load())).encode()).decode()
+    text = text.replace("${registry_b64}", b64)
+    assert "${" not in text.replace("$${", ""), "unrendered template variable"
+    assert "%{" not in text, "unexpected template directive"
+    return text.replace("$${", "${")
+
+
+class TestGovernanceAgentsPolicy:
+    """GET /governance/agents (modules/kill_switch): the registry plus live status.
+
+    The C# cannot run here; these checks catch what would only show on apply
+    or in production: malformed XML, a broken embedded registry, a missing
+    token check, or the API policy (which answers with the kill switch state)
+    running instead of this one.
+    """
+
+    def test_renders_to_well_formed_xml(self) -> None:
+        assert ET.fromstring(_render_agents_policy()).tag == "policies"
+
+    def test_embedded_registry_round_trips(self) -> None:
+        body = ET.fromstring(_render_agents_policy()).find(".//return-response/set-body")
+        assert body is not None and body.text
+        match = re.search(r'FromBase64String\("([A-Za-z0-9+/=]+)"\)', body.text)
+        assert match, "the registry is embedded as base64"
+        catalog = json.loads(base64.b64decode(match.group(1)))
+        assert set(catalog) == set(_load())
+        assert catalog["hr"]["owner"] and catalog["hr"]["user_group"]
+        assert "route" not in catalog["research"], "router hints stay internal"
+
+    def test_validates_the_same_token_as_the_kill_switch_endpoint(self) -> None:
+        def audiences(root: ET.Element) -> list[str]:
+            jwt = root.find(".//validate-jwt")
+            assert jwt is not None
+            assert jwt.get("failed-validation-httpcode") == "401"
+            return [a.text or "" for a in jwt.findall("audiences/audience")]
+
+        mine = ET.fromstring(_render_agents_policy())
+        theirs = ET.parse(GOVERNANCE_POLICY).getroot()
+        assert audiences(mine) == audiences(theirs)
+
+    def test_skips_the_api_policy_in_inbound_only(self) -> None:
+        """The API policy returns the kill switch state for every request."""
+        root = ET.fromstring(_render_agents_policy())
+        inbound = root.find("inbound")
+        assert inbound is not None and inbound.find("base") is None
+        for section in ("backend", "outbound", "on-error"):
+            element = root.find(section)
+            assert element is not None and element.find("base") is not None, section
+
+    def test_stays_readable_while_everything_is_killed(self) -> None:
+        assert "include-fragment" not in _render_agents_policy()
+
+    def test_uses_only_named_values_that_exist(self) -> None:
+        used = set(re.findall(r"\{\{([a-z0-9-]+)\}\}", _render_agents_policy()))
+        assert used == {"tenant-id", "agents-app-client-id", "kill-switch-state"}
+
+    def test_reports_every_status_and_scope(self) -> None:
+        body = ET.fromstring(_render_agents_policy()).find(".//return-response/set-body")
+        assert body is not None and body.text
+        for status in ("active", "restricted", "blocked"):
+            assert f'"{status}"' in body.text
+        for scope in ("global", "agent", "route", "model"):
+            assert f'scope == "{scope}"' in body.text
+        assert "engaged_by" not in body.text, "no personal names in the response"
+
+    def test_terraform_wires_the_operation_to_this_policy(self) -> None:
+        main_tf = (KILL_SWITCH / "main.tf").read_text()
+        assert 'url_template        = "/agents"' in main_tf
+        assert "policies/governance_agents.xml" in main_tf
+        assert "registry_b64 = base64encode(var.agent_catalog)" in main_tf
