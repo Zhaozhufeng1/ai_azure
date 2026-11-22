@@ -1,7 +1,8 @@
 name: CI
 
-# Continuous integration for the working branch (dev_zz1) and for pull
-# requests into main:
+# Continuous integration for pushes to every branch but main (main is
+# checked by cd.yml, which calls this workflow) and for pull requests into
+# main:
 #   backend    ruff lint + format check, pytest
 #   frontend   vitest, type-check + build
 #   images     docker build of every backend image (no push); off by default:
@@ -32,7 +33,7 @@ name: CI
 
 on:
   push:
-    branches: [dev_zz1]
+    branches-ignore: [main] # main: cd.yml runs these checks as its gate
   pull_request:
     branches: [main]
   # By hand (Actions > CI > Run workflow), e.g. to check the images once
