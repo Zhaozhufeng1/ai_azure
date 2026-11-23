@@ -90,15 +90,20 @@ module "search" {
 }
 
 module "ai" {
-  source               = "./modules/ai"
-  name_prefix          = local.name_prefix
-  location             = var.location
-  resource_group_name  = data.azurerm_resource_group.rg.name
-  aoai_chat_model      = var.aoai_chat_model
-  aoai_embedding_model = var.aoai_embedding_model
-  aoai_eval_deployment = var.aoai_eval_deployment
-  aoai_eval_capacity   = var.aoai_eval_capacity
-  tags                 = var.tags
+  source                = "./modules/ai"
+  name_prefix           = local.name_prefix
+  location              = var.location
+  resource_group_name   = data.azurerm_resource_group.rg.name
+  aoai_chat_model       = var.aoai_chat_model
+  aoai_chat_version     = var.aoai_chat_model_version
+  aoai_fallback_model   = var.aoai_fallback_model
+  aoai_fallback_version = var.aoai_fallback_model_version
+  aoai_eval_model       = var.aoai_eval_model
+  aoai_eval_version     = var.aoai_eval_model_version
+  aoai_embedding_model  = var.aoai_embedding_model
+  aoai_eval_deployment  = var.aoai_eval_deployment
+  aoai_eval_capacity    = var.aoai_eval_capacity
+  tags                  = var.tags
 }
 
 module "apim" {
@@ -157,7 +162,8 @@ module "container_apps" {
   search_endpoint                      = "${module.apim.gateway_url}/search"
   search_index_name                    = var.search_index_name
   memory_index_name                    = var.memory_index_name
-  chat_deployment                      = var.aoai_chat_model
+  chat_deployment                      = module.ai.chat_deployment
+  chat_fallback_deployment             = module.ai.fallback_deployment
   embedding_deployment                 = var.aoai_embedding_model
   aoai_api_version                     = var.aoai_api_version
   foundry_project_endpoint             = replace(module.web_search.project_endpoint, "/^https://[^/]+/", "${module.apim.gateway_url}/foundry/")

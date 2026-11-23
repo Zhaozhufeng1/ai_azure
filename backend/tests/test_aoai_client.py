@@ -20,6 +20,7 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
 
     os.environ["APIM_BASE_URL"] = "https://apim-test.azure-api.net"
     os.environ["AOAI_CHAT_DEPLOYMENT"] = "gpt-4o"
+    os.environ["AOAI_CHAT_FALLBACK_DEPLOYMENT"] = "gpt-4o-mini"
     os.environ["AOAI_EMBEDDING_DEPLOYMENT"] = "text-embedding-3-small"
     os.environ["AOAI_API_VERSION"] = "2024-06-01"
     from igm_shared.config import get_settings
@@ -131,6 +132,78 @@ class TestAoaiClientChat:
             client = AoaiClient()
             with pytest.raises(Exception, match="Rate limited"):
                 await client.chat([{"role": "user", "content": "Hi"}])
+
+
+def _resp(status: int, content: str = "ok") -> MagicMock:
+    import httpx
+
+    r = MagicMock()
+    r.status_code = status
+    if status >= 400:
+        request = httpx.Request("POST", "https://apim-test.azure-api.net")
+        r.raise_for_status.side_effect = httpx.HTTPStatusError(
+            f"HTTP {status}", request=request, response=httpx.Response(status, request=request)
+        )
+    r.json.return_value = {"choices": [{"message": {"content": content}}], "usage": {}}
+    return r
+
+
+class TestAoaiClientFallback:
+    """chat() switches to AOAI_CHAT_FALLBACK_DEPLOYMENT when the primary is unavailable."""
+
+    async def _chat(self, *responses: object) -> tuple[str, AsyncMock]:
+        post = AsyncMock(side_effect=list(responses))
+        with patch("httpx.AsyncClient") as mock_client:
+            mock_client.return_value.__aenter__.return_value.post = post
+            result = await AoaiClient().chat([{"role": "user", "content": "Hi"}])
+        return result, post
+
+    @staticmethod
+    def _deployments(post: AsyncMock) -> list[str]:
+        return [c.args[0].split("/deployments/")[1].split("/")[0] for c in post.call_args_list]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [404, 429, 500, 503])
+    async def test_unavailable_primary_falls_back(self, status: int) -> None:
+        result, post = await self._chat(_resp(status), _resp(200, "from fallback"))
+        assert result == "from fallback"
+        assert self._deployments(post) == ["gpt-4o", "gpt-4o-mini"]
+
+    @pytest.mark.asyncio
+    async def test_timeout_falls_back(self) -> None:
+        import httpx
+
+        result, post = await self._chat(httpx.ReadTimeout("slow"), _resp(200, "from fallback"))
+        assert result == "from fallback"
+        assert self._deployments(post) == ["gpt-4o", "gpt-4o-mini"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [400, 401, 403])
+    async def test_bad_request_does_not_fall_back(self, status: int) -> None:
+        """A content filter block (400) or a refused token is not retried elsewhere."""
+        import httpx
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await self._chat(_resp(status), _resp(200))
+
+    @pytest.mark.asyncio
+    async def test_both_unavailable_raises_fallback_error(self) -> None:
+        import httpx
+
+        with pytest.raises(httpx.HTTPStatusError, match="HTTP 503"):
+            await self._chat(_resp(429), _resp(503))
+
+    @pytest.mark.asyncio
+    async def test_no_fallback_configured(self) -> None:
+        import os
+
+        import httpx
+        from igm_shared.config import get_settings
+
+        os.environ["AOAI_CHAT_FALLBACK_DEPLOYMENT"] = ""
+        get_settings.cache_clear()
+        with pytest.raises(httpx.HTTPStatusError, match="HTTP 429"):
+            await self._chat(_resp(429), _resp(200))
 
 
 class TestAoaiClientEmbed:

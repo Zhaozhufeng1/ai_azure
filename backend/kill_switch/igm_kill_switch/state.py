@@ -19,7 +19,7 @@ Four scopes (SAE reference architecture):
   route   target = "<source>:<target>", one path between an agent and another
           agent or a tool ("supervisor:hr", "hr:ai_search"). Either side may be
           "*": "*:web_search" stops the tool for every caller.
-  model   target = model deployment ("gpt-5-mini"): no agent may call it.
+  model   target = model deployment ("gpt-6-luna"): no agent may call it.
 
 The same document is stored (base64) in the APIM named value
 `kill-switch-state`, read inline by the APIM policy fragment and served to the

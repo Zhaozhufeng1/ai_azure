@@ -153,7 +153,7 @@ Running experiments needs:
 - the chatbot's User role, for the APIM `/supervisor` endpoint;
 - the Agent role (`ingestion_user_ids`), for the judge on `/openai`. The judge runs on the
   eval platform's own deployment, `gpt-5-mini-eval` (`JUDGE_DEPLOYMENT`, from terraform output
-  `aoai_eval_deployment`), never the agents' `gpt-5-mini`;
+  `aoai_eval_deployment`), never the agents' `gpt-6-luna` or its fallback `gpt-5-mini`;
 - the Phoenix key (from Key Vault, or `PHOENIX_API_KEY`).
 
 Experiment turns use `eval-…` turn IDs and no conversation ID, so they are not

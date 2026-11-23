@@ -23,6 +23,7 @@ variable "search_endpoint" { type = string }
 variable "search_index_name" { type = string }
 variable "memory_index_name" { type = string }
 variable "chat_deployment" { type = string }
+variable "chat_fallback_deployment" { type = string }
 variable "embedding_deployment" { type = string }
 variable "aoai_api_version" { type = string }
 variable "foundry_project_endpoint" { type = string }
@@ -232,6 +233,11 @@ resource "azurerm_container_app" "agent" {
       env {
         name  = "AOAI_CHAT_DEPLOYMENT"
         value = var.chat_deployment
+      }
+      env {
+        # Approved paired model: AoaiClient.chat falls back to it.
+        name  = "AOAI_CHAT_FALLBACK_DEPLOYMENT"
+        value = var.chat_fallback_deployment
       }
       env {
         name  = "AOAI_EMBEDDING_DEPLOYMENT"
@@ -463,6 +469,11 @@ resource "azurerm_container_app_job" "memory" {
       env {
         name  = "AOAI_CHAT_DEPLOYMENT"
         value = var.chat_deployment
+      }
+      env {
+        # Approved paired model: AoaiClient.chat falls back to it.
+        name  = "AOAI_CHAT_FALLBACK_DEPLOYMENT"
+        value = var.chat_fallback_deployment
       }
       env {
         name  = "AOAI_EMBEDDING_DEPLOYMENT"

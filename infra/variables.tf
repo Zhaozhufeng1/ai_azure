@@ -39,13 +39,48 @@ variable "tags" {
 
 variable "aoai_chat_model" {
   type        = string
-  description = "Azure OpenAI chat model name to deploy."
+  description = "The agents' chat model (deployment named after it): every agent's LLM calls go here first."
+  default     = "gpt-6-luna"
+}
+
+variable "aoai_chat_model_version" {
+  type        = string
+  description = "Version of aoai_chat_model."
+  default     = "2026-09-22"
+}
+
+variable "aoai_fallback_model" {
+  type        = string
+  description = "The agents' fallback chat model (deployment named after it), the approved paired model in the kill switch manifest: used when aoai_chat_model is killed or unavailable (429, 5xx, timeout). Must differ from aoai_chat_model."
   default     = "gpt-5-mini"
+
+  validation {
+    condition     = var.aoai_fallback_model != var.aoai_chat_model
+    error_message = "aoai_fallback_model must differ from aoai_chat_model."
+  }
+}
+
+variable "aoai_fallback_model_version" {
+  type        = string
+  description = "Version of aoai_fallback_model."
+  default     = "2025-08-07"
+}
+
+variable "aoai_eval_model" {
+  type        = string
+  description = "Model of the eval platform's deployment (aoai_eval_deployment)."
+  default     = "gpt-5-mini"
+}
+
+variable "aoai_eval_model_version" {
+  type        = string
+  description = "Version of aoai_eval_model."
+  default     = "2025-08-07"
 }
 
 variable "aoai_eval_deployment" {
   type        = string
-  description = "The eval platform's deployment of aoai_chat_model: the LLM judge and Phoenix. Separate quota and kill switch target from the agents'."
+  description = "The eval platform's deployment of aoai_eval_model: the LLM judge and Phoenix. Separate quota and kill switch target from the agents'."
   default     = "gpt-5-mini-eval"
 }
 

@@ -165,7 +165,7 @@ user's delegated MCP token (and APIM `/mcp` admits only tokens issued to the age
 | Task state | Storage account `stigmpilotstate`, table `supervisortasks` | One row per accepted request (`submitted` → `working` → `completed`/`failed`), written by the supervisor through APIM `/tables` |
 | Conversation history | Same account, table `conversations` | Each user's conversations, one partition per user; deleted by the user or after 90 days |
 | Answer ratings (feedback store) | Same account, table `feedback` and container `feedback` (versioning, 365-day soft delete) | Every rating with the user, the redacted question and answer, the agent workflow and the turn's audit envelope; never deleted. See [Answer ratings](#answer-ratings) |
-| AI | Azure OpenAI (`aoai-igmpilot`), Content Safety (`cs-igmpilot`) | Default deployments `gpt-5-mini` and `text-embedding-3-small`. Azure OpenAI: API keys disabled, reachable only through APIM |
+| AI | Azure OpenAI (`aoai-igmpilot`), Content Safety (`cs-igmpilot`) | Default deployments `gpt-6-luna` (agents), `gpt-5-mini` (its fallback) and `text-embedding-3-small`. Azure OpenAI: API keys disabled, reachable only through APIM |
 | Web search | Foundry account `aif-igmpilot` (project `web-search`, deployment `gpt-4.1-mini`), Grounding with Bing Search `bing-igmpilot` | MCP `web_search` runs a Foundry agent with its managed identity (custom least-privilege role); replaces the retired Bing Search v7 API |
 | Data | AI Search (`srch-igmpilot`, index `hr-docs`), Storage (`stigmpilotdocs`, container `hr-docs`), Key Vault | Document-level ACL by Entra group (Terraform-managed groups `igm-pilot-hr-admins`, `igm-pilot-people-managers`). All three storage accounts (`docs`, `web`, `state`) have shared key access disabled (Entra only) |
 | Observability | Log Analytics `log-igmpilot`, Application Insights, Sentinel | See [Observability](#observability) |
@@ -427,7 +427,7 @@ engages a kill with a CLI; APIM and every service refuse the killed calls.
 |---|---|---|
 | `route` | `<source>:<target>`, e.g. `supervisor:hr`, `hr:ai_search`, `*:web_search`, `supervisor:*` | One delegation or tool path. `*:*` is refused (use `global`) |
 | `agent` | `supervisor`, `hr`, `research`, `mcp` | That agent serving, receiving delegated work, calling models and tools |
-| `model` | Deployment, e.g. `gpt-5-mini` | Every call to that model by any agent (no fallback model is approved) |
+| `model` | Deployment, e.g. `gpt-6-luna` | Every call to that model by any agent; the agents' chat calls then fall back to `gpt-5-mini` (kill both to stop them) |
 | `global` | `*` | Every governed call. The CLI requires `--confirm-global` |
 
 **State.** One source of truth: the APIM named value `kill-switch-state` (base64 JSON with a
@@ -480,7 +480,7 @@ python -m igm_kill_switch engage agent hr \
   --incident INC0012345 \
   --verify
 python -m igm_kill_switch engage route '*:web_search' --reason "..." --incident INC0012346
-python -m igm_kill_switch engage model gpt-5-mini --reason "..." --incident INC0012347
+python -m igm_kill_switch engage model gpt-6-luna --reason "..." --incident INC0012347
 python -m igm_kill_switch engage global '*' --confirm-global --reason "..." --incident INC0012348
 python -m igm_kill_switch release agent hr --verify
 python -m igm_kill_switch release-all
@@ -911,7 +911,7 @@ Key environment variables (full list with comments in [`.env.example`](.env.exam
 | `DELEGATION_POLICY` | supervisor, specialists | Specialist → allowed Entra group IDs |
 | `CONTENT_SAFETY_ENDPOINT`, `CONTENT_SAFETY_KEY` | agents, MCP | Moderation (key for local dev only) |
 | `APIM_BASE_URL` | agents, ingestion | Gateway for LLM calls (`/openai`; Entra token with the `Agent` role, no key) |
-| `AOAI_CHAT_DEPLOYMENT`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | agents, ingestion | Model deployments behind APIM |
+| `AOAI_CHAT_DEPLOYMENT`, `AOAI_CHAT_FALLBACK_DEPLOYMENT`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | agents, ingestion | Model deployments behind APIM (chat, its fallback, embeddings) |
 | `SEARCH_ENDPOINT`, `SEARCH_INDEX_NAME`, `SEARCH_API_KEY` | MCP, ingestion | AI Search (key for local dev only) |
 | `FOUNDRY_PROJECT_ENDPOINT`, `BING_CONNECTION_ID`, `WEB_SEARCH_AGENT_MODEL` | MCP | Web search: Foundry agent with Grounding with Bing Search (no key) |
 | `KEY_VAULT_URL`, `KEY_VAULT_SECRET_POLICY` | MCP | Vault for the `key_vault` tool; secret name → Entra group IDs allowed to read it (`{}` denies all) |
@@ -1027,7 +1027,7 @@ make access-apply
 - The static website on `stigmpilotweb` is switched on by a `local-exec` running
   `az storage blob service-properties update --auth-mode login`, so the machine or identity that
   applies needs `az` signed in.
-- Useful variables (in `stage.tfvars`): `aoai_chat_model`, `aoai_embedding_model`, `delegation_policy`,
+- Useful variables (in `stage.tfvars`): `aoai_chat_model`, `aoai_fallback_model`, `aoai_embedding_model`, `delegation_policy`,
   `key_vault_secret_policy` (a secret must exist in Key Vault before it is listed: MCP gets a role
   on each listed secret), `web_search_model` (default `gpt-4.1-mini`), `entra_owner_ids`,
   `llm_token_budget_per_hour`,
@@ -1398,7 +1398,8 @@ request into `main`.
 - **Kill switch:** only one kill is automatic (`route *:web_search`, from the web egress rule,
   after an approver's email answer); every other kill, and every release, is a person's; one
   burst of blocked queries can raise up to three incidents and approval emails (no rule
-  suppression); no fallback model is approved, so a model kill stops that model outright;
+  suppression); the agents fall back from `gpt-6-luna` to `gpt-5-mini` in the client only, so a
+  model kill of `gpt-6-luna` alone is invisible to users;
   the route source on Service Bus (`<source>:<specialist>`) is taken from the message; Mode 2
   (vendor-hosted agents) is out of scope; manifest `owner` fields are still `TBD`. See
   [`backend/kill_switch/README.md`](backend/kill_switch/README.md#limitations-and-open-items).

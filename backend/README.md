@@ -132,7 +132,7 @@ Supervisor (ACA)  agent_app POST /a2a/tasks  (accept_tasks=True)
   task_store.update(status working)
   handle_inbox_task():
     _route(): AoaiClient(managed_identity=True).chat --> APIM /openai (aoai.xml, Agent role)
-              [KS] aoai_client: agent supervisor, model gpt-5-mini
+              [KS] aoai_client: agent supervisor, model gpt-6-luna (else gpt-5-mini)
               -> "hr", "research" or both (failure: ["hr"])
     WorkflowOrchestrator.fan_out(..., mcp_token=<the unsealed MCP token>), per target:
       authorize_delegation(target, token groups)                         -> "Not authorized: ..." (denied)
@@ -183,7 +183,7 @@ Specialist (ACA)  AgentWorker._process, per message of the next available sessio
          web_search: [KS] mcp.web_search: model gpt-4.1-mini,
            then a Foundry agent with Grounding with Bing Search ({gw}/foundry)
     AoaiClient(managed_identity=True).chat --> APIM /openai
-      [KS] aoai_client: agent <this>, model gpt-5-mini
+      [KS] aoai_client: agent <this>, model gpt-6-luna (else gpt-5-mini)
   publish reply (same session_id, message_type reply, baggage) --> supervisor-replies
 
 Supervisor inbox worker (continued)
@@ -488,6 +488,10 @@ Records are never deleted (see [Known gaps](#known-gaps)).
 no subscription key: the Entra token is the only credential.
 
 - `chat(messages, **kwargs)` → content of the first choice (deployment `AOAI_CHAT_DEPLOYMENT`).
+  Falls back to `AOAI_CHAT_FALLBACK_DEPLOYMENT` when the primary is killed (model scope) or
+  unavailable (404/408/429/5xx, timeout, connection error); never on 400/401/403, so a content
+  filter block is not retried on another model. An agent or global kill stops both. The
+  fallback's `llm.chat` span has `llm.fallback = true` and `llm.fallback.reason`.
 - `embed(text)` → embedding vector (deployment `AOAI_EMBEDDING_DEPLOYMENT`).
 - Auth: with `managed_identity=True` and a tenant set, the service's own managed identity token
   for `{API_AUDIENCE}/.default` (`azure_auth.azure_token`; supervisor and specialists), or the
@@ -960,7 +964,8 @@ conversation_id)` with the fields the worker set from the verified token, and re
      moderation. `RoutedTo = general` in the audit envelope.
    **No `temperature` or `max_tokens`**: GPT-5-family (reasoning) models such as `gpt-5-mini`
    reject `max_tokens` and non-default temperatures with HTTP 400, and `max_completion_tokens`
-   also caps hidden reasoning tokens.
+   also caps hidden reasoning tokens. The same request must work on `gpt-6-luna` and on its
+   fallback `gpt-5-mini`, so neither parameter is sent.
 2. `WorkflowOrchestrator().fan_out(...)` with the MCP token from the intake (`mcp_token=...`, no
    second OBO), the token's `oid` and `groups`, and `prompts` (target → its own question).
 3. No results:
@@ -1165,7 +1170,8 @@ Read by `igm_shared.config.Settings` unless noted. "Azure" lists where Terraform
 | `REQUIRE_GATEWAY_TOKEN` | `false` | Require APIM's gateway token on `POST /a2a/tasks` and `GET /a2a/tasks/{id}`. | `true` on supervisor |
 | `GATEWAY_APP_ROLE` | `Gateway` | App role the gateway token must carry. | agents |
 | `APIM_BASE_URL` | `http://localhost:9000` | Gateway for `/openai` (agents, ingestion). No subscription key. | agents |
-| `AOAI_CHAT_DEPLOYMENT` | `gpt-5-mini` | Chat deployment. | agents |
+| `AOAI_CHAT_DEPLOYMENT` | `gpt-6-luna` | Chat deployment. | agents |
+| `AOAI_CHAT_FALLBACK_DEPLOYMENT` | `gpt-5-mini` | Approved fallback chat deployment (the manifest's `fallback`); empty = none. | agents |
 | `AOAI_EMBEDDING_DEPLOYMENT` | `text-embedding-3-small` | Embedding deployment. | agents |
 | `AOAI_API_VERSION` | `2024-06-01` | Azure OpenAI API version. | agents |
 | `SEARCH_ENDPOINT` | empty | AI Search: MCP `ai_search` (MCP managed identity) and ingestion (direct). | MCP: `{gw}/search` |
@@ -1220,7 +1226,7 @@ per process; not part of `Settings`):
 | `AGENT_ROLE` | empty | This process's kill switch agent ID (`this_agent()`), also `enforcing_agent` in kill switch events. | `supervisor`, `hr`, `research`, `mcp` |
 
 [`../.env.example`](../.env.example) lists these variables with values matching the deployment
-(`gpt-5-mini`, `text-embedding-3-small`, `STORAGE_DOCS_ENDPOINT`, ...); its kill switch values
+(`gpt-6-luna`, `gpt-5-mini` as its fallback, `text-embedding-3-small`, `STORAGE_DOCS_ENDPOINT`, ...); its kill switch values
 are empty (disabled), with the Azure values in comments.
 
 ## Local development
@@ -1387,7 +1393,7 @@ Top level (`tests/`, 298):
 
 | File | Tests | `test.sh` | Covers |
 | --- | --- | --- | --- |
-| `test_config.py` | 15 | 2.1 | Defaults, env overrides, settings cache. |
+| `test_config.py` | 16 | 2.1 | Defaults, env overrides, settings cache. |
 | `test_message_bus.py` | 10 | 2.2 | `TaskMessage` construction and (de)serialization. |
 | `test_auth.py` | 12 | 2.3 | `CallerContext`, dev-mode validation, JWKS failure, audience (URI and client ID), groups overage. |
 | `test_rate_limiter.py` | 14 | 2.4 | Token bucket, `X-User-Id` vs IP keys, 429. |
@@ -1396,7 +1402,7 @@ Top level (`tests/`, 298):
 | `test_obo.py` | 15 | 2.7 | Federated assertion, client secret, fail closed, cache, MCP scope. |
 | `test_telemetry.py` | 7 | 2.8 | Tracer provider, resource, trace/log/metric exporters. |
 | `test_delegation.py` | 6 | 2.9 | Policy allow/deny, invalid policy. |
-| `test_aoai_client.py` | 8 | 3.1 | Chat, embed, errors, managed identity mode, no subscription key header. |
+| `test_aoai_client.py` | 18 | 3.1 | Chat, embed, errors, managed identity mode, no subscription key header, fallback model (on 404/429/5xx and timeouts; not on 400/401/403; both down; none configured). |
 | `test_mcp_client.py` | 9 | 3.2 | Tools, call tool, OBO, no user-token fallback. |
 | `test_key_vault.py` | 6 | 3.3 | `KeyVaultClient`: credential token used, no token → no call, 404, no vault URL. |
 | `test_message_bus_integration.py` | 17 | 3.4–3.7 | Publisher, `SessionConsumer` (session open/lock, `NEXT_AVAILABLE_SESSION`, lock renewer, errors logged, SDK generator body, invalid messages dead-lettered), worker, orchestrator, async credential. |
@@ -1425,10 +1431,10 @@ Kill switch ([`tests/kill_switch/`](tests/kill_switch), 147, `test.sh` 7.1):
 | File | Tests | Covers |
 | --- | --- | --- |
 | `test_state.py` | 39 | `Kill` validation (scopes, targets, routes, wildcards), matching (global wins, exact and wildcard routes), engage/release transitions (version bump, replace, reason truncated, release all), base64 round trip (XML- and C#-safe), the 4096-character named value limit, bad documents. |
-| `test_manifest.py` | 19 | Packaged manifest loads, schema file current, manifest matches the code (MCP tool names, delegation targets, default deployments), known targets accepted and unknown ones rejected, inconsistent manifests and unknown fields rejected. |
+| `test_manifest.py` | 29 | Packaged manifest loads, schema file current, manifest matches the code (MCP tool names, delegation targets, default deployments), known targets accepted and unknown ones rejected, inconsistent manifests and unknown fields rejected. |
 | `test_enforcer.py` | 16 | Disabled without URL, file state (missing file, kill, release), HTTP state (managed identity token, cache for the refresh interval, last good state while fresh, fail closed when stale, never read or invalid, `KILL_SWITCH_FAIL_MODE=open`, no retry within the interval), `kill_switch_state_changed` once per version, `kill_switch_blocked`, `enforce_http` 503, `this_agent`. |
 | `test_controller.py` | 17 | File store (engage/release, unknown target, conflict), APIM named value store (ETag, conflict retried, long-running update), operator identity, verification (per-scope probes, 503 detection, waiting for a version), CLI (global needs confirmation, unknown target, release not engaged, verify). |
-| `test_choke_points.py` | 16 | Every choke point: `/a2a/tasks` 503 without queuing, another agent's kill still serves, `AGENT_ROLE` over the card name, a kill engaged after acceptance stops the inbox worker, a kill raised mid-request fails the task, `AoaiClient` model/agent kills, `McpClient` route kill for one agent only, fan-out skips killed targets, worker refuses killed agent and route, MCP `/tools/call` 503 for a tool or agent `mcp`, `web_search` model kill. |
+| `test_choke_points.py` | 18 | Every choke point: `/a2a/tasks` 503 without queuing, another agent's kill still serves, `AGENT_ROLE` over the card name, a kill engaged after acceptance stops the inbox worker, a kill raised mid-request fails the task, `AoaiClient` model/agent kills, `McpClient` route kill for one agent only, fan-out skips killed targets, worker refuses killed agent and route, MCP `/tools/call` 503 for a tool or agent `mcp`, `web_search` model kill. |
 | `test_apim_policies.py` | 8 | APIM policy XML well formed, the fragment uses the named values Terraform creates and the documented variables, its scopes match Python, the named value encoding round-trips, the governance policy never includes the fragment. |
 | `test_audit_envelope.py` | 14 | With the audit envelope: refused turns have outcome `killed` under the gateway's turn ID, `X-Turn-Id` on the 503, `kill_switch_*` events are security-category and stamped with the turn (also across Service Bus), other outcomes not mislabelled. |
 
@@ -1492,7 +1498,7 @@ Start with the logs: `az containerapp logs show -n <app> -g rg-igm-architecture-
   The call is still refused before the Foundry agent runs.
 - Kill switch, supervisor handler: `_route` and the aggregation call catch every exception,
   including `KillSwitchEngaged`. The entry check (and APIM `/supervisor/*`) covers only global and
-  agent `supervisor`, so with a model kill (`gpt-5-mini`) routing falls back to `hr`, the HR
+  agent `supervisor`, so with both chat models killed (`gpt-6-luna` and its fallback `gpt-5-mini`) routing falls back to `hr`, the HR
   specialist replies with the kill error, and the task completes with the generic "I encountered
   an issue..." answer (outcome `completed`, not `killed`; no model call is made). Likewise, a
   supervisor kill engaged while the inbox worker runs a task makes aggregation return the raw

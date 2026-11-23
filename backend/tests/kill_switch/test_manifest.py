@@ -64,16 +64,35 @@ def test_models_match_default_deployments(manifest: Manifest) -> None:
     # tests/eval/test_runner.py checks the judge's default against it.
     assert {
         s.chat_deployment,
+        s.chat_fallback_deployment,
         s.embedding_deployment,
         s.web_search_agent_model,
         "gpt-5-mini-eval",
     } == manifest.model_ids
 
 
+def test_chat_model_falls_back_to_the_configured_fallback(manifest: Manifest) -> None:
+    from igm_shared.config import Settings
+
+    s = Settings()
+    primary = next(m for m in manifest.models if m.model_id == s.chat_deployment)
+    assert primary.fallback == s.chat_fallback_deployment
+
+
+@pytest.mark.parametrize("fallback", ["gpt-5-mini", "text-embedding-3-small", "unknown"])
+def test_fallback_must_be_another_model_of_the_same_kind(manifest: Manifest, fallback: str) -> None:
+    data = manifest.model_dump()
+    gpt5 = next(m for m in data["models"] if m["model_id"] == "gpt-5-mini")
+    gpt5["fallback"] = fallback
+    with pytest.raises(ValueError, match="falls back to"):
+        Manifest.model_validate(data)
+
+
 @pytest.mark.parametrize(
     ("scope", "target"),
     [
         ("global", "*"),
+        ("model", "gpt-6-luna"),
         ("agent", "hr"),
         ("model", "gpt-5-mini"),
         ("agent", "phoenix"),

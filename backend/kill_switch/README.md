@@ -209,7 +209,7 @@ State URLs can also be `file:///path` (local dev and drills; a missing file is t
 | `global` | `*` | Every governed call: user requests, LLM calls, delegations, tool calls. |
 | `agent` | `supervisor`, `hr`, `research`, `mcp`, `phoenix` | The agent serving requests, receiving delegated work, calling models and calling tools. Other agents keep running. |
 | `route` | `<source>:<target>` | One path. Delegation: `supervisor:hr`. Tool: `hr:ai_search`. Either side may be `*`: `*:web_search` stops the tool for every caller, and `supervisor:*` stops all delegation. `*:supervisor` stops the supervisor's inbox worker (queued user requests; the worker checks `gateway:supervisor`) but not the POST. `*:mcp` stops every call to the MCP server at APIM `/mcp`. The APIM outbound facades also check `*:<facade>` (`content-safety`, `keyvault`, `tables`, `feedback-blob`, `blob`, `search`, `foundry`, `mcp`), but the CLI accepts only `*:mcp` of those (see [Limitations](#limitations-and-open-items)). `*:*` is refused; use `global`. |
-| `model` | deployment: `gpt-5-mini`, `gpt-5-mini-eval`, `text-embedding-3-small`, `gpt-4.1-mini` | Every call to that model, by any agent. No automatic fallback: no paired model is approved yet (`fallback: null` in the manifest). |
+| `model` | deployment: `gpt-6-luna`, `gpt-5-mini`, `gpt-5-mini-eval`, `text-embedding-3-small`, `gpt-4.1-mini` | Every call to that model, by any agent. The agents' chat calls fall back from `gpt-6-luna` to `gpt-5-mini` (the manifest's `fallback`, in `AoaiClient.chat`); the other models have no fallback (`fallback: null`). |
 
 Matching rules are in [`igm_kill_switch/state.py`](igm_kill_switch/state.py)
 (`KillState.find`): global first, then agent and model by equality; a killed route `s:t`
@@ -299,7 +299,9 @@ what the turn's [audit envelope](../audit_envelope/README.md) records:
 | `route *:<facade>` (`*:mcp` through the CLI) | `apim.outbound` | Depends on the backend: `*:mcp` stops every tool call (the specialists reply with errors: partial answer or "I encountered an issue ..."); a supervisor facade fails the POST or the task | `completed` with block events (MCP), or `error` / `incomplete` |
 | `agent hr` / `route supervisor:hr` (or `research`) | `fan_out` (or `agent_worker`) | An answer from the other specialist that mentions the error, if the router chose both; otherwise "I encountered an issue while processing your request. Please try again later." (a `completed` task) | `completed`, with the block events in `SecurityEvents` |
 | `route supervisor:general` | `general` | General questions get "I can't answer general questions right now. ..."; HR and research questions are answered as usual | `completed`, `RoutedTo = general`, block events |
-| `model gpt-5-mini` | `aoai_client` in each agent (and `apim.aoai`) | The router's LLM call is refused, so nothing is routed (fail closed): "I encountered an issue ..." (`completed`) | `completed`, block events |
+| `model gpt-6-luna` | `aoai_client` in each agent (and `apim.aoai`) | Nothing visible: every agent's chat call falls back to `gpt-5-mini`, the approved paired model (`llm.fallback` on the span) | `completed`, block events for `gpt-6-luna` |
+| `model gpt-5-mini` alone | same | Nothing visible: only the fallback is gone | none unless `gpt-6-luna` is also unavailable |
+| `model gpt-6-luna` and `model gpt-5-mini` | same | The router's LLM call is refused on both, so nothing is routed (fail closed): "I encountered an issue ..." (`completed`) | `completed`, block events |
 | `agent mcp`, `route *:<tool>`, `route hr:ai_search`, `model gpt-4.1-mini` | `mcp.tools_call`, `mcp_client`, `mcp.web_search` (and, for `agent mcp`, MCP's calls through `apim.outbound`) | The affected specialist replies with an error: partial answer or "I encountered an issue ..." (`completed`) | `completed`, block events |
 
 ## Agent manifest
@@ -322,15 +324,16 @@ Current inventory:
 
 | Agent | Runtime | Identity | Tier | Models | Routes | Continuity when killed |
 | --- | --- | --- | --- | --- | --- | --- |
-| `supervisor` | `ca-igmpilot-supervisor` | `id-igmpilot-supervisor` | Confidential | `gpt-5-mini` | `supervisor:hr`, `supervisor:research`, `supervisor:general` (direct) | Users get 503; HR questions go to the HR service desk |
-| `hr` | `ca-igmpilot-hr` | `id-igmpilot-hr` | Confidential | `gpt-5-mini` | `hr:ai_search` | Supervisor answers from research only |
-| `research` | `ca-igmpilot-research` | `id-igmpilot-research` | Internal | `gpt-5-mini` | `research:web_search` | Supervisor answers from HR only |
+| `supervisor` | `ca-igmpilot-supervisor` | `id-igmpilot-supervisor` | Confidential | `gpt-6-luna`, `gpt-5-mini` (fallback) | `supervisor:hr`, `supervisor:research`, `supervisor:general` (direct) | Users get 503; HR questions go to the HR service desk |
+| `hr` | `ca-igmpilot-hr` | `id-igmpilot-hr` | Confidential | `gpt-6-luna`, `gpt-5-mini` (fallback) | `hr:ai_search` | Supervisor answers from research only |
+| `research` | `ca-igmpilot-research` | `id-igmpilot-research` | Internal | `gpt-6-luna`, `gpt-5-mini` (fallback) | `research:web_search` | Supervisor answers from HR only |
 | `mcp` | `ca-igmpilot-mcp` | `id-igmpilot-mcp` | Restricted | `gpt-4.1-mini` (web search agent) | none | Specialists cannot ground answers |
 | `phoenix` | `ca-igmpilot-phoenix` | `id-igmpilot-phoenix` | Internal | `gpt-5-mini-eval` | none | Phoenix's playground, assistant and LLM evaluators fail; traces and ratings keep working. Checked at `apim.aoai` only |
 
 | Model | Kind | Used by | Checked at |
 | --- | --- | --- | --- |
-| `gpt-5-mini` | chat | supervisor, hr, research | `apim.aoai`, `aoai_client` |
+| `gpt-6-luna` | chat | supervisor, hr, research (falls back to `gpt-5-mini`) | `apim.aoai`, `aoai_client` |
+| `gpt-5-mini` | chat | supervisor, hr, research (the fallback) | `apim.aoai`, `aoai_client` |
 | `gpt-5-mini-eval` | chat | eval (the LLM judge), phoenix | `apim.aoai` |
 | `text-embedding-3-small` | embedding | ingestion | `apim.aoai`, `aoai_client` |
 | `gpt-4.1-mini` | chat | mcp (Foundry web search agent, not through `/openai`; the `/foundry` facade does not check models) | `mcp.web_search` |
@@ -436,7 +439,7 @@ python -m igm_kill_switch engage agent hr --reason "HR answers leaking restricte
     --incident INC0012345 --verify
 python -m igm_kill_switch engage route '*:web_search' --reason "Bing grounding returning injected content" \
     --incident INC0012346
-python -m igm_kill_switch engage model gpt-5-mini --reason "groundedness below threshold" --incident INC0012347
+python -m igm_kill_switch engage model gpt-6-luna --reason "groundedness below threshold" --incident INC0012347
 python -m igm_kill_switch engage global '*' --confirm-global --reason "AI control plane compromise" \
     --incident INC0012348 --verify
 python -m igm_kill_switch release agent hr --verify
@@ -519,13 +522,16 @@ follow from [What a kill looks like to the user](#what-a-kill-looks-like-to-the-
    answer comes from HR only and notes research is unavailable; the research specialist logs
    nothing for it. A pure web question gets "I encountered an issue while processing your
    request" (nothing left to ask).
-2. `engage model gpt-5-mini --reason drill --incident DRILL-1 --verify`. The `/openai` probe
-   returns 503. The chatbot answers "I encountered an issue while processing your request"
-   (routing falls back to HR, whose LLM call is refused).
+2. `engage model gpt-6-luna --reason drill --incident DRILL-1 --verify`. The `/openai` probe
+   returns 503. The chatbot still answers, on `gpt-5-mini` (`llm.fallback = true` on the
+   `llm.chat` spans). Then `engage model gpt-5-mini --reason drill --incident DRILL-1 --verify`:
+   the chatbot answers "I encountered an issue while processing your request" (routing falls
+   back to HR, whose LLM call is refused on both models).
 3. `engage agent supervisor --reason drill --incident DRILL-1 --verify`. The supervisor
    probe returns 503; the chatbot shows `Error: Request failed: 503` immediately, from APIM.
 4. `release-all`, then `verify route supervisor:research --released`,
-   `verify model gpt-5-mini --released` and `verify agent supervisor --released`. Record the
+   `verify model gpt-6-luna --released`, `verify model gpt-5-mini --released` and
+   `verify agent supervisor --released`. Record the
    propagation times and the KQL output.
 
 ## Automatic containment
@@ -797,7 +803,7 @@ the [drills](#drills) are the evidence for engaged kills.
 | After a global or `agent supervisor` kill, queued tasks never finish and their envelopes say `incomplete` | APIM also refuses the supervisor's `/tables` calls, so the inbox worker cannot store the result (see [Enforcement points](#enforcement-points)) | Expected; the users' polls get APIM's 503 meanwhile. Dead-lettered messages are in `supervisor-inbox` |
 | `error: State kept changing; try again` | Three ETag conflicts in a row (concurrent operators) | Run `status`, then repeat |
 | `verify`: `TimeoutError ... did not serve version N` | The governance endpoint is unreachable or serves an old version; or the operator token is refused (not assigned to the agents app) | Check `curl -H "Authorization: Bearer $(az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv)" https://apim-igmpilot.azure-api.net/governance/kill-switch` |
-| `verify`: probes `passed: false`, status 401 while expecting blocked | APIM has not applied the change yet, or the scope is not enforced at APIM | Re-run `verify`; check the scope is global, agent `supervisor` or a `gpt-5-mini` / `text-embedding-3-small` model |
+| `verify`: probes `passed: false`, status 401 while expecting blocked | APIM has not applied the change yet, or the scope is not enforced at APIM | Re-run `verify`; check the scope is global, agent `supervisor` or a `gpt-6-luna` / `gpt-5-mini` / `text-embedding-3-small` model |
 | A 503 and you need to know which layer refused it | — | `X-IGM-Kill-Switch: engaged` on both. APIM's body is `{"error": "Service disabled", "requestId": ...}`; the services' body is `{"detail": {"error": "kill_switch", ...}}` and carries `X-Turn-Id` |
 | `Set --subscription-id or AZURE_SUBSCRIPTION_ID (or run az login)` | No subscription | `az login`, or pass `--subscription-id` |
 | Blocked web searches but no *Web egress blocked across users* incident | Fewer than 5 `outbound_blocked` events, or one user only, in 15 minutes; or not ingested yet (2–5 min, then up to 5 min until the rule runs) | Query `AppTraces` for `event_type == "outbound_blocked"` and count blocks and distinct `caller_oid` |
@@ -863,8 +869,11 @@ the [drills](#drills) are the evidence for engaged kills.
 - **ServiceNow** (agenda item 7): not integrated. `--incident` records the ticket number. Sentinel
   incidents from *Kill switch engaged* can be forwarded to ServiceNow with the Sentinel
   connector once a dev instance is available.
-- **No model fallback.** There is no approved paired model, so a model kill stops that model
-  outright.
+- **Model fallback is in the client only.** `gpt-6-luna` falls back to `gpt-5-mini` (the
+  manifest's `fallback`) in `AoaiClient.chat`, on a model kill or when the deployment is
+  unavailable (404/408/429/5xx, timeout); never on 400/401/403, so a content filter block is
+  not retried on another model. APIM does not reroute: a direct `/openai` caller gets the 503.
+  To stop the agents' LLM calls entirely, kill both models (or the agents).
 - **Mode 2** (vendor-hosted agents, identity/network containment) is out of scope for
   December.
 - The agenda says "single agent using tools, no A2A". This pilot has a supervisor and two

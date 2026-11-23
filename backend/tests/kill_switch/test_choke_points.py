@@ -140,11 +140,42 @@ class TestAgentApp:
 class TestClients:
     @pytest.mark.asyncio
     async def test_model_kill_stops_llm_call(self, kill) -> None:
+        """Primary and fallback both killed: no model is called."""
         from igm_shared.aoai_client import AoaiClient
 
-        kill(("model", "gpt-5-mini"))
+        kill(("model", "gpt-6-luna"), ("model", "gpt-5-mini"))
         with patch("httpx.AsyncClient") as http:
             with pytest.raises(KillSwitchEngaged, match="model:gpt-5-mini"):
+                await AoaiClient().chat([{"role": "user", "content": "hi"}])
+        http.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_primary_model_kill_falls_back(self, kill) -> None:
+        """Primary killed: the call goes to the approved paired model."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        from igm_shared.aoai_client import AoaiClient
+
+        kill(("model", "gpt-6-luna"))
+        resp = MagicMock()
+        resp.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        post = AsyncMock(return_value=resp)
+        with patch("httpx.AsyncClient") as http:
+            http.return_value.__aenter__.return_value.post = post
+            assert await AoaiClient().chat([{"role": "user", "content": "hi"}]) == "ok"
+        post.assert_awaited_once()
+        assert "/deployments/gpt-5-mini/" in post.call_args[0][0]
+
+    @pytest.mark.asyncio
+    async def test_agent_kill_does_not_fall_back(self, kill, monkeypatch) -> None:
+        from igm_kill_switch import get_kill_switch
+        from igm_shared.aoai_client import AoaiClient
+
+        monkeypatch.setenv("AGENT_ROLE", "hr")
+        get_kill_switch.cache_clear()
+        kill(("agent", "hr"))
+        with patch("httpx.AsyncClient") as http:
+            with pytest.raises(KillSwitchEngaged, match="agent:hr"):
                 await AoaiClient().chat([{"role": "user", "content": "hi"}])
         http.assert_not_called()
 
