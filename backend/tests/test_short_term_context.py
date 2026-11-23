@@ -246,21 +246,49 @@ class TestContext:
         assert _ctx(labels.AGGREGATION, "old").empty  # long-term now (phase 3)
         assert _ctx(labels.AGGREGATION, "new").empty
 
-    def test_budget_keeps_the_newest(self) -> None:
-        os.environ["CONTEXT_CURRENT_TOKENS"] = "50"  # 200 characters
+    def test_keeps_the_last_ten_turns_by_default(self) -> None:
+        now = time.time()
+        for i in range(12):
+            _turn("c1", f"t{i}", f"Q{i:02}", [_reply("research", f"A{i:02}", [])], when=now + i)
+
+        text = _ctx(labels.AGGREGATION, "c1").text
+
+        assert "Q01" not in text and "A01" not in text
+        assert all(f"Q{i:02}" in text and f"A{i:02}" in text for i in range(2, 12))
+        assert text.index("Q02") < text.index("Q11")  # oldest first, as read
+        assert text.index("User: Q11") < text.index("A11")
+
+    def test_turn_count_setting(self) -> None:
+        os.environ["CONTEXT_CURRENT_TURNS"] = "2"
         from igm_shared.config import get_settings
 
         get_settings.cache_clear()
         now = time.time()
-        for i in range(10):
-            _turn(
-                "c1", f"t{i}", f"Q{i}", [_reply("research", f"A{i} " + "x" * 40, [])], when=now + i
-            )
+        for i in range(5):
+            _turn("c1", f"t{i}", f"Q{i}", [_reply("research", f"A{i}", [])], when=now + i)
 
         text = _ctx(labels.AGGREGATION, "c1").text
 
-        assert "A9" in text and "A0" not in text
-        assert text.index("User: Q9") < text.index("A9")  # oldest first, as read
+        assert "Q2" not in text and "Q3" in text and "A4" in text
+
+    def test_a_long_turn_is_kept_whole(self) -> None:
+        """No size cut-off: a very long latest reply does not push the turns out."""
+        now = time.time()
+        _turn("c1", "t0", "Q0", [_reply("research", "A0", [])], when=now)
+        _turn("c1", "t1", "Q1", [_reply("research", "A1 " + "x" * 20_000, [])], when=now + 1)
+
+        text = _ctx(labels.AGGREGATION, "c1").text
+
+        assert "User: Q0" in text and "A0" in text and "x" * 20_000 in text
+
+    def test_zero_turns_means_no_current_conversation(self) -> None:
+        os.environ["CONTEXT_CURRENT_TURNS"] = "0"
+        from igm_shared.config import get_settings
+
+        get_settings.cache_clear()
+        _turn("c1", "t0", "Q0", [_reply("research", "A0", [])], when=time.time())
+
+        assert _ctx(labels.AGGREGATION, "c1").empty
 
     def test_store_failure_answers_without_context(self) -> None:
         with patch.object(
