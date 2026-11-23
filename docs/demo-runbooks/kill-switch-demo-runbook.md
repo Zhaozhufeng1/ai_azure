@@ -22,7 +22,7 @@ Other demos: [audit envelope](audit-envelope-demo-runbook.md),
 - [Showing it in the UI](#showing-it-in-the-ui)
 - [Act 0: Healthy baseline](#act-0-healthy-baseline)
 - [Act 1: Kill one route (`supervisor:research`)](#act-1-kill-one-route-supervisorresearch)
-- [Act 2: Kill a model (`gpt-5-mini`)](#act-2-kill-a-model-gpt-5-mini)
+- [Act 2: Kill a model (`gpt-6-luna`, then its fallback)](#act-2-kill-a-model-gpt-6-luna-then-its-fallback)
 - [Act 3: Automatic containment, approved by email](#act-3-automatic-containment-approved-by-email)
 - [Act 4: Kill the supervisor agent](#act-4-kill-the-supervisor-agent)
 - [Act 5 (optional): Global kill](#act-5-optional-global-kill)
@@ -37,7 +37,7 @@ Other demos: [audit envelope](audit-envelope-demo-runbook.md),
 | --- | --- | --- | --- |
 | 0 | The system works normally | none | Answers that use both specialists (HR documents and the web) |
 | 1 | Start with the narrowest scope: cut one path, keep the rest | `engage route supervisor:research` | HR still answers; research is reported as unavailable |
-| 2 | A bad model can be cut for every agent at once | `engage model gpt-5-mini` | The unauthenticated `/openai` probe gets 503; the chatbot says "I encountered an issue …" |
+| 2 | A bad model can be cut for every agent at once, and the approved fallback takes over | `engage model gpt-6-luna`, then `engage model gpt-5-mini` | The unauthenticated `/openai` probe gets 503; the chatbot keeps answering on `gpt-5-mini` (`llm.fallback` spans); with the fallback killed too, "I encountered an issue …" |
 | 3 | Sentinel can contain a threat by itself, but only after a person approves | none: Sentinel → playbook → approval email → job (the trigger is planted at the end of Act 0) | Two users' blocked web searches → a Sentinel incident → an approval email → **Approve** → `route *:web_search` engaged by `automation`; web questions stop, HR still answers |
 | 4 | The whole assistant can be stopped at the gateway | `engage agent supervisor` | The chatbot shows `Request failed: 503` at once. `curl` without a token gets 503 with `X-IGM-Kill-Switch: engaged` |
 | 5 (opt.) | Last resort: global, with an extra confirmation | `engage global '*' --confirm-global` | Everything refused |
@@ -366,27 +366,43 @@ Release before the next act, so that each effect has one clear cause:
 python -m igm_kill_switch release route supervisor:research --verify
 ```
 
-## Act 2: Kill a model (`gpt-5-mini`)
+## Act 2: Kill a model (`gpt-6-luna`, then its fallback)
 
 **Say:** "Now the model itself misbehaves, for example a groundedness score drops below the
-threshold. One command stops it for every agent."
+threshold. One command stops it for every agent, and the approved fallback model takes over."
 
 Terminal A:
 
 ```bash
-python -m igm_kill_switch engage model gpt-5-mini \
+python -m igm_kill_switch engage model gpt-6-luna \
     --reason "Demo: groundedness below threshold" \
     --incident DEMO-002 \
     --verify
 ```
 
-Show in `verify`: the `apim` probe of `/openai/deployments/gpt-5-mini/...` passed (**503**,
+Show in `verify`: the `apim` probe of `/openai/deployments/gpt-6-luna/...` passed (**503**,
 `X-IGM-Kill-Switch: engaged`). That request had no token, so APIM refused it **before
 authentication**.
 
-In the chatbot, ask the **HR-only** question. **Expected:** "I encountered an issue while
-processing your request. Please try again later." Routing falls back to HR, and HR's LLM call
-is refused before any HTTP call is made. In DevTools the request still shows **202** and
+In the chatbot, ask the **HR-only** question. **Expected:** a normal answer. Every agent's LLM
+call to `gpt-6-luna` is refused and retried on `gpt-5-mini`, the approved paired model in the
+manifest (`"fallback": "gpt-5-mini"`). Show it in Phoenix or App Insights: each `llm.chat` span
+on `gpt-5-mini` has `llm.fallback = true` and `llm.fallback.reason =
+kill_switch:model:gpt-6-luna`, and `SecurityEvents` has the `kill_switch_blocked` events for
+`gpt-6-luna`.
+
+**Say:** "Users didn't notice. Now suppose the fallback is suspect too."
+
+```bash
+python -m igm_kill_switch engage model gpt-5-mini \
+    --reason "Demo: fallback also suspect" \
+    --incident DEMO-002 \
+    --verify
+```
+
+Ask the HR-only question again. **Expected:** "I encountered an issue while processing your
+request. Please try again later." Routing falls back to HR, and HR's LLM call is refused on
+both models before any HTTP call is made. In DevTools the request still shows **202** and
 **200**: the refusal happened inside the services, not at the gateway.
 
 **Say (honest caveat):** "The supervisor still accepts the request and degrades gracefully. A
@@ -394,6 +410,7 @@ model kill doesn't close the front door. That's Act 4."
 
 ```bash
 python -m igm_kill_switch release model gpt-5-mini --verify
+python -m igm_kill_switch release model gpt-6-luna --verify
 ```
 
 ## Act 3: Automatic containment, approved by email
@@ -583,7 +600,8 @@ Then:
   | Act | Scope | `propagation_seconds` | APIM probe | User saw | Block events (point) |
   | --- | --- | --- | --- | --- | --- |
   | 1 | `route supervisor:research` | | in-app only | | |
-  | 2 | `model gpt-5-mini` | | 503 | | |
+  | 2 | `model gpt-6-luna` (fallback answers) | | 503 | | |
+  | 2 | `model gpt-5-mini` (both killed) | | 503 | | |
   | 3 | `route *:web_search` (automatic) | | in-app only | | |
   | 4 | `agent supervisor` | | 503 | | |
   | 7 | released | | 401 | | |

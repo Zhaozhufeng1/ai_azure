@@ -332,15 +332,16 @@ Terraform resolves cross-references per resource, so the two-way module links do
 | Resource | Name | Notes |
 |---|---|---|
 | `azurerm_cognitive_account.openai` | `aoai-<prefix>` | `OpenAI`, S0, `custom_subdomain_name = aoai-<prefix>`, **`local_auth_enabled = false`** (Entra only, no API keys) |
-| `azurerm_cognitive_deployment.chat` | `aoai_chat_model` (default `gpt-5-mini`) | Model version `2025-08-07`, **GlobalStandard**, capacity 100 (100K tokens per minute; one chatbot question is a supervisor call plus up to two specialist calls) |
-| `azurerm_cognitive_deployment.eval` | `aoai_eval_deployment` (default `gpt-5-mini-eval`) | The eval platform's own deployment of `aoai_chat_model`: the LLM judge (`make eval-*`, `JUDGE_DEPLOYMENT` from output `aoai_eval_deployment`) and Phoenix's LLM features. Version `2025-08-07`, GlobalStandard, capacity `aoai_eval_capacity` (500: 500K tokens per minute; Phoenix's assistant sends about 10K tokens per request, so 10 returned 429). Its own quota, so evals never take the agents' tokens, and its own model kill (`engage model gpt-5-mini-eval`) |
+| `azurerm_cognitive_deployment.chat_primary` | `aoai_chat_model` (default `gpt-6-luna`) | The agents' model. Version `2026-09-22`, **GlobalStandard**, capacity 100 (100K tokens per minute; one chatbot question is a supervisor call plus up to two specialist calls), `Microsoft.DefaultV2` content filter |
+| `azurerm_cognitive_deployment.chat_fallback` | `aoai_fallback_model` (default `gpt-5-mini`) | The agents' fallback (`AoaiClient.chat` switches to it when the primary is killed or unavailable). Version `2025-08-07`, GlobalStandard, capacity 100. Was `.chat` before `gpt-6-luna`; a `moved` block keeps the deployment |
+| `azurerm_cognitive_deployment.eval` | `aoai_eval_deployment` (default `gpt-5-mini-eval`) | The eval platform's own deployment of `aoai_eval_model` (default `gpt-5-mini`; not the agents' `gpt-6-luna`): the LLM judge (`make eval-*`, `JUDGE_DEPLOYMENT` from output `aoai_eval_deployment`) and Phoenix's LLM features. Version `2025-08-07`, GlobalStandard, capacity `aoai_eval_capacity` (500: 500K tokens per minute; Phoenix's assistant sends about 10K tokens per request, so 10 returned 429). Its own quota, so evals never take the agents' tokens, and its own model kill (`engage model gpt-5-mini-eval`) |
 | `azurerm_cognitive_deployment.embedding` | `aoai_embedding_model` (default `text-embedding-3-small`) | Version `1`, Standard, capacity 1 |
 
 **Outputs:** `openai_endpoint`, `openai_account_id`, `eval_deployment`.
 
-**Connections:** `apim` proxies `/openai/*` to it; `network` adds a private endpoint; `identity` grants `Cognitive Services OpenAI User` to APIM's MI **only**, so with API keys disabled APIM is the only way in (agents, MCP and people have no OpenAI role); `container_apps` passes `AOAI_CHAT_DEPLOYMENT`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION`; `monitoring` sends `Audit` logs and `AllMetrics`; `audit_envelope` adds a second diagnostic setting with the per-request `RequestResponse` log. The deployment name in `/openai/deployments/<name>/...` is what a **model** kill (`engage model gpt-5-mini`) matches in APIM.
+**Connections:** `apim` proxies `/openai/*` to it; `network` adds a private endpoint; `identity` grants `Cognitive Services OpenAI User` to APIM's MI **only**, so with API keys disabled APIM is the only way in (agents, MCP and people have no OpenAI role); `container_apps` passes `AOAI_CHAT_DEPLOYMENT`, `AOAI_CHAT_FALLBACK_DEPLOYMENT`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION`; `monitoring` sends `Audit` logs and `AllMetrics`; `audit_envelope` adds a second diagnostic setting with the per-request `RequestResponse` log. The deployment name in `/openai/deployments/<name>/...` is what a **model** kill (`engage model gpt-6-luna`) matches in APIM. APIM does not reroute a killed model; the agents' fallback to `gpt-5-mini` is in `AoaiClient.chat`.
 
-> `gpt-5-mini` is a reasoning model: it rejects `max_tokens` and non-default `temperature` with HTTP 400, and `max_completion_tokens` also counts hidden reasoning tokens. The app code must not send those parameters.
+> `gpt-5-mini` (the fallback) is a reasoning model: it rejects `max_tokens` and non-default `temperature` with HTTP 400, and `max_completion_tokens` also counts hidden reasoning tokens. The app code must not send those parameters, so the same request works on `gpt-6-luna` and on its fallback.
 
 ---
 
@@ -484,7 +485,7 @@ Images come from `supervisor_image`, `research_image`, `hr_image`, `mcp_image` (
 | `DELEGATION_POLICY` | `local.delegation_policy` (from the specialists' user groups in `agents.yaml`, or `delegation_policy` override) | Which groups may use which specialist |
 | `REQUIRE_GATEWAY_TOKEN` | `true` for supervisor, else `false` | Require APIM's gateway token on `/a2a/tasks` |
 | `GATEWAY_APP_ROLE` | `Gateway` | App role the gateway token must carry |
-| `AOAI_CHAT_DEPLOYMENT` / `AOAI_EMBEDDING_DEPLOYMENT` / `AOAI_API_VERSION` | Model deployment names, API version | LLM calls |
+| `AOAI_CHAT_DEPLOYMENT` / `AOAI_CHAT_FALLBACK_DEPLOYMENT` / `AOAI_EMBEDDING_DEPLOYMENT` / `AOAI_API_VERSION` | Model deployment names (chat, its fallback, embeddings), API version | LLM calls |
 | `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE` / `SERVICE_BUS_TOPIC_NAME` | From `messaging` | Async messaging |
 | `SUPERVISOR_INBOX_SUBSCRIPTION` | `supervisor-inbox` (from `messaging`) | Subscription the supervisor's inbox worker receives user requests from |
 | `TASK_STORE_ENDPOINT` / `TASK_STORE_TABLE` | `<APIM gateway>/tables` / `supervisortasks` | Task state table (supervisor), through APIM `/tables`. Empty endpoint = in-process store (local dev, tests) |
@@ -1044,7 +1045,9 @@ Every stage sets them in `env/<stage>/stage.tfvars` (the only input of the platf
 | `resource_group_name` | string | `rg-igm-architecture-design` | Existing resource group (deployer is Owner) |
 | `name_prefix` | string | `igmpilot` | Prefix for resource names (storage names must be globally unique) |
 | `tags` | map(string) | `costCenter`, `project` = `igm-pilot1`, `env = pilot`, `owner = zach.zhao` | Tags on all resources |
-| `aoai_chat_model` | string | `gpt-5-mini` | Chat model (and deployment name) |
+| `aoai_chat_model` / `aoai_chat_model_version` | string | `gpt-6-luna` / `2026-09-22` | The agents' chat model (and deployment name) |
+| `aoai_fallback_model` / `aoai_fallback_model_version` | string | `gpt-5-mini` / `2025-08-07` | The agents' fallback chat model (and deployment name); must differ from `aoai_chat_model` |
+| `aoai_eval_model` / `aoai_eval_model_version` | string | `gpt-5-mini` / `2025-08-07` | Model of the eval deployment (`aoai_eval_deployment`) |
 | `aoai_embedding_model` | string | `text-embedding-3-small` | Embedding model (and deployment name) |
 | `aoai_api_version` | string | `2024-06-01` | Azure OpenAI API version used by the agents |
 | `supervisor_image` | string | `crigmpilot.azurecr.io/agents/supervisor:latest` | Supervisor image |

@@ -102,6 +102,15 @@ class Manifest(_Model):
                 known = agent_ids if route.kind == "delegation" else self.tool_ids
                 if target not in known:
                     raise ValueError(f"Route {route.route_id} targets unknown {route.kind}")
+        kinds = {m.model_id: m.kind for m in self.models}
+        for model in self.models:
+            if model.fallback is None:
+                continue
+            if model.fallback == model.model_id or kinds.get(model.fallback) != model.kind:
+                raise ValueError(
+                    f"{model.model_id} falls back to {model.fallback!r}: "
+                    f"not another {model.kind} model in the manifest"
+                )
         return self
 
     @property

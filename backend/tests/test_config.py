@@ -28,7 +28,11 @@ class TestSettingsDefaults:
 
     def test_default_chat_deployment(self) -> None:
         s = Settings()
-        assert s.chat_deployment == "gpt-5-mini"
+        assert s.chat_deployment == "gpt-6-luna"
+
+    def test_default_chat_fallback_deployment(self) -> None:
+        s = Settings()
+        assert s.chat_fallback_deployment == "gpt-5-mini"
 
     def test_default_rate_limits(self) -> None:
         s = Settings()

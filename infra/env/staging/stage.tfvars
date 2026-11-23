@@ -38,7 +38,8 @@ mcp_image        = "crigmstg.azurecr.io/mcp-server:latest"
 memory_job_image = "crigmstg.azurecr.io/jobs/memory-builder:latest"
 
 # --- Models ---
-aoai_chat_model           = "gpt-5-mini"
+aoai_chat_model           = "gpt-6-luna"
+aoai_fallback_model       = "gpt-5-mini"
 aoai_embedding_model      = "text-embedding-3-small"
 aoai_api_version          = "2024-06-01"
 web_search_model          = "gpt-4.1-mini"

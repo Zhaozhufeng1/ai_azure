@@ -64,7 +64,12 @@ class Settings(BaseModel):
     )
 
     # Azure AI Foundry (behind APIM)
-    chat_deployment: str = Field(default_factory=lambda: _env("AOAI_CHAT_DEPLOYMENT", "gpt-5-mini"))
+    chat_deployment: str = Field(default_factory=lambda: _env("AOAI_CHAT_DEPLOYMENT", "gpt-6-luna"))
+    # Approved paired model (kill switch manifest "fallback"): AoaiClient.chat
+    # switches to it when the primary is killed or unavailable. Empty = none.
+    chat_fallback_deployment: str = Field(
+        default_factory=lambda: _env("AOAI_CHAT_FALLBACK_DEPLOYMENT", "gpt-5-mini")
+    )
     embedding_deployment: str = Field(
         default_factory=lambda: _env("AOAI_EMBEDDING_DEPLOYMENT", "text-embedding-3-small")
     )

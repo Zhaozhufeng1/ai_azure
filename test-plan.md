@@ -43,7 +43,7 @@ Run one phase with `./scripts/test.sh phase<N>`; `FAIL_FAST=true` stops at the f
 
 | # | Test | File | Tests | Status |
 |---|------|------|-------|--------|
-| 2.1 | Config loading | `tests/test_config.py` | 15 | ✅ |
+| 2.1 | Config loading | `tests/test_config.py` | 16 | ✅ |
 | 2.2 | TaskMessage serialization | `tests/test_message_bus.py` | 10 | ✅ |
 | 2.3 | Auth token validation and CallerContext | `tests/test_auth.py` | 12 | ✅ |
 | 2.4 | Rate limiter | `tests/test_rate_limiter.py` | 14 | ✅ |
@@ -59,7 +59,7 @@ Run one phase with `./scripts/test.sh phase<N>`; `FAIL_FAST=true` stops at the f
 
 | # | Test | File | Tests | Status |
 |---|------|------|-------|--------|
-| 3.1 | AoaiClient (chat, embed, managed identity, no subscription key header) | `tests/test_aoai_client.py` | 8 | ✅ |
+| 3.1 | AoaiClient (chat, embed, managed identity, no subscription key header, fallback model) | `tests/test_aoai_client.py` | 18 | ✅ |
 | 3.2 | McpClient (tools, OBO, no user-token fallback) | `tests/test_mcp_client.py` | 9 | ✅ |
 | 3.3 | KeyVaultClient (DefaultAzureCredential token, no token, 404, no vault URL) | `tests/test_key_vault.py` | 6 | ✅ |
 | 3.4–3.7 | Message bus integration: MessageBusPublisher, SessionConsumer (session open/lock, lock renewal, errors logged), AgentWorker, WorkflowOrchestrator, Service Bus async credential, SDK message body (byte chunks) | `tests/test_message_bus_integration.py` | 17 | ✅ |

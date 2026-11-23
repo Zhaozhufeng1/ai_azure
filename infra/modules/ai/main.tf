@@ -2,6 +2,11 @@ variable "name_prefix" { type = string }
 variable "location" { type = string }
 variable "resource_group_name" { type = string }
 variable "aoai_chat_model" { type = string }
+variable "aoai_chat_version" { type = string }
+variable "aoai_fallback_model" { type = string }
+variable "aoai_fallback_version" { type = string }
+variable "aoai_eval_model" { type = string }
+variable "aoai_eval_version" { type = string }
 variable "aoai_embedding_model" { type = string }
 variable "aoai_eval_deployment" { type = string }
 variable "aoai_eval_capacity" { type = number }
@@ -21,14 +26,22 @@ resource "azurerm_cognitive_account" "openai" {
   tags               = var.tags
 }
 
-resource "azurerm_cognitive_deployment" "chat" {
-  name                 = var.aoai_chat_model
+# The agents' fallback (approved paired model): AoaiClient.chat switches to
+# it when the primary is killed or unavailable. This was the agents' only chat
+# deployment (gpt-5-mini) before gpt-6-luna; the moved block keeps it in place.
+moved {
+  from = azurerm_cognitive_deployment.chat
+  to   = azurerm_cognitive_deployment.chat_fallback
+}
+
+resource "azurerm_cognitive_deployment" "chat_fallback" {
+  name                 = var.aoai_fallback_model
   cognitive_account_id = azurerm_cognitive_account.openai.id
 
   model {
     format  = "OpenAI"
-    name    = var.aoai_chat_model
-    version = "2025-08-07"
+    name    = var.aoai_fallback_model
+    version = var.aoai_fallback_version
   }
 
   # 100K tokens per minute. One chatbot question is a supervisor call plus up
@@ -38,6 +51,29 @@ resource "azurerm_cognitive_deployment" "chat" {
     type     = "GlobalStandard"
     capacity = 100
   }
+}
+
+# The agents' chat model: every agent's LLM calls go here first.
+resource "azurerm_cognitive_deployment" "chat_primary" {
+  name                 = var.aoai_chat_model
+  cognitive_account_id = azurerm_cognitive_account.openai.id
+  # Azure's default content filter; set so plans don't try to remove it.
+  rai_policy_name = "Microsoft.DefaultV2"
+
+  model {
+    format  = "OpenAI"
+    name    = var.aoai_chat_model
+    version = var.aoai_chat_version
+  }
+
+  # Same capacity as the fallback, so a switch doesn't 429 at once.
+  scale {
+    type     = "GlobalStandard"
+    capacity = 100
+  }
+
+  # One deployment operation on the account at a time (409 otherwise).
+  depends_on = [azurerm_cognitive_deployment.chat_fallback]
 }
 
 # The eval platform's own deployment of the chat model: the LLM judge
@@ -51,8 +87,8 @@ resource "azurerm_cognitive_deployment" "eval" {
 
   model {
     format  = "OpenAI"
-    name    = var.aoai_chat_model
-    version = "2025-08-07"
+    name    = var.aoai_eval_model
+    version = var.aoai_eval_version
   }
 
   scale {
@@ -61,7 +97,7 @@ resource "azurerm_cognitive_deployment" "eval" {
   }
 
   # One deployment operation on the account at a time (409 otherwise).
-  depends_on = [azurerm_cognitive_deployment.chat]
+  depends_on = [azurerm_cognitive_deployment.chat_primary]
 }
 
 resource "azurerm_cognitive_deployment" "embedding" {
@@ -83,3 +119,5 @@ resource "azurerm_cognitive_deployment" "embedding" {
 output "openai_endpoint" { value = azurerm_cognitive_account.openai.endpoint }
 output "openai_account_id" { value = azurerm_cognitive_account.openai.id }
 output "eval_deployment" { value = azurerm_cognitive_deployment.eval.name }
+output "chat_deployment" { value = azurerm_cognitive_deployment.chat_primary.name }
+output "fallback_deployment" { value = azurerm_cognitive_deployment.chat_fallback.name }

@@ -13,7 +13,7 @@
       "sensitivity_tier": "Confidential",
       "gateway_mode": "mode1",
       "control_of_record": "apim-igmpilot",
-      "models": ["gpt-5-mini"],
+      "models": ["gpt-6-luna", "gpt-5-mini"],
       "routes": [
         {
           "route_id": "supervisor:hr",
@@ -47,7 +47,7 @@
       "sensitivity_tier": "Confidential",
       "gateway_mode": "mode1",
       "control_of_record": "apim-igmpilot",
-      "models": ["gpt-5-mini"],
+      "models": ["gpt-6-luna", "gpt-5-mini"],
       "routes": [
         {
           "route_id": "hr:ai_search",
@@ -69,7 +69,7 @@
       "sensitivity_tier": "Internal",
       "gateway_mode": "mode1",
       "control_of_record": "apim-igmpilot",
-      "models": ["gpt-5-mini"],
+      "models": ["gpt-6-luna", "gpt-5-mini"],
       "routes": [
         {
           "route_id": "research:web_search",
@@ -113,6 +113,13 @@
     }
   ],
   "models": [
+    {
+      "model_id": "gpt-6-luna",
+      "kind": "chat",
+      "used_by": ["supervisor", "hr", "research"],
+      "fallback": "gpt-5-mini",
+      "enforced_at": ["apim.aoai", "aoai_client"]
+    },
     {
       "model_id": "gpt-5-mini",
       "kind": "chat",
