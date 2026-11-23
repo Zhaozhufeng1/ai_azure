@@ -35,6 +35,11 @@ output "aoai_eval_deployment" {
   value       = module.ai.eval_deployment
 }
 
+output "aoai_phoenix_deployment" {
+  description = "Phoenix's default deployment (playground, assistant, LLM evaluators); APIM falls back to aoai_eval_deployment."
+  value       = module.ai.phoenix_deployment
+}
+
 output "apim_gateway_url" {
   value = module.apim.gateway_url
 }

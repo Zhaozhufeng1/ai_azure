@@ -120,6 +120,34 @@ credential on the app).
 If your tenant does not let users consent to `openid profile email`, grant admin
 consent once on the `<prefix>-phoenix` app registration.
 
+## Phoenix's model
+
+The playground, the assistant and LLM evaluators call Azure OpenAI through APIM
+`/openai`, keyless (Phoenix's managed identity). Two deployments are open to
+Phoenix, and no other:
+
+| Deployment | Model | Role |
+| --- | --- | --- |
+| `gpt-6-luna-eval` (`aoai_phoenix_deployment`) | `gpt-6-luna` | Phoenix's default |
+| `gpt-5-mini-eval` (`aoai_eval_deployment`) | `gpt-5-mini` | Its fallback, and the LLM judge's model |
+
+**Fallback, in APIM** (Phoenix has none of its own): a call to `gpt-6-luna-eval`
+goes to `gpt-5-mini-eval` instead when `gpt-6-luna-eval` is killed (`engage model
+gpt-6-luna-eval`), or answers 429 or 5xx (one retry). Not when `gpt-5-mini-eval`
+is killed too. The response then has `X-IGM-Model-Fallback: gpt-5-mini-eval`,
+and App Insights a trace record (`igm-model-fallback`).
+
+**Default, per person:** Phoenix keeps the model choice in the browser, not on
+the server, so each person picks it once:
+
+- Assistant: its settings → **Model** → Azure OpenAI, deployment
+  `gpt-6-luna-eval`. Phoenix may warn that the model has not been verified with
+  the assistant; it works through the same API.
+- Playground and LLM evaluators: provider Azure OpenAI, and `gpt-6-luna-eval` in
+  **Deployment Name** (the gear icon next to the model).
+
+GPT-5 and GPT-6 models reject a non-default `temperature`: leave it unset.
+
 ## The runner: `igm-eval`
 
 Install it with `pip install -e backend/shared -e backend/eval` (`make install`

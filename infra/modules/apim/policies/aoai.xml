@@ -15,7 +15,14 @@
   - Phoenix (eval platform, when phoenix_principal_id is set): its managed
     identity's Azure OpenAI token (aud https://cognitiveservices.azure.com,
     what Phoenix's keyless Azure OpenAI client asks for) is accepted for that
-    one identity (oid), and only for the eval deployment; 403 for any other.
+    one identity (oid), and only for its deployment (phoenix_deployment) and
+    the eval deployment; 403 for any other.
+  - Phoenix's fallback: a v1 call to phoenix_deployment goes to
+    eval_deployment instead when phoenix_deployment is killed (before the
+    kill check, so no 503) or answers 429 / 5xx (one retry in <backend>), as
+    long as eval_deployment is not killed itself. The response then carries
+    X-IGM-Model-Fallback: <eval_deployment>, and App Insights a trace record.
+    Phoenix itself has no fallback setting, and picks its model in the UI.
   - Authenticates to Azure OpenAI using APIM's system-assigned managed identity,
     the only identity with an Azure OpenAI role (local auth is disabled).
   - Kill switch (fragment, backend/kill_switch): global / model before the JWT
@@ -39,6 +46,44 @@
       }
       return &quot;&quot;;
     }" />
+%{ if phoenix_principal_id != "" ~}
+    <!-- Phoenix's fallback (see the header). aoaiFallback: the deployment a
+         call to phoenix_deployment may fall back to, "" when it may not (not
+         a v1 chat call, or the fallback is killed). Model kills only: a
+         global kill stops everything in the fragment below; the matching is
+         KillState.find()'s, by equality. -->
+    <set-variable name="aoaiFallback" value="@{
+      if ((string)context.Variables[&quot;ksModel&quot;] != &quot;${phoenix_deployment}&quot;) { return &quot;&quot;; }
+      if (!Regex.IsMatch(context.Request.Url.Path, &quot;/v1/(responses|chat/completions)$&quot;)) { return &quot;&quot;; }
+      var state = JObject.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(&quot;{{kill-switch-state}}&quot;)));
+      foreach (JToken k in (JArray)state[&quot;kills&quot;]) {
+        if ((string)k[&quot;scope&quot;] == &quot;model&quot; &amp;&amp; (string)k[&quot;target&quot;] == &quot;${eval_deployment}&quot;) { return &quot;&quot;; }
+      }
+      return &quot;${eval_deployment}&quot;;
+    }" />
+    <set-variable name="aoaiPrimaryKilled" value="@{
+      if ((string)context.Variables[&quot;aoaiFallback&quot;] == &quot;&quot;) { return false; }
+      var state = JObject.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(&quot;{{kill-switch-state}}&quot;)));
+      foreach (JToken k in (JArray)state[&quot;kills&quot;]) {
+        if ((string)k[&quot;scope&quot;] == &quot;model&quot; &amp;&amp; (string)k[&quot;target&quot;] == &quot;${phoenix_deployment}&quot;) { return true; }
+      }
+      return false;
+    }" />
+    <choose>
+      <!-- Killed: send it to the fallback now; the kill check then sees the
+           fallback. -->
+      <when condition="@((bool)context.Variables[&quot;aoaiPrimaryKilled&quot;])">
+        <set-body>@{
+          var body = context.Request.Body.As&lt;JObject&gt;(preserveContent: true);
+          body[&quot;model&quot;] = &quot;${eval_deployment}&quot;;
+          return body.ToString();
+        }</set-body>
+        <set-variable name="ksModel" value="${eval_deployment}" />
+        <set-variable name="aoaiFallback" value="" />
+        <set-variable name="aoaiFellBack" value="killed" />
+      </when>
+    </choose>
+%{ endif ~}
     <include-fragment fragment-id="${kill_switch_fragment}" />
 %{ if phoenix_principal_id != "" ~}
     <choose>
@@ -71,9 +116,13 @@
             </claim>
           </required-claims>
         </validate-jwt>
-        <!-- Only the eval deployment: Phoenix never takes the agents' quota. -->
+        <!-- Only Phoenix's deployment and the eval deployment (its
+             fallback): Phoenix never takes the agents' quota. -->
         <choose>
-          <when condition="@((string)context.Variables[&quot;ksModel&quot;] != &quot;${eval_deployment}&quot;)">
+          <when condition="@{
+            string model = (string)context.Variables[&quot;ksModel&quot;];
+            return model != &quot;${phoenix_deployment}&quot; &amp;&amp; model != &quot;${eval_deployment}&quot;;
+          }">
             <return-response>
               <set-status code="403" reason="Forbidden" />
             </return-response>
@@ -128,10 +177,45 @@
     <authentication-managed-identity resource="https://cognitiveservices.azure.com" />
   </inbound>
   <backend>
+%{ if phoenix_principal_id != "" ~}
+    <!-- Phoenix's fallback on 429 / 5xx: one retry on aoaiFallback. Replaces
+         <base /> (the global policy's plain forward-request). The body is
+         buffered so the retry can resend it. -->
+    <retry condition="@((context.Response.StatusCode == 429 || context.Response.StatusCode &gt;= 500) &amp;&amp; (string)context.Variables.GetValueOrDefault(&quot;aoaiFallback&quot;, &quot;&quot;) != &quot;&quot;)" count="1" interval="0" first-fast-retry="true">
+      <choose>
+        <when condition="@(context.Variables.GetValueOrDefault&lt;int&gt;(&quot;aoaiAttempt&quot;, 0) &gt; 0)">
+          <set-body>@{
+            var body = context.Request.Body.As&lt;JObject&gt;(preserveContent: true);
+            body[&quot;model&quot;] = (string)context.Variables[&quot;aoaiFallback&quot;];
+            return body.ToString();
+          }</set-body>
+          <set-variable name="aoaiFellBack" value="@(&quot;unavailable (&quot; + context.Response.StatusCode + &quot;)&quot;)" />
+          <set-variable name="aoaiFallback" value="" />
+        </when>
+      </choose>
+      <set-variable name="aoaiAttempt" value="@(context.Variables.GetValueOrDefault&lt;int&gt;(&quot;aoaiAttempt&quot;, 0) + 1)" />
+      <forward-request buffer-request-body="true" />
+    </retry>
+%{ else ~}
     <base />
+%{ endif ~}
   </backend>
   <outbound>
     <base />
+%{ if phoenix_principal_id != "" ~}
+    <choose>
+      <when condition="@(context.Variables.ContainsKey(&quot;aoaiFellBack&quot;))">
+        <set-header name="X-IGM-Model-Fallback" exists-action="override">
+          <value>${eval_deployment}</value>
+        </set-header>
+        <!-- APIM trace severities: verbose, information, error. -->
+        <trace source="igm-model-fallback" severity="information">
+          <message>@(&quot;${phoenix_deployment} -&gt; ${eval_deployment}: &quot; + (string)context.Variables[&quot;aoaiFellBack&quot;])</message>
+          <metadata name="model_fallback_reason" value="@((string)context.Variables[&quot;aoaiFellBack&quot;])" />
+        </trace>
+      </when>
+    </choose>
+%{ endif ~}
   </outbound>
   <on-error>
     <base />

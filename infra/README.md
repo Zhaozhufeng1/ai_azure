@@ -334,7 +334,8 @@ Terraform resolves cross-references per resource, so the two-way module links do
 | `azurerm_cognitive_account.openai` | `aoai-<prefix>` | `OpenAI`, S0, `custom_subdomain_name = aoai-<prefix>`, **`local_auth_enabled = false`** (Entra only, no API keys) |
 | `azurerm_cognitive_deployment.chat_primary` | `aoai_chat_model` (default `gpt-6-luna`) | The agents' model. Version `2026-09-22`, **GlobalStandard**, capacity 100 (100K tokens per minute; one chatbot question is a supervisor call plus up to two specialist calls), `Microsoft.DefaultV2` content filter |
 | `azurerm_cognitive_deployment.chat_fallback` | `aoai_fallback_model` (default `gpt-5-mini`) | The agents' fallback (`AoaiClient.chat` switches to it when the primary is killed or unavailable). Version `2025-08-07`, GlobalStandard, capacity 100. Was `.chat` before `gpt-6-luna`; a `moved` block keeps the deployment |
-| `azurerm_cognitive_deployment.eval` | `aoai_eval_deployment` (default `gpt-5-mini-eval`) | The eval platform's own deployment of `aoai_eval_model` (default `gpt-5-mini`; not the agents' `gpt-6-luna`): the LLM judge (`make eval-*`, `JUDGE_DEPLOYMENT` from output `aoai_eval_deployment`) and Phoenix's LLM features. Version `2025-08-07`, GlobalStandard, capacity `aoai_eval_capacity` (500: 500K tokens per minute; Phoenix's assistant sends about 10K tokens per request, so 10 returned 429). Its own quota, so evals never take the agents' tokens, and its own model kill (`engage model gpt-5-mini-eval`) |
+| `azurerm_cognitive_deployment.eval` | `aoai_eval_deployment` (default `gpt-5-mini-eval`) | The eval platform's own deployment of `aoai_eval_model` (default `gpt-5-mini`; not the agents' `gpt-6-luna`): the LLM judge (`make eval-*`, `JUDGE_DEPLOYMENT` from output `aoai_eval_deployment`) and Phoenix's fallback. Version `2025-08-07`, GlobalStandard, capacity `aoai_eval_capacity` (500: 500K tokens per minute; Phoenix's assistant sends about 10K tokens per request, so 10 returned 429). Its own quota, so evals never take the agents' tokens, and its own model kill (`engage model gpt-5-mini-eval`) |
+| `azurerm_cognitive_deployment.phoenix` | `aoai_phoenix_deployment` (default `gpt-6-luna-eval`) | Phoenix's default model (playground, assistant, LLM evaluators): `aoai_phoenix_model` (default `gpt-6-luna`), version `2026-09-22`, GlobalStandard, capacity `aoai_phoenix_capacity` (500, the same as the eval deployment, so a fallback doesn't 429 at once), `Microsoft.DefaultV2` content filter. APIM falls back from it to `aoai_eval_deployment` when it is killed or answers 429 / 5xx (`policies/aoai.xml`). Not the LLM judge's, so judge scores stay comparable across releases |
 | `azurerm_cognitive_deployment.embedding` | `aoai_embedding_model` (default `text-embedding-3-small`) | Version `1`, Standard, capacity 1 |
 
 **Outputs:** `openai_endpoint`, `openai_account_id`, `eval_deployment`.
@@ -944,8 +945,11 @@ Deployed when `phoenix_enabled` is set (`count`). It contains:
   - LLM features (`phoenix_llm_enabled`, on in dev): the playground (`PHOENIX_ALLOWED_PROVIDERS=AZURE_OPENAI`),
     the assistant and LLM evaluators call Azure OpenAI through APIM `/openai`
     (`AZURE_OPENAI_ENDPOINT` = the gateway). There is no key: Phoenix gets a token from its
-    managed identity, and APIM accepts it for the eval deployment (`gpt-5-mini-eval`) only.
-    In the UI, pick Azure OpenAI with that model name. Kill switch agent `phoenix` stops it.
+    managed identity, and APIM accepts it for two deployments only: `gpt-6-luna-eval`
+    (`aoai_phoenix_deployment`, the default) and `gpt-5-mini-eval` (`aoai_eval_deployment`).
+    APIM falls back from the first to the second when it is killed or answers 429 / 5xx
+    (response header `X-IGM-Model-Fallback`). Phoenix keeps the model choice per browser:
+    pick Azure OpenAI with `gpt-6-luna-eval` (`backend/eval/README.md`, Phoenix's model). Kill switch agent `phoenix` stops it.
     Every Admin and Member can spend tokens on it; only the deployment quota and the token
     budget alert limit them.
   - Disabled: the assistant's web, shell and GitHub tools, and MCP code mode; sandboxes, the
@@ -1048,6 +1052,9 @@ Every stage sets them in `env/<stage>/stage.tfvars` (the only input of the platf
 | `aoai_chat_model` / `aoai_chat_model_version` | string | `gpt-6-luna` / `2026-09-22` | The agents' chat model (and deployment name) |
 | `aoai_fallback_model` / `aoai_fallback_model_version` | string | `gpt-5-mini` / `2025-08-07` | The agents' fallback chat model (and deployment name); must differ from `aoai_chat_model` |
 | `aoai_eval_model` / `aoai_eval_model_version` | string | `gpt-5-mini` / `2025-08-07` | Model of the eval deployment (`aoai_eval_deployment`) |
+| `aoai_phoenix_deployment` | string | `gpt-6-luna-eval` | Phoenix's default deployment; APIM falls back to `aoai_eval_deployment`. Must differ from it |
+| `aoai_phoenix_model` / `aoai_phoenix_model_version` | string | `gpt-6-luna` / `2026-09-22` | Model of `aoai_phoenix_deployment` |
+| `aoai_phoenix_capacity` | number | `500` | Capacity of `aoai_phoenix_deployment` (thousands of tokens per minute) |
 | `aoai_embedding_model` | string | `text-embedding-3-small` | Embedding model (and deployment name) |
 | `aoai_api_version` | string | `2024-06-01` | Azure OpenAI API version used by the agents |
 | `supervisor_image` | string | `crigmpilot.azurecr.io/agents/supervisor:latest` | Supervisor image |

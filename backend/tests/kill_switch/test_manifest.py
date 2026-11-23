@@ -60,15 +60,26 @@ def test_models_match_default_deployments(manifest: Manifest) -> None:
     from igm_shared.config import Settings
 
     s = Settings()
-    # Plus the eval platform's deployment (the LLM judge, Phoenix):
-    # tests/eval/test_runner.py checks the judge's default against it.
+    # Plus the eval platform's deployments (Terraform aoai_eval_deployment,
+    # the LLM judge and Phoenix's fallback; aoai_phoenix_deployment, Phoenix's
+    # default): tests/eval/test_runner.py checks the judge's default.
     assert {
         s.chat_deployment,
         s.chat_fallback_deployment,
         s.embedding_deployment,
         s.web_search_agent_model,
         "gpt-5-mini-eval",
+        "gpt-6-luna-eval",
     } == manifest.model_ids
+
+
+def test_phoenix_model_falls_back_to_the_eval_deployment(manifest: Manifest) -> None:
+    # The pair APIM's aoai policy falls back between (phoenix_deployment ->
+    # eval_deployment).
+    phoenix = next(m for m in manifest.models if m.model_id == "gpt-6-luna-eval")
+    assert phoenix.fallback == "gpt-5-mini-eval"
+    agent = next(a for a in manifest.agents if a.agent_id == "phoenix")
+    assert set(agent.models) == {"gpt-6-luna-eval", "gpt-5-mini-eval"}
 
 
 def test_chat_model_falls_back_to_the_configured_fallback(manifest: Manifest) -> None:
@@ -97,6 +108,7 @@ def test_fallback_must_be_another_model_of_the_same_kind(manifest: Manifest, fal
         ("model", "gpt-5-mini"),
         ("agent", "phoenix"),
         ("model", "gpt-5-mini-eval"),
+        ("model", "gpt-6-luna-eval"),
         ("route", "hr:ai_search"),
         ("route", "*:web_search"),
         ("route", "supervisor:research"),

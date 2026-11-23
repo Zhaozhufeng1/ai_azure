@@ -103,7 +103,12 @@ module "ai" {
   aoai_embedding_model  = var.aoai_embedding_model
   aoai_eval_deployment  = var.aoai_eval_deployment
   aoai_eval_capacity    = var.aoai_eval_capacity
-  tags                  = var.tags
+  # Phoenix's default model; falls back to the eval deployment (APIM).
+  aoai_phoenix_deployment = var.aoai_phoenix_deployment
+  aoai_phoenix_model      = var.aoai_phoenix_model
+  aoai_phoenix_version    = var.aoai_phoenix_model_version
+  aoai_phoenix_capacity   = var.aoai_phoenix_capacity
+  tags                    = var.tags
 }
 
 module "apim" {
@@ -120,7 +125,9 @@ module "apim" {
   # Phoenix's managed identity may call /openai with its Azure OpenAI token.
   phoenix_principal_id = local.phoenix_llm ? module.phoenix[0].principal_id : ""
   eval_deployment      = module.ai.eval_deployment
-  tags                 = var.tags
+  # Phoenix's default deployment; APIM falls back to eval_deployment.
+  phoenix_deployment = module.ai.phoenix_deployment
+  tags               = var.tags
 }
 
 module "network" {

@@ -24,13 +24,18 @@ variable "agents_app_client_id" { type = string }
 # Kill switch policy fragment (modules/kill_switch), included by the API policies.
 variable "kill_switch_fragment" { type = string }
 
-# Phoenix's managed identity (principal ID), allowed to call /openai on the
-# eval deployment with its Azure OpenAI token; empty = not allowed.
+# Phoenix's managed identity (principal ID), allowed to call /openai on its
+# deployment and the eval deployment with its Azure OpenAI token; empty = not
+# allowed.
 variable "phoenix_principal_id" {
   type    = string
   default = ""
 }
+# The LLM judge's deployment, and Phoenix's fallback.
 variable "eval_deployment" { type = string }
+# Phoenix's default deployment: a call to it that is killed or unavailable
+# (429, 5xx) goes to eval_deployment instead (policies/aoai.xml).
+variable "phoenix_deployment" { type = string }
 
 # APIM is the gateway for user requests (/supervisor) and LLM calls (/openai).
 # Both are token-only: no subscription keys exist. The MCP tools call AI Search,
@@ -174,6 +179,7 @@ resource "azurerm_api_management_api_policy" "aoai" {
     kill_switch_fragment = var.kill_switch_fragment
     phoenix_principal_id = var.phoenix_principal_id
     eval_deployment      = var.eval_deployment
+    phoenix_deployment   = var.phoenix_deployment
   })
 
   # The policy references {{agents-app-client-id}} and {{tenant-id}}.
