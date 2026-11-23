@@ -161,15 +161,16 @@ class Settings(BaseModel):
     feedback_blob_endpoint: str = Field(default_factory=lambda: _env("FEEDBACK_BLOB_ENDPOINT"))
     feedback_container: str = Field(default_factory=lambda: _env("FEEDBACK_CONTAINER", "feedback"))
 
-    # Short-term context (context.py): the current conversation, and summaries
-    # of the user's other conversations updated in the last SHORT_TERM_DAYS.
-    # Budgets in tokens (about 4 characters each).
+    # Short-term context (context.py): the last CONTEXT_CURRENT_TURNS turns of
+    # the current conversation (whole turns, however long; 0 = none), and
+    # summaries of the user's other conversations updated in the last
+    # SHORT_TERM_DAYS within CONTEXT_SHORT_MEMORY_TOKENS (about 4 characters each).
     short_term_days: int = Field(default_factory=lambda: int(_env("SHORT_TERM_DAYS", "10")))
-    context_current_tokens: int = Field(
-        default_factory=lambda: int(_env("CONTEXT_CURRENT_TOKENS", "2000"))
+    context_current_turns: int = Field(
+        default_factory=lambda: int(_env("CONTEXT_CURRENT_TURNS", "10"))
     )
-    context_other_tokens: int = Field(
-        default_factory=lambda: int(_env("CONTEXT_OTHER_TOKENS", "1000"))
+    context_short_memory_tokens: int = Field(
+        default_factory=lambda: int(_env("CONTEXT_SHORT_MEMORY_TOKENS", "1000"))
     )
 
     # Long-term memory (memory_store.py, memory_builder.py): AI Search index
@@ -180,8 +181,8 @@ class Settings(BaseModel):
     memory_index_name: str = Field(default_factory=lambda: _env("MEMORY_INDEX_NAME"))
     memory_candidates: int = Field(default_factory=lambda: int(_env("MEMORY_CANDIDATES", "20")))
     memory_items: int = Field(default_factory=lambda: int(_env("MEMORY_ITEMS", "5")))
-    context_memory_tokens: int = Field(
-        default_factory=lambda: int(_env("CONTEXT_MEMORY_TOKENS", "800"))
+    context_long_memory_tokens: int = Field(
+        default_factory=lambda: int(_env("CONTEXT_LONG_MEMORY_TOKENS", "800"))
     )
     memory_half_life_days: float = Field(
         default_factory=lambda: float(_env("MEMORY_HALF_LIFE_DAYS", "30"))

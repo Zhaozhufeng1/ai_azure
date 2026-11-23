@@ -22,6 +22,8 @@ variable "apim_base_url" { type = string }
 variable "search_endpoint" { type = string }
 variable "search_index_name" { type = string }
 variable "memory_index_name" { type = string }
+variable "context_short_memory_tokens" { type = number }
+variable "context_long_memory_tokens" { type = number }
 variable "chat_deployment" { type = string }
 variable "chat_fallback_deployment" { type = string }
 variable "embedding_deployment" { type = string }
@@ -366,6 +368,18 @@ resource "azurerm_container_app" "agent" {
         content {
           name        = env.value
           secret_name = "phoenix-api-key"
+        }
+      }
+      dynamic "env" {
+        # Supervisor only (it builds the context): budgets for the summaries of
+        # the user's other conversations and for long-term memories (0 = off).
+        for_each = each.key == "supervisor" ? [
+          { name = "CONTEXT_SHORT_MEMORY_TOKENS", value = var.context_short_memory_tokens },
+          { name = "CONTEXT_LONG_MEMORY_TOKENS", value = var.context_long_memory_tokens },
+        ] : []
+        content {
+          name  = env.value.name
+          value = tostring(env.value.value)
         }
       }
     }

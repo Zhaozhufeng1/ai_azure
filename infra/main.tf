@@ -162,6 +162,8 @@ module "container_apps" {
   search_endpoint                      = "${module.apim.gateway_url}/search"
   search_index_name                    = var.search_index_name
   memory_index_name                    = var.memory_index_name
+  context_short_memory_tokens          = var.context_short_memory_tokens
+  context_long_memory_tokens           = var.context_long_memory_tokens
   chat_deployment                      = module.ai.chat_deployment
   chat_fallback_deployment             = module.ai.fallback_deployment
   embedding_deployment                 = var.aoai_embedding_model

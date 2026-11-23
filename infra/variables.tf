@@ -439,3 +439,25 @@ variable "api_center_lifecycle_stage" {
   description = "API Center lifecycle stage of the agents' versions (development, testing, production, ...)."
   default     = "development"
 }
+
+variable "context_short_memory_tokens" {
+  type        = number
+  description = "Supervisor's CONTEXT_SHORT_MEMORY_TOKENS: token budget (about 4 characters each) for the summaries of the user's other conversations of the last SHORT_TERM_DAYS, newest first. 0 = off. The current conversation (CONTEXT_CURRENT_TURNS) is separate."
+  default     = 150000
+
+  validation {
+    condition     = var.context_short_memory_tokens >= 0 && floor(var.context_short_memory_tokens) == var.context_short_memory_tokens
+    error_message = "context_short_memory_tokens: a whole number, 0 or more."
+  }
+}
+
+variable "context_long_memory_tokens" {
+  type        = number
+  description = "Supervisor's CONTEXT_LONG_MEMORY_TOKENS: token budget for long-term memories (opted-in users only). 0 = off. Also capped by MEMORY_ITEMS (5) items of at most 300 characters, so about 400 tokens are used at most."
+  default     = 30000
+
+  validation {
+    condition     = var.context_long_memory_tokens >= 0 && floor(var.context_long_memory_tokens) == var.context_long_memory_tokens
+    error_message = "context_long_memory_tokens: a whole number, 0 or more."
+  }
+}

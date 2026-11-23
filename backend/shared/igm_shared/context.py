@@ -4,11 +4,11 @@ The supervisor builds a separate context for each destination (each specialist
 it calls, and its own aggregation) from labelled pieces of the caller's own
 history only, each piece passing the rule (labels.may_receive):
 
-  current conversation   the user's prompts and the agent replies, newest
-                         first, within CONTEXT_CURRENT_TOKENS
+  current conversation   the user's prompts and the agent replies of the last
+                         CONTEXT_CURRENT_TURNS turns (whole turns)
   other conversations    per-(conversation, agent) summaries of the user's
                          conversations updated in the last SHORT_TERM_DAYS,
-                         within CONTEXT_OTHER_TOKENS
+                         within CONTEXT_SHORT_MEMORY_TOKENS
 
 Combined answers are never context: they blend agents.
 
@@ -25,7 +25,7 @@ only, so a summary has exactly that agent's labels.
 Long-term memory (phase 3, opt-in): memory items of the user's conversations
 10-90 days old (memory_store.search: own items, current groups), through the
 same rule, scored by relevance x time decay (half-life MEMORY_HALF_LIFE_DAYS),
-at most MEMORY_ITEMS within CONTEXT_MEMORY_TOKENS. Placed first, as
+at most MEMORY_ITEMS within CONTEXT_LONG_MEMORY_TOKENS. Placed first, as
 background that may be out of date; the current conversation wins. Items of a
 conversation that is short-term again are skipped (never used twice).
 """
@@ -195,22 +195,41 @@ def _fit(pieces: list[Piece], budget_chars: int) -> list[tuple[Piece, str]]:
     return kept
 
 
+def _turn_key(piece: Piece) -> str:
+    return piece.turn_id or f"@{piece.accepted_at}"
+
+
+def _last_turns(pieces: list[Piece], turns: int) -> set[str]:
+    """Keys of the last `turns` turns of the conversation (pieces oldest first).
+
+    Counted over the whole conversation, before the per-destination rule, so
+    every destination looks back over the same turns.
+    """
+    if turns <= 0:
+        return set()
+    keys = list(dict.fromkeys(_turn_key(p) for p in pieces))
+    return set(keys[-turns:])
+
+
 def assemble(dest_name: str, loaded: Loaded, caller_groups: list[str]) -> Context:
     """The context `dest_name` may receive: only pieces passing the rule, in budget."""
     s = get_settings()
     dest = destination(dest_name)
-    allowed = [p for p in loaded.current if may_receive(p.labels, dest, caller_groups)]
-    current = _fit(list(reversed(allowed)), s.context_current_tokens * CHARS_PER_TOKEN)
-    current.reverse()  # oldest first, as read
+    recent = _last_turns(loaded.current, s.context_current_turns)
+    current = [
+        (p, _render(p))
+        for p in loaded.current
+        if _turn_key(p) in recent and may_receive(p.labels, dest, caller_groups)
+    ]  # oldest first, as read
     others = _fit(
         [p for p in loaded.others if may_receive(p.labels, dest, caller_groups)],
-        s.context_other_tokens * CHARS_PER_TOKEN,
+        s.context_short_memory_tokens * CHARS_PER_TOKEN,
     )
     memories = _fit(
         [p for p in loaded.memories if may_receive(p.labels, dest, caller_groups)][
             : s.memory_items
         ],
-        s.context_memory_tokens * CHARS_PER_TOKEN,
+        s.context_long_memory_tokens * CHARS_PER_TOKEN,
     )
     parts: list[str] = []
     if memories:
