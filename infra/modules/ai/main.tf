@@ -10,6 +10,10 @@ variable "aoai_eval_version" { type = string }
 variable "aoai_embedding_model" { type = string }
 variable "aoai_eval_deployment" { type = string }
 variable "aoai_eval_capacity" { type = number }
+variable "aoai_phoenix_deployment" { type = string }
+variable "aoai_phoenix_model" { type = string }
+variable "aoai_phoenix_version" { type = string }
+variable "aoai_phoenix_capacity" { type = number }
 variable "tags" { type = map(string) }
 
 # Azure AI Foundry backs the OpenAI models exposed (behind APIM) to the agents.
@@ -100,6 +104,31 @@ resource "azurerm_cognitive_deployment" "eval" {
   depends_on = [azurerm_cognitive_deployment.chat_primary]
 }
 
+# Phoenix's default model (playground, assistant, LLM evaluators). APIM
+# (policies/aoai.xml) falls back to the eval deployment when this one is
+# killed or unavailable. Not the LLM judge's: that stays on the eval
+# deployment, so judge scores remain comparable across releases.
+resource "azurerm_cognitive_deployment" "phoenix" {
+  name                 = var.aoai_phoenix_deployment
+  cognitive_account_id = azurerm_cognitive_account.openai.id
+  # Azure's default content filter; set so plans don't try to remove it.
+  rai_policy_name = "Microsoft.DefaultV2"
+
+  model {
+    format  = "OpenAI"
+    name    = var.aoai_phoenix_model
+    version = var.aoai_phoenix_version
+  }
+
+  scale {
+    type     = "GlobalStandard"
+    capacity = var.aoai_phoenix_capacity
+  }
+
+  # One deployment operation on the account at a time (409 otherwise).
+  depends_on = [azurerm_cognitive_deployment.eval]
+}
+
 resource "azurerm_cognitive_deployment" "embedding" {
   name                 = var.aoai_embedding_model
   cognitive_account_id = azurerm_cognitive_account.openai.id
@@ -119,5 +148,6 @@ resource "azurerm_cognitive_deployment" "embedding" {
 output "openai_endpoint" { value = azurerm_cognitive_account.openai.endpoint }
 output "openai_account_id" { value = azurerm_cognitive_account.openai.id }
 output "eval_deployment" { value = azurerm_cognitive_deployment.eval.name }
+output "phoenix_deployment" { value = azurerm_cognitive_deployment.phoenix.name }
 output "chat_deployment" { value = azurerm_cognitive_deployment.chat_primary.name }
 output "fallback_deployment" { value = azurerm_cognitive_deployment.chat_fallback.name }

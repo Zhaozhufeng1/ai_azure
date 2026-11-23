@@ -84,6 +84,35 @@ variable "aoai_eval_deployment" {
   default     = "gpt-5-mini-eval"
 }
 
+variable "aoai_phoenix_deployment" {
+  type        = string
+  description = "Phoenix's default deployment (playground, assistant, LLM evaluators), of aoai_phoenix_model. APIM falls back to aoai_eval_deployment when it is killed or unavailable (429, 5xx). Must differ from aoai_eval_deployment."
+  default     = "gpt-6-luna-eval"
+
+  validation {
+    condition     = var.aoai_phoenix_deployment != var.aoai_eval_deployment
+    error_message = "aoai_phoenix_deployment must differ from aoai_eval_deployment (its fallback)."
+  }
+}
+
+variable "aoai_phoenix_model" {
+  type        = string
+  description = "Model of aoai_phoenix_deployment."
+  default     = "gpt-6-luna"
+}
+
+variable "aoai_phoenix_model_version" {
+  type        = string
+  description = "Version of aoai_phoenix_model."
+  default     = "2026-09-22"
+}
+
+variable "aoai_phoenix_capacity" {
+  type        = number
+  description = "Capacity of aoai_phoenix_deployment (GlobalStandard, thousands of tokens per minute). The same as aoai_eval_capacity, so a fallback doesn't 429 at once. Billed per token, not per unit."
+  default     = 500
+}
+
 variable "aoai_eval_capacity" {
   type        = number
   description = "Capacity of aoai_eval_deployment (GlobalStandard, thousands of tokens per minute). Phoenix's assistant sends ~10K tokens per request (system prompt and tool definitions), so 10 returned 429 on the first call; 500 leaves room for several assistant turns, playground runs and the LLM judge at once. Billed per token, not per unit."

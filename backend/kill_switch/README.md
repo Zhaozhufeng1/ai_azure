@@ -209,7 +209,7 @@ State URLs can also be `file:///path` (local dev and drills; a missing file is t
 | `global` | `*` | Every governed call: user requests, LLM calls, delegations, tool calls. |
 | `agent` | `supervisor`, `hr`, `research`, `mcp`, `phoenix` | The agent serving requests, receiving delegated work, calling models and calling tools. Other agents keep running. |
 | `route` | `<source>:<target>` | One path. Delegation: `supervisor:hr`. Tool: `hr:ai_search`. Either side may be `*`: `*:web_search` stops the tool for every caller, and `supervisor:*` stops all delegation. `*:supervisor` stops the supervisor's inbox worker (queued user requests; the worker checks `gateway:supervisor`) but not the POST. `*:mcp` stops every call to the MCP server at APIM `/mcp`. The APIM outbound facades also check `*:<facade>` (`content-safety`, `keyvault`, `tables`, `feedback-blob`, `blob`, `search`, `foundry`, `mcp`), but the CLI accepts only `*:mcp` of those (see [Limitations](#limitations-and-open-items)). `*:*` is refused; use `global`. |
-| `model` | deployment: `gpt-6-luna`, `gpt-5-mini`, `gpt-5-mini-eval`, `text-embedding-3-small`, `gpt-4.1-mini` | Every call to that model, by any agent. The agents' chat calls fall back from `gpt-6-luna` to `gpt-5-mini` (the manifest's `fallback`, in `AoaiClient.chat`); the other models have no fallback (`fallback: null`). |
+| `model` | deployment: `gpt-6-luna`, `gpt-5-mini`, `gpt-6-luna-eval`, `gpt-5-mini-eval`, `text-embedding-3-small`, `gpt-4.1-mini` | Every call to that model, by any agent. The agents' chat calls fall back from `gpt-6-luna` to `gpt-5-mini` (the manifest's `fallback`, in `AoaiClient.chat`), and Phoenix's from `gpt-6-luna-eval` to `gpt-5-mini-eval` (in APIM's `aoai` policy); the other models have no fallback (`fallback: null`). |
 
 Matching rules are in [`igm_kill_switch/state.py`](igm_kill_switch/state.py)
 (`KillState.find`): global first, then agent and model by equality; a killed route `s:t`
@@ -328,13 +328,14 @@ Current inventory:
 | `hr` | `ca-igmpilot-hr` | `id-igmpilot-hr` | Confidential | `gpt-6-luna`, `gpt-5-mini` (fallback) | `hr:ai_search` | Supervisor answers from research only |
 | `research` | `ca-igmpilot-research` | `id-igmpilot-research` | Internal | `gpt-6-luna`, `gpt-5-mini` (fallback) | `research:web_search` | Supervisor answers from HR only |
 | `mcp` | `ca-igmpilot-mcp` | `id-igmpilot-mcp` | Restricted | `gpt-4.1-mini` (web search agent) | none | Specialists cannot ground answers |
-| `phoenix` | `ca-igmpilot-phoenix` | `id-igmpilot-phoenix` | Internal | `gpt-5-mini-eval` | none | Phoenix's playground, assistant and LLM evaluators fail; traces and ratings keep working. Checked at `apim.aoai` only |
+| `phoenix` | `ca-igmpilot-phoenix` | `id-igmpilot-phoenix` | Internal | `gpt-6-luna-eval` (falls back to `gpt-5-mini-eval`) | none | Phoenix's playground, assistant and LLM evaluators fail; traces and ratings keep working. Checked at `apim.aoai` only |
 
 | Model | Kind | Used by | Checked at |
 | --- | --- | --- | --- |
 | `gpt-6-luna` | chat | supervisor, hr, research (falls back to `gpt-5-mini`) | `apim.aoai`, `aoai_client` |
 | `gpt-5-mini` | chat | supervisor, hr, research (the fallback) | `apim.aoai`, `aoai_client` |
-| `gpt-5-mini-eval` | chat | eval (the LLM judge), phoenix | `apim.aoai` |
+| `gpt-6-luna-eval` | chat | phoenix (falls back to `gpt-5-mini-eval`, in APIM) | `apim.aoai` |
+| `gpt-5-mini-eval` | chat | eval (the LLM judge), phoenix (the fallback) | `apim.aoai` |
 | `text-embedding-3-small` | embedding | ingestion | `apim.aoai`, `aoai_client` |
 | `gpt-4.1-mini` | chat | mcp (Foundry web search agent, not through `/openai`; the `/foundry` facade does not check models) | `mcp.web_search` |
 
