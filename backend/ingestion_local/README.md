@@ -59,7 +59,7 @@ uploaded.
      worker thread (the credential is synchronous). There is no subscription key: APIM `/openai`
      admits the token only if it carries the `Agent` app role. Locally that is your `az login`
      user token (the Azure CLI is pre-authorized for the agents API), which has the role only if
-     your user object ID is in `ingestion_user_ids` of the access configuration (`infra/access`;
+     you are under `ingestion:` in `infra/env/<stage>/people/app-roles.yaml` (the access configuration, `infra/access`;
      sign in again after the assignment so the token carries it); otherwise `/openai` returns 403. In the GitHub
      deploy workflow it is the deploy identity, which has the `Agent` role. The token is fetched
      once per run and passed as `AoaiClient(bearer_token=...)`; if it cannot be fetched, a warning
@@ -173,12 +173,13 @@ Ingestion reads it as `DOCUMENT_GROUP_IDS` and stores the **object IDs** in Sear
 metadata; `public` is kept as is. A group name with no mapping stops ingestion (exit 1), because
 an ACL holding a name would silently match nobody.
 
-Membership is managed by the access configuration (`infra/access`; `document_group_members` in
-`infra/env/dev/members.tfvars`, see `infra/env/members.tfvars.example`) and is authoritative:
+Membership is managed by the access configuration (`infra/access`; one committed file per group,
+`infra/env/dev/people/documents/<group>.yaml`, e.g. `hr-admins.yaml`, see
+`infra/env/people.example/`, changed in a pull request) and is authoritative:
 members added in the portal are removed on the next `make access-apply`. A user's token picks up
 a new group at their next sign-in (new token). To add an ACL group: add it to `document_groups`
-(platform configuration), `make tf-plan` and `make tf-apply`, add its members and
-`make access-plan` / `make access-apply`, use its key in the manifest, then `make ingest_local`. These
+(platform configuration), `make tf-plan` and `make tf-apply`, add a
+`people/documents/<group>.yaml` with its members (merged), `make access-plan` / `make access-apply`, use its key in the manifest, then `make ingest_local`. These
 groups grant document access only, unlike `azure_ad_groups` (Contributor).
 
 ## Prerequisites
@@ -200,15 +201,15 @@ Permissions for the identity running it (`az login`):
 
 - AI Search: **Search Service Contributor** (create the index) and **Search Index Data
   Contributor** (upload). The access configuration grants both to every operator
-  (`operator_ids`, `infra/access/people.tf`) and to the GitHub deploy identity
+  (`infra/env/<stage>/people/operators.yaml`, `infra/access/people.tf`) and to the GitHub deploy identity
   (`infra/access/github.tf`). Alternatively set `SEARCH_API_KEY`
   (`az search admin-key show --service-name srch-igmpilot -g rg-igm-architecture-design`).
 - Storage: **Storage Blob Data Contributor** on the docs account (an operator role of the access
-  configuration: `operator_ids`; also held by the GitHub deploy identity). There is no key
+  configuration: `people/operators.yaml`; also held by the GitHub deploy identity). There is no key
   alternative.
-- APIM `/openai`: a token with the `Agent` app role. For a user, add your object ID to
-  `ingestion_user_ids` in `infra/env/dev/members.tfvars`, `make access-plan` and
-  `make access-apply`, then sign in again
+- APIM `/openai`: a token with the `Agent` app role. For a user, add yourself (`- id: <object ID>`,
+  `name: <display name>`) under `ingestion:` in `infra/env/dev/people/app-roles.yaml`, open a pull
+  request, merge, then `make access-plan` and `make access-apply`, then sign in again
   (`az login`); in CI, the GitHub deploy identity already has it. A plain user token gets 403.
 - New role assignments can take a few minutes to apply after `make access-apply`.
 - `--verify` needs read access only (Search Index Data Reader or the key).

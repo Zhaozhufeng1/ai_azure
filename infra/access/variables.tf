@@ -1,5 +1,15 @@
 # --- Settings: env/<stage>/access.tfvars (committed) ---
 
+variable "stage" {
+  type        = string
+  description = "Stage name (dev, staging, prod): people are read from env/<stage>/people/."
+
+  validation {
+    condition     = can(regex("^[a-z0-9-]+$", var.stage))
+    error_message = "stage must be a directory name under infra/env/."
+  }
+}
+
 variable "subscription_id" {
   type        = string
   description = "Subscription of the stage."
@@ -40,6 +50,9 @@ variable "github_environments" {
     deploy = string # images, rollout, SPA (deploy.yml)
     plan   = string # terraform plan, read-only (ci.yml, cd.yml)
     apply  = string # terraform apply (cd.yml), required reviewers
+    # The weekly access review (access-review.yml), read-only, main only.
+    # Leave out to create no review identity for the stage.
+    review = optional(string)
   })
   description = "GitHub environment each CI identity trusts (the federated credential subject)."
 }
@@ -56,50 +69,6 @@ variable "github_repository_variables" {
   description = "Repository-wide GitHub Actions variables (e.g. TF_PLAN_ENABLED). Set in one stage only."
 }
 
-# --- People: env/<stage>/members.tfvars (gitignored) ---
-# Every list is authoritative: a member missing here is removed on apply.
-
-variable "operator_ids" {
-  type        = list(string)
-  description = "Operators (user object IDs): owners of the Entra objects, Key Vault Crypto Officer, and the data-plane roles for `make ingest_local` and `make deploy-frontend`. Required, so a missing members file fails instead of removing everyone."
-
-  validation {
-    condition     = length(var.operator_ids) > 0
-    error_message = "operator_ids must list at least one operator."
-  }
-}
-
-variable "agent_user_group_members" {
-  type        = map(list(string))
-  default     = {}
-  description = "Specialist -> user object IDs: who may use each specialist. Each member is also assigned the User role (chatbot sign-in)."
-}
-
-variable "document_group_members" {
-  type        = map(list(string))
-  default     = {}
-  description = "Document group key -> user object IDs: who may read restricted HR documents."
-}
-
-variable "env_group_members" {
-  type        = map(list(string))
-  default     = {}
-  description = "Azure AD group key (developers, operators, admins) -> user object IDs: Contributor on the resource group."
-}
-
-variable "ingestion_user_ids" {
-  type        = list(string)
-  default     = []
-  description = "Users given the Agent role to call APIM /openai directly (`make ingest_local`)."
-}
-
-variable "phoenix_members" {
-  type        = map(list(string))
-  default     = {}
-  description = "Eval platform (Phoenix) role -> user object IDs: admin (users, keys, settings), member (annotate, datasets, experiments), viewer (read only)."
-
-  validation {
-    condition     = alltrue([for role in keys(var.phoenix_members) : contains(["admin", "member", "viewer"], role)])
-    error_message = "phoenix_members keys must be admin, member or viewer."
-  }
-}
+# --- People: env/<stage>/people/*.yaml (committed; people.tf) ---
+# Not variables: Terraform reads the files of var.stage directly, so every
+# change to who may do what is a reviewed commit.

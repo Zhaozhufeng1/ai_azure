@@ -272,6 +272,7 @@ def _render_agents_policy() -> str:
     text = AGENTS_POLICY.read_text()
     b64 = base64.b64encode(json.dumps(_catalog(_load())).encode()).decode()
     text = text.replace("${registry_b64}", b64)
+    text = text.replace("${platform_access_fragment}", "igm-platform-access")
     assert "${" not in text.replace("$${", ""), "unrendered template variable"
     assert "%{" not in text, "unexpected template directive"
     return text.replace("$${", "${")
@@ -320,7 +321,10 @@ class TestGovernanceAgentsPolicy:
             assert element is not None and element.find("base") is not None, section
 
     def test_stays_readable_while_everything_is_killed(self) -> None:
-        assert "include-fragment" not in _render_agents_policy()
+        """Only the platform access gate: never the kill switch fragment."""
+        root = ET.fromstring(_render_agents_policy())
+        fragments = [f.get("fragment-id") for f in root.iter("include-fragment")]
+        assert fragments == ["igm-platform-access"]
 
     def test_uses_only_named_values_that_exist(self) -> None:
         used = set(re.findall(r"\{\{([a-z0-9-]+)\}\}", _render_agents_policy()))
@@ -339,7 +343,7 @@ class TestGovernanceAgentsPolicy:
         main_tf = (KILL_SWITCH / "main.tf").read_text()
         assert 'url_template        = "/agents"' in main_tf
         assert "policies/governance_agents.xml" in main_tf
-        assert "registry_b64 = base64encode(var.agent_catalog)" in main_tf
+        assert re.search(r"registry_b64\s+= base64encode\(var\.agent_catalog\)", main_tf)
 
 
 class TestAgentCard:

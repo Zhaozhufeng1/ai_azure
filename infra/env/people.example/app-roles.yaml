@@ -1,0 +1,9 @@
+# App roles. Users only: on Entra ID Free an app role cannot be given to a
+# group (or a team).
+# ingestion: the Agent role, to call APIM /openai with one's own token.
+ingestion: []
+# phoenix (when phoenix_enabled): admin, member, viewer.
+phoenix:
+  admin: []
+  member: []
+  viewer: []

@@ -299,7 +299,8 @@ resource "azurerm_api_management_api_policy" "agent_facade" {
   api_management_name = module.apim.apim_name
   resource_group_name = data.azurerm_resource_group.rg.name
   xml_content = templatefile("${path.module}/modules/apim/policies/agent.xml", {
-    kill_switch_fragment = module.kill_switch.fragment_name
+    kill_switch_fragment     = module.kill_switch.fragment_name
+    platform_access_fragment = azurerm_api_management_policy_fragment.platform_access.name
   })
 
   # The policy references the {{agents-app-client-id}} named value.
@@ -372,6 +373,7 @@ module "identity" {
   azure_ad_groups        = var.azure_ad_groups
   document_groups        = var.document_groups
   agent_user_groups      = local.agent_user_groups
+  group_name_prefix      = var.group_name_prefix
   preauthorize_azure_cli = var.preauthorize_azure_cli
   # Members, user assignments and the GitHub identities: infra/access.
   entra_owner_ids = var.entra_owner_ids
@@ -426,6 +428,8 @@ module "kill_switch" {
   apim_gateway_url      = module.apim.gateway_url
   sentinel_workspace_id = module.monitoring.sentinel_workspace_id
   agent_catalog         = local.agent_catalog
+  # The platform access gate, included by both governance policies.
+  platform_access_fragment = azurerm_api_management_policy_fragment.platform_access.name
   agent_client_ids = merge(
     module.container_apps.agent_identity_client_ids,
     { mcp = module.container_apps.mcp_identity_client_id },

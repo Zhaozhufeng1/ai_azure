@@ -46,6 +46,10 @@ variable "agent_client_ids" { type = map(string) }
 # local.agent_catalog, from infra/agents.yaml).
 variable "agent_catalog" { type = string }
 
+# The platform access gate (root apim_platform_access.tf): the policy fragment
+# both governance policies include after validate-jwt.
+variable "platform_access_fragment" { type = string }
+
 locals {
   empty_state = base64encode(jsonencode({ version = 0, updated_at = "", kills = [] }))
   agent_ids = join(";", [
@@ -120,7 +124,9 @@ resource "azurerm_api_management_api_policy" "governance" {
   api_name            = azurerm_api_management_api.governance.name
   api_management_name = var.apim_name
   resource_group_name = var.resource_group_name
-  xml_content         = file("${path.module}/policies/governance.xml")
+  xml_content = templatefile("${path.module}/policies/governance.xml", {
+    platform_access_fragment = var.platform_access_fragment
+  })
 
   # Also references {{tenant-id}} and {{agents-app-client-id}} (apim module).
   depends_on = [azurerm_api_management_named_value.state]
@@ -146,7 +152,8 @@ resource "azurerm_api_management_api_operation_policy" "agents" {
   resource_group_name = var.resource_group_name
   operation_id        = azurerm_api_management_api_operation.agents.operation_id
   xml_content = templatefile("${path.module}/policies/governance_agents.xml", {
-    registry_b64 = base64encode(var.agent_catalog)
+    registry_b64             = base64encode(var.agent_catalog)
+    platform_access_fragment = var.platform_access_fragment
   })
 
   # Also references {{tenant-id}} and {{agents-app-client-id}} (apim module).

@@ -1,0 +1,16 @@
+# Who approves what. GitHub requests a review from the owners of every file a
+# pull request changes; the last matching line wins.
+#
+# Access (infra/env/<stage>/people/): one file per group, so each domain can
+# have its own approver. Add a line per file when a domain gets an owner, e.g.
+#   /infra/env/*/people/agent-users/hr.yaml  @<github login of the HR lead>
+#
+# Enforcing the approval ("Require review from Code Owners" in branch
+# protection) needs a paid GitHub plan for a private repository. Until then
+# the operator checks it: make access-plan applies only what is merged into
+# main.
+
+/.github/CODEOWNERS           @zach-zhao1
+/infra/env/*/people/          @zach-zhao1
+/infra/env/people.example/    @zach-zhao1
+/infra/access/                @zach-zhao1

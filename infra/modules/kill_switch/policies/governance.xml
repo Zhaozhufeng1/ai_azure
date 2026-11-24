@@ -2,16 +2,20 @@
   GET /governance/kill-switch: the kill switch state as JSON, decoded from the
   named value kill-switch-state. Every service polls it (KILL_SWITCH_STATE_URL)
   with its managed identity token for the agents API (KILL_SWITCH_TOKEN_SCOPE);
-  operators read it with an Azure CLI token. Any valid tenant token for the
-  agents API is accepted: the state names scopes and incidents, nothing secret.
+  operators read it with an Azure CLI token. After validate-jwt, the platform
+  access gate (fragment igm-platform-access): the services pass with their app
+  roles, operators as members of an environment or agent user group. The
+  state names scopes and incidents, nothing secret, but the agents app does
+  not require assignment, so not every tenant user may read it.
   Deliberately does not include the kill switch fragment: the state must stay
   readable while everything is killed.
-  {{...}} are APIM named values.
+  Rendered with templatefile(): $${...} are Terraform variables, {{...}} APIM
+  named values.
 -->
 <policies>
   <inbound>
     <base />
-    <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer">
+    <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
       <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
       <audiences>
         <audience>api://igm-pilot-agents</audience>
@@ -19,6 +23,7 @@
         <audience>{{agents-app-client-id}}</audience>
       </audiences>
     </validate-jwt>
+    <include-fragment fragment-id="${platform_access_fragment}" />
     <return-response>
       <set-status code="200" reason="OK" />
       <set-header name="Content-Type" exists-action="override">

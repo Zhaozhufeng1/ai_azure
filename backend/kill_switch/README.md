@@ -73,10 +73,12 @@ Control plane: where the state lives and who reads it.
  │               outbound facades (/content-safety, /keyvault, /tables, /blob,        │
  │               /search, /foundry, /mcp): global + route *:<facade> before           │
  │               validate-jwt, calling agent (token azp/appid) after it               │
- │ API          GET /governance/kill-switch  validate-jwt (agents API); does not      │
- │                                           include the fragment: always readable    │
+ │ API          GET /governance/kill-switch  validate-jwt (agents API), platform      │
+ │                                           access gate; no kill switch fragment:    │
+ │                                           always readable                          │
  │              GET /governance/agents       the agent registry (infra/agents.yaml)   │
  │                                           with each agent's status from the state  │
+ │                                           (same gate)                              │
  └─────────────────────────────────────────┬──────────────────────────────────────────┘
                                            │ polled at most once per 5 s per replica, with
                                            │ its managed identity token for
@@ -92,8 +94,8 @@ Control plane: where the state lives and who reads it.
 ```
 
 The bottom row is the app role each managed identity holds on the agents app
-(`api://igm-pilot-agents`), which is what lets Entra issue the token the governance API
-requires (the app requires assignment). `Agent` also opens `/openai`; `KillSwitch.Read` does not.
+(`api://igm-pilot-agents`). The governance API's platform access gate (`igm-platform-access`)
+admits a managed identity only with an app role other than `User`. `Agent` also opens `/openai`; `KillSwitch.Read` does not.
 
 Data plane: one user request and every point that can refuse it (`[point]`, then what it checks).
 
@@ -430,8 +432,8 @@ The CLI runs as the signed-in operator (`az login`; it uses `DefaultAzureCredent
 command except `manifest` reads the named value through ARM, so it needs read access to
 `apim-igmpilot`; writing the state needs **API Management Service Contributor** on it.
 `verify` reads the governance endpoint with an Azure CLI token for `api://igm-pilot-agents`
-(the Azure CLI is pre-authorized on the agents API; the signed-in user must be assigned to it,
-for example through an agent user group).
+(the Azure CLI is pre-authorized on the agents API). APIM's platform access gate admits the
+signed-in user only if they are in an agent user group or an environment group (else 403).
 
 ```bash
 cd backend/kill_switch            # or anywhere, once the package is installed
@@ -731,7 +733,7 @@ APIM named values:
 | [`pyproject.toml`](pyproject.toml) | Package `igm-kill-switch` 0.1.0, Python 3.11+, ships `data/*.json`. |
 | [`infra/modules/kill_switch/`](../../infra/modules/kill_switch) | Terraform module (outside this directory): named values, policy fragment, governance API, Sentinel rules, saved search. |
 | [`…/policies/kill_switch_fragment.xml`](../../infra/modules/kill_switch/policies/kill_switch_fragment.xml) | The inline check (`ksAgent`, `ksModel`, `ksRoute` variables, or the agent from the validated JWT). |
-| [`…/policies/governance.xml`](../../infra/modules/kill_switch/policies/governance.xml) | `GET /governance/kill-switch`: validate-jwt, then returns the decoded state. |
+| [`…/policies/governance.xml`](../../infra/modules/kill_switch/policies/governance.xml) | `GET /governance/kill-switch`: validate-jwt, the platform access fragment `igm-platform-access`, then returns the decoded state. |
 | [`infra/modules/kill_switch_automation/`](../../infra/modules/kill_switch_automation/main.tf) | Terraform module: detection rule, automation rule, playbook and its connections, the job and its identity, the *Automatic containment failed* rule. |
 | [`infra/access/kill_switch_automation.tf`](../../infra/access/kill_switch_automation.tf) | The operator-only grants that let automation stop the platform. |
 | [`backend/tests/kill_switch/`](../tests/kill_switch) | Tests (outside this directory). |
@@ -803,7 +805,7 @@ the [drills](#drills) are the evidence for engaged kills.
 | The SPA shows "This assistant is temporarily unavailable. Please try again later." | The inbox worker refused a queued task (`route *:supervisor`, or a supervisor kill while the task store was still reachable) | Intended containment; `status` shows the kill |
 | After a global or `agent supervisor` kill, queued tasks never finish and their envelopes say `incomplete` | APIM also refuses the supervisor's `/tables` calls, so the inbox worker cannot store the result (see [Enforcement points](#enforcement-points)) | Expected; the users' polls get APIM's 503 meanwhile. Dead-lettered messages are in `supervisor-inbox` |
 | `error: State kept changing; try again` | Three ETag conflicts in a row (concurrent operators) | Run `status`, then repeat |
-| `verify`: `TimeoutError ... did not serve version N` | The governance endpoint is unreachable or serves an old version; or the operator token is refused (not assigned to the agents app) | Check `curl -H "Authorization: Bearer $(az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv)" https://apim-igmpilot.azure-api.net/governance/kill-switch` |
+| `verify`: `TimeoutError ... did not serve version N` | The governance endpoint is unreachable or serves an old version; or the operator token is refused (403 from the platform access gate: the operator is in no agent user group and no environment group) | Check `curl -H "Authorization: Bearer $(az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv)" https://apim-igmpilot.azure-api.net/governance/kill-switch` |
 | `verify`: probes `passed: false`, status 401 while expecting blocked | APIM has not applied the change yet, or the scope is not enforced at APIM | Re-run `verify`; check the scope is global, agent `supervisor` or a `gpt-6-luna` / `gpt-5-mini` / `text-embedding-3-small` model |
 | A 503 and you need to know which layer refused it | — | `X-IGM-Kill-Switch: engaged` on both. APIM's body is `{"error": "Service disabled", "requestId": ...}`; the services' body is `{"detail": {"error": "kill_switch", ...}}` and carries `X-Turn-Id` |
 | `Set --subscription-id or AZURE_SUBSCRIPTION_ID (or run az login)` | No subscription | `az login`, or pass `--subscription-id` |

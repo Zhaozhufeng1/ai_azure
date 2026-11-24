@@ -57,7 +57,7 @@ How it is reached:
 
 > **Phoenix 21 permissions:** members and admins can delete traces and whole
 > projects in the UI and API. Members also need that role to annotate. Keep
-> `phoenix_members.member` and `admin` short; viewers are read-only. The
+> the `phoenix:` `member:` and `admin:` lists short; viewers are read-only. The
 > agents' system API key can also delete through the REST API. It lives only in
 > Key Vault and the apps.
 
@@ -85,8 +85,9 @@ supervisor                    AGENT  root (the inbox task; HTTP parent dropped)
    `infra/env/<stage>/stage.tfvars`, then run `make tf-plan tf-apply`. Phoenix
    starts empty and migrates its database on first start. People open it
    through Front Door (`terraform output phoenix_url`), from any network.
-2. Add `phoenix_members` to `members.tfvars` (see `members.tfvars.example`) and
-   run `make access-plan access-apply`. This also gives operators Key Vault
+2. Add the `phoenix:` users (`admin:`, `member:`, `viewer:`) to
+   `infra/env/<stage>/people/app-roles.yaml` (see `infra/env/people.example/`)
+   in a pull request, merge, then run `make access-plan access-apply`. This also gives operators Key Vault
    Secrets Officer for the next step.
 3. `make phoenix-ingest-key`: Phoenix mints a system API key, which is stored in
    Key Vault as `phoenix-ingest-key` (through Front Door, from any network).
@@ -111,7 +112,8 @@ notes first.
 
 Phoenix signs users in with Entra ID only (no local passwords). Its app
 registration has three app roles, `Phoenix.Admin`, `Phoenix.Member` and
-`Phoenix.Viewer`, assigned in `infra/access`. Phoenix syncs the role on every
+`Phoenix.Viewer`, assigned in `infra/access` (key `phoenix:` of
+`people/app-roles.yaml`; users only, not groups). Phoenix syncs the role on every
 sign-in, and unassigned users are refused. The app has no client secret: the
 `entra-assertion` sidecar writes the container app's managed identity token to a
 shared volume, and Phoenix sends it as the client assertion (a federated
@@ -178,8 +180,9 @@ Override a gate with `--gate name=min`.
 
 Running experiments needs:
 
-- the chatbot's User role, for the APIM `/supervisor` endpoint;
-- the Agent role (`ingestion_user_ids`), for the judge on `/openai`. The judge runs on the
+- membership of an agent user group (or an environment group), to pass APIM's platform access
+  gate on `/supervisor`;
+- the Agent role (`ingestion:` in `people/app-roles.yaml`), for the judge on `/openai`. The judge runs on the
   eval platform's own deployment, `gpt-5-mini-eval` (`JUDGE_DEPLOYMENT`, from terraform output
   `aoai_eval_deployment`), never the agents' `gpt-6-luna` or its fallback `gpt-5-mini`;
 - the Phoenix key (from Key Vault, or `PHOENIX_API_KEY`).

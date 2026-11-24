@@ -1,5 +1,6 @@
 # Stage staging: settings of the access configuration (infra/access). Template:
-# replace the <...> placeholders. People: env/staging/members.tfvars (gitignored).
+# replace the <...> placeholders. People: env/staging/people/ (committed).
+stage           = "staging"
 subscription_id = "<staging-subscription-id>"
 tenant_id       = "fedaeb04-6197-41d7-90fd-5a1d62382e51" # DAINAAtos
 name_prefix     = "igmstg"

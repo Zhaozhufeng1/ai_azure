@@ -3,6 +3,8 @@
 #   deploy  deploy.yml: images, Container Apps rollout, SPA, ingestion
 #   plan    ci.yml / cd.yml: terraform plan, read-only
 #   apply   cd.yml: terraform apply of the platform (infra/), after approval
+#   review  access-review.yml: the weekly access review, read-only (only when
+#           github_environments.review is set)
 # Managed here, not in infra/: the apply identity must not be able to change
 # any CI identity (a federated credential added to one would make it usable
 # from anywhere).
@@ -23,7 +25,7 @@ locals {
     "/", local.github_repo_api.name, "@", local.github_repo_api.id,
   ])
 
-  github_identities = {
+  github_identities = merge({
     deploy = {
       name        = "${var.name_prefix}-github-deploy"
       environment = var.github_environments.deploy
@@ -39,7 +41,13 @@ locals {
       environment = var.github_environments.apply
       description = "GitHub Actions terraform apply for ${local.github_repo} (OIDC)"
     }
-  }
+    }, var.github_environments.review == null ? {} : {
+    review = {
+      name        = "${var.name_prefix}-github-access-review"
+      environment = var.github_environments.review
+      description = "GitHub Actions access review (read-only) for ${local.github_repo} (OIDC)"
+    }
+  })
 }
 
 resource "azuread_application_registration" "github" {
@@ -53,7 +61,7 @@ resource "azuread_service_principal" "github" {
   for_each = local.github_identities
 
   client_id = azuread_application_registration.github[each.key].client_id
-  owners    = var.operator_ids
+  owners    = local.operator_ids
 }
 
 resource "azuread_application_federated_identity_credential" "github" {
@@ -70,7 +78,7 @@ resource "azuread_application_federated_identity_credential" "github" {
 # Operators own the CI apps; the CI identities never own each other.
 resource "azuread_application_owner" "github" {
   for_each = {
-    for pair in setproduct(keys(local.github_identities), var.operator_ids) :
+    for pair in setproduct(keys(local.github_identities), local.operator_ids) :
     "${pair[0]}:${pair[1]}" => { identity = pair[0], owner = pair[1] }
   }
 
@@ -130,7 +138,7 @@ resource "azurerm_role_definition" "terraform_role_definitions" {
 # --- Azure roles ---
 
 locals {
-  github_azure_roles = {
+  github_azure_roles = merge({
     # deploy: az acr build and az containerapp update; SPA upload; ingestion.
     "deploy:rg_contributor" = { identity = "deploy", scope = local.t.resource_group_id, role = "Contributor" }
     "deploy:frontend_blob"  = { identity = "deploy", scope = local.t.frontend_storage_id, role = "Storage Blob Data Contributor" }
@@ -149,7 +157,13 @@ locals {
     "apply:rg_rbac_admin"  = { identity = "apply", scope = local.t.resource_group_id, role = "Role Based Access Control Administrator" }
     "apply:kv_crypto"      = { identity = "apply", scope = local.t.key_vault_id, role = "Key Vault Crypto Officer" }
     "apply:state"          = { identity = "apply", scope = local.state_container_id, role = "Storage Blob Data Contributor" }
-  }
+    },
+    # review: who used the chatbot when (turn_started records in AppTraces).
+    # Log Analytics Reader reads every table of the workspace; the identity is
+    # usable only from main (github_settings.tf).
+    var.github_environments.review == null || try(local.t.log_analytics_id, null) == null ? {} : {
+      "review:law_reader" = { identity = "review", scope = local.t.log_analytics_id, role = "Log Analytics Reader" }
+  })
 }
 
 resource "azurerm_role_assignment" "github" {
@@ -185,8 +199,10 @@ resource "azuread_app_role_assignment" "github_deploy_agent" {
 # and groups to set owners. It cannot change apps, groups or memberships it
 # does not own, and it has no AppRoleAssignment or GroupMember permission.
 # plan: read only.
+# review: reads the platform's groups, their owners and members (transitive),
+# and the users' names and status (scripts/access_review.py).
 locals {
-  github_graph_permissions = {
+  github_graph_permissions = merge({
     "apply:Application.ReadWrite.OwnedBy" = "apply"
     "apply:Group.Create"                  = "apply"
     "apply:Group.Read.All"                = "apply"
@@ -194,7 +210,10 @@ locals {
     "plan:Application.Read.All"           = "plan"
     "plan:Group.Read.All"                 = "plan"
     "plan:User.Read.All"                  = "plan"
-  }
+    }, var.github_environments.review == null ? {} : {
+    "review:Group.Read.All" = "review"
+    "review:User.Read.All"  = "review"
+  })
 }
 
 resource "azuread_app_role_assignment" "github_graph" {
@@ -209,7 +228,7 @@ resource "azuread_app_role_assignment" "github_graph" {
 # (Service principals and groups: entra_owner_ids in env/<stage>/stage.tfvars.)
 resource "azuread_application_owner" "platform" {
   for_each = {
-    for pair in setproduct(keys(local.t.application_ids), var.operator_ids) :
+    for pair in setproduct(keys(local.t.application_ids), local.operator_ids) :
     "${pair[0]}:${pair[1]}" => { app = pair[0], owner = pair[1] }
   }
 

@@ -25,11 +25,13 @@ venv/
 crash.log
 *.tfvars
 !*.tfvars.example
-# Per stage (infra/env/<stage>/): stage.tfvars, access.tfvars and the backend
-# files are committed; members.tfvars (user object IDs) stays ignored by the
-# *.tfvars rule above.
+# Per stage (infra/env/<stage>/): stage.tfvars, access.tfvars, the backend
+# files and people/ (who may do what, reviewed in pull requests) are
+# committed. The retired members.tfvars stays ignored by the *.tfvars rule.
 !infra/env/*/stage.tfvars
 !infra/env/*/access.tfvars
+# make access-review output: names and activity of the stage's users.
+infra/env/*/access-review/
 # One-off import blocks generated from the state (contain user object IDs).
 infra/access/imports_*.tf
 # Saved plans can hold sensitive values.

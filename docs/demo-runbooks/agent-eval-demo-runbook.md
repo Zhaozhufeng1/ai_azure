@@ -119,14 +119,16 @@ happy to show. Otherwise, open traces from their direct links instead of the lis
   (`terraform output phoenix_url`), so nothing needs adding for the venue. Some guest
   networks block unknown sites: check from the venue's network, or bring a hotspot.
 - Accounts:
-  - **Presenter:** `Phoenix.Member` or `Phoenix.Admin` in `phoenix_members`
-    (`make access-apply`), to edit dataset examples. `Phoenix.Viewer` is enough to only show.
+  - **Presenter:** `Phoenix.Member` or `Phoenix.Admin` (`member:` or `admin:` under `phoenix:`
+    in `infra/env/dev/people/app-roles.yaml`; pull request, merge, then
+    `make access-plan && make access-apply`), to edit dataset examples. `Phoenix.Viewer` is enough to only show.
   - **Demo account** (the chatbot): in an agent user group that may use both specialists,
     and **not** in `hr-admins` (the `acl-comp-bands` test case expects the salary bands to be
     withheld; the trimming itself is the
     [access-trimming demo](KB-access-trimming-demo-runbook.md)).
-  - **Operator**, for the seed steps: the chatbot's User role, the Agent role
-    (`ingestion_user_ids`, for the LLM judge), read access to the Key Vault secret
+  - **Operator**, for the seed steps: in an agent user group or an environment group (APIM's
+    platform access gate on `/supervisor`), the Agent role (`ingestion:` in
+    `people/app-roles.yaml`, for the LLM judge), read access to the Key Vault secret
     `phoenix-ingest-key`, and **Reader** on the resource group (for the workbook).
 - `make install` was run in the repo-root `.venv`. Activate it before any `make` target.
 - **No kill switch engaged** (`make kill-switch-status` shows no kills).
@@ -426,7 +428,7 @@ access is limited to people allowed to read those documents.
 | Symptom | Do |
 | --- | --- |
 | The Phoenix URL doesn't open at the venue | The venue's network blocks it: switch to a hotspot, or present the Phoenix acts from screenshots taken in rehearsal. A 403 from the edge means the request did not come through Front Door: use the `phoenix_url` output, not the container app's address |
-| Phoenix sign-in is refused | The account has no `Phoenix.*` role: add it to `phoenix_members`, then `make access-apply`. Admin consent may be needed once on the `igmpilot-phoenix` app registration |
+| Phoenix sign-in is refused | The account has no `Phoenix.*` role: add it under `phoenix:` in `infra/env/dev/people/app-roles.yaml`, open a pull request, merge, then `make access-plan && make access-apply`. Admin consent may be needed once on the `igmpilot-phoenix` app registration |
 | The live question's trace isn't in Phoenix | Refresh after 30 s. If it's still missing, check the time filter. Then show the T-45 seed trace instead, and afterwards check that the agents' `PHOENIX_API_KEY` secret resolves (Container App → Secrets) |
 | The trace shows only `supervisor` | A specialist runs an image without the trace marking. Show the day-before trace, and run `make acr-build rollout` after the demo |
 | `route` went only to `hr` | The router is an LLM and chose one specialist. Fine for the demo. Show a day-before trace that went to both |
@@ -434,6 +436,6 @@ access is limited to people allowed to read those documents.
 | `make eval-feedback-dataset` finds 0 turns | The ratings haven't synced yet (above), or they're older than `DAYS` |
 | An experiment shows `blocked` answers | Content Safety refused a test question. Rephrase it in the dataset |
 | `acl-comp-bands` fails | The operator who ran the experiment is in `hr-admins`, so the bands were shown correctly. Re-run it from another account |
-| `eval-experiment` fails with 401 or 403 | Run `az login` again. The operator needs the User role and the Agent role |
+| `eval-experiment` fails with 401 or 403 | Run `az login` again. The operator needs to be in an agent user group or an environment group (else APIM's platform access gate answers 403) and to hold the Agent role |
 | The Act 6 filter is rejected | Phoenix's filter syntax differs between versions. Open a judged trace and show its annotations instead |
 | Workbook panels are empty | Widen the time range. Experiment results reach App Insights a few minutes after the run |

@@ -221,7 +221,7 @@ variable "azure_ad_groups" {
     display_name = string
     description  = optional(string)
   }))
-  description = "Azure AD groups for RBAC-based access control (Contributor on the resource group). Members are set in infra/access (env_group_members)."
+  description = "Azure AD groups for RBAC-based access control (Contributor on the resource group). Members are set in infra/access (env/<stage>/people/env/<key>.yaml). Members may also use the platform's APIs (the APIM gate, apim_platform_access.tf)."
   default = {
     developers = {
       display_name = "igm-pilot-developers"
@@ -235,6 +235,21 @@ variable "azure_ad_groups" {
       display_name = "igm-pilot-admins"
       description  = "Admins with Contributor access to the resource group"
     }
+  }
+}
+
+# Every Entra group the platform creates is named <prefix><name> (lower case,
+# hyphens): Entra ID Free has no group naming policy, so Terraform enforces it
+# (modules/identity/group_rules.tf, and infra/access for team groups). The
+# access review (scripts/access_review.py) finds the platform's groups by it.
+variable "group_name_prefix" {
+  type        = string
+  default     = "igm-pilot-"
+  description = "Prefix of every Entra group's display name (ends with a hyphen)."
+
+  validation {
+    condition     = can(regex("^[a-z0-9]+(-[a-z0-9]+)*-$", var.group_name_prefix))
+    error_message = "group_name_prefix must be lower-case words joined by hyphens, ending with a hyphen (e.g. igm-pilot-)."
   }
 }
 

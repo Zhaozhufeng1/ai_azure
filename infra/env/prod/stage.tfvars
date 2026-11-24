@@ -8,8 +8,8 @@
 #     from name_prefix.
 #   - Its own state: fill in env/prod/backend.hcl (its own storage account).
 #
-# Membership is not here: infra/access with env/prod/access.tfvars and the
-# gitignored env/prod/members.tfvars (operators only). Never dev's members.
+# Membership is not here: infra/access with env/prod/access.tfvars and
+# env/prod/people/ (applied by operators). Never dev's people.
 
 # --- Where ---
 subscription_id     = "<prod-subscription-id>"

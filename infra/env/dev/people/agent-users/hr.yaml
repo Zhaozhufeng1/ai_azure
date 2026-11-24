@@ -1,0 +1,15 @@
+# Who may use the HR specialist (group igm-pilot-hr-agent-users): the chatbot
+# admits them, and the supervisor delegates HR questions for them. Which HR
+# documents they see is decided by documents/.
+# Members: a user {id, name} or a team {team: <key of teams.yaml>}.
+# Demo personas (docs/demo-runbooks/KB-access-trimming-demo-runbook.md):
+# HR admin = Demo A, Employee = Demo B, Manager = Demo D.
+members:
+  - id: 62f38d47-8715-47fa-8177-ecbf919d32b0
+    name: Zach Zhao
+  - id: a21e33f6-e872-4dbd-91d0-f96350a5d1a2
+    name: IGM Demo A (HR admin)
+  - id: 6c2464a6-681b-48ed-9ca3-50926a96f39d
+    name: IGM Demo B (HR user)
+  - id: 75afef3b-23c8-4690-9cf9-ec013304052f
+    name: IGM Demo D (people manager)

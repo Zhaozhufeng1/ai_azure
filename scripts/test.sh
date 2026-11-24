@@ -25,7 +25,7 @@
 #                   backend/tests/)
 #   phase5  local   Frontend vitest suite (5.1-5.6; frontend/src/__tests__/)
 #   phase6  AZURE   End-to-end smoke tests against the deployed stack
-#                   (6.1-6.45). SENDS REAL REQUESTS through APIM, Front Door
+#                   (6.1-6.46). SENDS REAL REQUESTS through APIM, Front Door
 #                   and the supervisor (HR, research and ACL questions use
 #                   the LLM), and queries Entra, ARM, Log Analytics, Sentinel
 #   phase7  local   Kill switch suite (7.1; backend/tests/kill_switch/)
@@ -53,8 +53,9 @@
 #   LIMITED_TOKEN           Token of a user in <group-prefix>-hr-agent-users
 #                           but in no document group. Enables 6.29 and the
 #                           other-user half of 6.36.
-#   OUTSIDER_TOKEN          Token of a user in neither agent user group but
-#                           assigned to the agents app by hand. Enables 6.31.
+#   OUTSIDER_TOKEN          Token of a user in no agent user group and no
+#                           environment group (any other tenant user: the
+#                           agents app does not require assignment). Enables 6.31.
 #   SENTINEL_DRILL=1        Opt-in 6.21: 25 unauthenticated requests, then
 #                           waits up to 20 min for a REAL Sentinel alert and
 #                           incident.
@@ -67,7 +68,7 @@
 #   APIM_URL                APIM gateway (6.3-6.8, 6.12-6.14, 6.21, 6.26-6.31,
 #                           6.35, 8.6). Default https://apim-igmpilot.azure-api.net
 #   TASK_POLL_TIMEOUT       Seconds to poll a submitted question for its answer
-#                           (6.14, 6.26-6.29, 6.31, 8.6). Default 360, like the SPA
+#                           (6.14, 6.26-6.29, 8.6). Default 360, like the SPA
 #   SUPERVISOR_URL          Supervisor Container App, called directly to prove
 #                           the APIM bypass is refused (6.11). Default
 #                           https://ca-igmpilot-supervisor.calmbush-d1618e62.eastus.azurecontainerapps.io
@@ -85,7 +86,7 @@
 #   NAME_PREFIX             Resource name prefix (log-<p>, ca-<p>-*, aoai-<p>,
 #                           apim-<p>, id-<p>-mcp, ...; Phases 6, 8).
 #                           Default igmpilot
-#   LOG_ANALYTICS_WORKSPACE Workspace name (6.15-6.27, 6.31, 8.5, 8.7-8.11).
+#   LOG_ANALYTICS_WORKSPACE Workspace name (6.15-6.27, 8.5, 8.7-8.11).
 #                           Default log-<NAME_PREFIX>
 #   AGENT_GROUP_PREFIX      Entra group prefix of the agent user groups
 #                           (<p>-hr-agent-users, <p>-research-agent-users;
@@ -219,7 +220,7 @@ expect_http() {
 # passes -H "X-Turn-Id: ..."). Polls every Retry-After seconds (default 2,
 # at most 5) for TASK_POLL_TIMEOUT seconds (default 360, like the SPA).
 # The question's JSON is built by python3, so quotes in it are safe.
-# Used by 6.14, 6.26-6.29, 6.31, 8.6.
+# Used by 6.14, 6.26-6.29, 8.6.
 # ---------------------------------------------------------------------------
 
 # One field of a task JSON body ("" when absent or not JSON).
@@ -307,12 +308,16 @@ ask_supervisor() {
 #   that does not match the ERE. A fallback or a task that did not complete
 #   fails rather than passes: "no restricted content" in an empty answer
 #   proves nothing. Used by 6.29.
-# expect_delegation_denied <apim-url> <token> <law-guid>
-#   The supervisor's no-access answer (no specialist was allowed to answer:
-#   "... because you lack permission or access to ...") and, when the
-#   workspace is readable, a delegation_denied event for the caller's oid in
-#   AppTraces within 30 min (retried for ingestion lag). With an empty
-#   <law-guid> only the answer is checked. Used by 6.31.
+# expect_platform_access_denied <apim-url> <token>
+#   APIM's platform access gate answers 403 with a JSON detail on
+#   POST /supervisor/a2a/tasks and on GET /governance/agents. Used by 6.31.
+# expect_platform_access_gate <rg> <prefix> <group-prefix>
+#   The agents app does not require assignment, the named value
+#   platform-user-groups lists both agent user groups, and the fragment
+#   igm-platform-access exists. Used by 6.32.
+# expect_access_review <law-guid> <group-prefix>
+#   scripts/access_review.py finds the platform groups and writes its report
+#   and snapshot. Used by 6.46.
 # expect_facades_closed <apim-url> [token]
 #   Every APIM outbound facade (/content-safety, /keyvault, /tables, /blob,
 #   /search, /foundry, /mcp) answers 401 without a token and, with the given
@@ -340,8 +345,6 @@ ask_supervisor() {
 # Start of the supervisor's answer when no specialist produced a result
 # (also the start of its no-access answer and of the generic failure).
 FALLBACK_ANSWER="I encountered an issue while processing"
-# The no-access answer: every specialist the question needs was refused.
-NO_ACCESS_ANSWER="because you lack permission or access to"
 
 expect_answer() {
     ask_supervisor "$1" "$2" "$3"
@@ -581,6 +584,69 @@ sys.exit(bad)
 ' infra/agents.yaml
 }
 
+# 6.31 The platform access gate refuses a user in no agent user group and no
+# environment group: APIM answers 403 with a JSON detail (fragment
+# igm-platform-access) on the chatbot and on the governance API, before the
+# supervisor sees the request.
+expect_platform_access_denied() {
+    local apim_url="$1" token="$2" bad=0
+    api_call POST "$apim_url/supervisor/a2a/tasks" "$token" \
+        -H "Content-Type: application/json" \
+        -d '{"message": {"role": "user", "content": "What is the annual leave policy?"}}'
+    echo "  POST /supervisor/a2a/tasks -> $API_CODE (expected 403)"
+    [ "$API_CODE" = "403" ] && grep -q '"detail"' <<<"$API_BODY" || bad=1
+    api_call GET "$apim_url/governance/agents" "$token"
+    echo "  GET /governance/agents -> $API_CODE (expected 403)"
+    [ "$API_CODE" = "403" ] || bad=1
+    return $bad
+}
+
+# 6.32 The agents app does not require assignment (Entra ID Free cannot
+# assign it to a group); the APIM gate stands in for it: the named value
+# platform-user-groups lists every agent user group (<group-prefix>-<agent>-agent-users)
+# and the fragment igm-platform-access exists. Read-only (Entra + ARM).
+expect_platform_access_gate() {
+    local rg="$1" prefix="$2" group_prefix="$3" required groups agent gid sub url bad=0
+    required=$(az ad sp show --id api://igm-pilot-agents --query appRoleAssignmentRequired -o tsv)
+    echo "  agents app requires assignment: $required (expected false)"
+    [ "$required" = "false" ] || bad=1
+    groups=$(az apim nv show -g "$rg" --service-name "apim-$prefix" \
+        --named-value-id platform-user-groups --query value -o tsv 2>/dev/null || true)
+    for agent in hr research; do
+        gid=$(az ad group list \
+            --filter "displayName eq '${group_prefix}-${agent}-agent-users'" \
+            --query "[0].id" -o tsv 2>/dev/null || true)
+        if [ -n "$gid" ] && grep -q "$gid" <<<"$groups"; then
+            echo "  platform-user-groups has ${group_prefix}-${agent}-agent-users"
+        else
+            echo "  platform-user-groups lacks ${group_prefix}-${agent}-agent-users"
+            bad=1
+        fi
+    done
+    sub=$(az account show --query id -o tsv 2>/dev/null) || return 1
+    url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.ApiManagement/service/apim-$prefix/policyFragments/igm-platform-access?api-version=2022-08-01"
+    if az rest --method get --url "$url" --query name -o tsv >/dev/null 2>&1; then
+        echo "  policy fragment igm-platform-access exists"
+    else
+        echo "  policy fragment igm-platform-access MISSING"
+        bad=1
+    fi
+    return $bad
+}
+
+# 6.46 The access review (scripts/access_review.py, read-only) finds the
+# platform's groups by their name prefix, with the agent user groups among
+# them, and writes its report and snapshot.
+expect_access_review() {
+    local law_guid="$1" group_prefix="$2" out
+    out=$(mktemp -d)
+    .venv/bin/python3 scripts/access_review.py \
+        --prefix "${group_prefix}-" --workspace "${law_guid:-none}" --out "$out" \
+        | sed 's/^/  /' || return 1
+    grep -q "${group_prefix}-hr-agent-users" "$out/report.md" \
+        && python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$out/snapshot.json"
+}
+
 expect_follow_up_answered() {
     local apim_url="$1" token="$2" conv ok=0
     conv="e2e-context-$(date +%s)-$RANDOM"
@@ -715,19 +781,6 @@ part = sys.argv[1].split(".")[1]
 part += "=" * (-len(part) % 4)
 print(json.loads(base64.urlsafe_b64decode(part)).get(sys.argv[2], ""))
 PY
-}
-
-expect_delegation_denied() {
-    local apim_url="$1" token="$2" law_guid="$3" oid
-    ask_supervisor "$apim_url" "$token" "What is the company annual leave policy?"
-    if [ "$ASK_STATUS" != "completed" ] || ! grep -q "$NO_ACCESS_ANSWER" <<<"$ASK_CONTENT"; then
-        echo "  expected the no-access answer: a specialist answered a non-member, or the task did not complete"
-        return 1
-    fi
-    [ -n "$law_guid" ] || return 0
-    oid=$(jwt_claim "$token" oid)
-    expect_la_rows "$law_guid" \
-        "AppTraces | where TimeGenerated > ago(30m) | where tostring(Properties.event_type) == 'delegation_denied' | where tostring(Properties.caller_oid) == '$oid' | count"
 }
 
 # expect_delegation_policy_groups <rg> <name-prefix> <group-prefix>
@@ -1128,6 +1181,9 @@ phase1() {
 #                                    defaults match it, registry.py, the
 #                                    supervisor's routing built from it, the
 #                                    GET /governance/agents policy
+#   2.12 test_people_access.py — the people files (infra/env/*/people/), the
+#                                    APIM platform access gate, the access
+#                                    review's logic
 # ---------------------------------------------------------------------------
 
 phase2() {
@@ -1163,6 +1219,10 @@ phase2() {
     # 2.11 The agent registry (infra/agents.yaml) and its runtime view.
     check "2.11 Agent registry" \
         python3 -m pytest backend/tests/test_agent_registry.py -q --tb=short
+
+    # 2.12 Who may do what: people files, the APIM gate, the access review.
+    check "2.12 People and platform access" \
+        python3 -m pytest backend/tests/test_people_access.py -q --tb=short
 
     summary "Phase 2"
 }
@@ -1435,7 +1495,7 @@ phase5() {
 #
 # WARNING: sends REAL requests. Every run calls the static site, Front Door,
 # APIM and the supervisor directly; with a token it also asks real questions
-# (6.14, 6.26/6.27, 6.28, 6.29, 6.31: LLM calls, Service Bus traffic,
+# (6.14, 6.26/6.27, 6.28, 6.29: LLM calls, Service Bus traffic,
 # telemetry). SENTINEL_DRILL=1 (6.21) creates a real Sentinel incident.
 #
 # Needs: `az login`, read access to the resource group, Graph read (group
@@ -1452,10 +1512,14 @@ phase5() {
 #   6.11-6.14  APIM bypass refused, /openai Agent-role rule, HR end to end
 #              (submit, 202, poll until the answer is stored)
 #   6.15-6.25  telemetry arrives; Sentinel rules and Azure Monitor alerts
-#   6.26-6.31  routing to research, document ACLs, agent user groups
-#   6.32-6.34  secretless access: app assignment, OpenAI trusts only APIM,
-#              MCP roles narrowly scoped
+#   6.26-6.31  routing to research, document ACLs, agent user groups (6.31:
+#              APIM refuses a user in no platform group)
+#   6.32-6.34  secretless access: the APIM platform access gate, OpenAI
+#              trusts only APIM, MCP roles narrowly scoped
 #   6.35       every APIM outbound facade closed without the backend's token
+#   6.36-6.43  conversation history, context, memory, the memory job
+#   6.44-6.46  agent registry (GET /governance/agents, API Center), the
+#              access review of the platform groups
 # Location: this file (no pytest); the helpers above.
 # ---------------------------------------------------------------------------
 
@@ -1601,7 +1665,7 @@ phase6() {
 
     # 6.12–6.13 /openai caller rule (policies/aoai.xml)
     # After validate-jwt, /openai admits only tokens holding the `Agent` app
-    # role (agent identities, the GitHub deploy identity, `ingestion_user_ids`);
+    # role (agent identities, the GitHub deploy identity, people/app-roles.yaml ingestion);
     # everything else gets 403, so users reach the LLM only through the agents.
     # 6.12 expects 200 or 403 from AGENT_TOKEN's own roles claim, and also proves
     # the policy expression runs (a broken expression returns 500). The 200
@@ -1623,9 +1687,10 @@ phase6() {
     fi
 
     # APP_ONLY_TOKEN: a client-credentials token for api://igm-pilot-agents from
-    # a service principal without the Agent role. The agents app requires
-    # assignment, so Entra normally refuses to issue one (AADSTS501051): that
-    # refusal is the first barrier, this check the second.
+    # a service principal without the Agent role. The agents app does not
+    # require assignment, so any service principal of the tenant can get one;
+    # /openai refuses it (this check), and so does the platform access gate on
+    # /supervisor and /governance (no app role, no groups).
     if [ -n "${APP_ONLY_TOKEN:-}" ]; then
         check "6.13 /openai rejects an app token without the Agent role" \
             expect_http 403 "$embed_url" \
@@ -1846,30 +1911,26 @@ phase6() {
     check "6.30 DELEGATION_POLICY restricts specialists to their user groups" \
         expect_delegation_policy_groups "$rg" "$prefix" "$group_prefix"
 
-    # 6.31 Agent user groups, denied. OUTSIDER_TOKEN: a user in neither agent
-    # user group. No specialist may answer (the supervisor's no-access answer,
-    # "... because you lack permission or access to ..."), and a
-    # delegation_denied security event is logged for that user. The agents app
-    # requires assignment (6.32) and infra/access assigns the User role only
-    # to agent users, so such a user normally cannot get a token at all
-    # (AADSTS50105): this needs one assigned to the app by hand (portal:
-    # Enterprise apps > Users and groups; the next make access-apply keeps it,
-    # since assignments of users outside agent_user_group_members are not managed).
+    # 6.31 Agent user groups, denied. OUTSIDER_TOKEN: a user in no agent user
+    # group and no environment group. The agents app does not require
+    # assignment (6.32), so any tenant user gets a token; APIM's platform
+    # access gate refuses it with 403 before the supervisor sees the request,
+    # on the chatbot and on the governance API.
     if [ -n "${OUTSIDER_TOKEN:-}" ]; then
-        check "6.31 Non-member of the agent user groups is refused" \
-            expect_delegation_denied "$apim_url" "$OUTSIDER_TOKEN" "$law_guid"
+        check "6.31 Non-member of the platform groups is refused by APIM" \
+            expect_platform_access_denied "$apim_url" "$OUTSIDER_TOKEN"
     else
-        echo -e "  ${SKIP} — 6.31 Non-member of the agent user groups is refused (OUTSIDER_TOKEN not set)"
+        echo -e "  ${SKIP} — 6.31 Non-member of the platform groups is refused by APIM (OUTSIDER_TOKEN not set)"
         skip_count=$((skip_count + 1))
     fi
 
     # 6.32–6.34 Secretless access: no keys, and each service trusts only the
     # identity that should call it.
-    # All three are read-only az queries (Entra and Azure RBAC); no request
-    # goes through APIM.
-    # 6.32 Only assigned users and apps get a token for the agents API.
-    check "6.32 Agents app requires assignment" \
-        bash -c "az ad sp show --id api://igm-pilot-agents --query appRoleAssignmentRequired -o tsv | grep -qx true"
+    # All three are read-only az queries (Entra, ARM and Azure RBAC); no
+    # request goes through APIM.
+    # 6.32 Who may use the agents API: APIM's gate, not app assignment.
+    check "6.32 Agents app gated by APIM on the agent user groups" \
+        expect_platform_access_gate "$rg" "$prefix" "$group_prefix"
     # 6.33 Azure OpenAI: API keys disabled, and APIM's managed identity is the
     # only principal with an OpenAI role, so APIM /openai is the only way in.
     check "6.33 Azure OpenAI trusts only APIM" \
@@ -1973,6 +2034,10 @@ phase6() {
     # 6.45 The agent catalog in API Center (read-only, ARM).
     check "6.45 API Center lists every registered agent with its owner and kind" \
         expect_api_center_catalog "$rg" "${NAME_PREFIX:-igmpilot}"
+
+    # 6.46 The access review (read-only: Graph and Log Analytics).
+    check "6.46 Access review reports the platform groups" \
+        expect_access_review "$law_guid" "$group_prefix"
 
     summary "Phase 6"
 }

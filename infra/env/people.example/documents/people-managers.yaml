@@ -1,0 +1,3 @@
+# Who may read the people-managers HR documents (group <prefix>people-managers).
+# Members: a user {id, name} or a team {team: <key of teams.yaml>}.
+members: []

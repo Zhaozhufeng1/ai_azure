@@ -158,12 +158,12 @@ Flow:
 1. **Sign in**: `instance.loginRedirect({ scopes: [api://igm-pilot-agents/agent_access] })`.
    No consent prompt: `agent_access` is an admin-consent scope, but Terraform pre-authorizes the
    frontend app for it (`azuread_application_pre_authorized.frontend_obo`). The agents app
-   requires assignment, so only users assigned to it get a token: the access configuration
-   (`infra/access/people.tf`, `chatbot_user`) gives every member of an agent user group
-   (`agent_user_group_members` in `infra/env/<stage>/members.tfvars`) the app role `User`. The
-   role grants nothing by itself (no API checks it; which specialists a user may reach is
-   decided by the agent user groups). Anyone else in the tenant is refused by Entra
-   (`AADSTS50105`).
+   does not require assignment (on Entra ID Free an app cannot be assigned to a group), so any
+   user in the tenant can sign in and get a token. APIM decides instead: its platform access
+   fragment (`igm-platform-access`) admits only users whose `groups` claim contains an agent user
+   group or an environment group (members in `infra/env/<stage>/people/`); anyone else gets 403
+   with a JSON `detail` ("You do not have access to the IGM assistant yet. ..."), which the
+   chatbot shows. Which specialists a user may reach is still decided by the agent user groups.
 2. **Token per call**: `useChatApi().getToken()` calls `acquireTokenSilent({ scopes, account:
    accounts[0] })` before the POST and again before every poll. MSAL returns the cached token or
    refreshes it silently, so a long wait does not outlive the token.
@@ -293,7 +293,8 @@ SPA's own requests do not trigger) would show as `[object Object]`.
 | --- | --- | --- | --- |
 | 400 | Supervisor POST: prompt blocked by Content Safety (nothing is queued) | `{"detail": {"error": "content_safety", "message": "...", "categories": {...}}}` | The Content Safety reason (`detail.message`) |
 | 401 | APIM `validate-jwt` (missing, expired or wrong-audience token), or the supervisor's own checks | APIM: `{"error": "Unauthorized", "requestId": "..."}`; supervisor: `{"detail": "..."}` | `Request failed: 401`, or the supervisor's `detail` |
-| 403 | APIM policy | `{"error": "Forbidden", ...}` | `Request failed: 403` |
+| 403 | APIM platform access gate (`igm-platform-access`): the user is in no agent user group and no environment group | `{"detail": "You do not have access to the IGM assistant yet. Ask the owner of your team, or the platform team, to add you to an agent user group."}` | That message |
+| 403 | Other APIM policy | `{"error": "Forbidden", ...}` | `Request failed: 403` |
 | 404 | `/supervisor` not routed (wrong origin, see [Troubleshooting](#troubleshooting)) | static-site `index.html` or APIM error | `Request failed: 404` |
 | 404 | Supervisor poll: no such task, or the task belongs to another user | `{"detail": "Task not found"}` | `Task not found` |
 | 429 | Supervisor per-user rate limit on the POST (`Retry-After: 60`) | `{"detail": "Rate limit exceeded. Please try again later."}` | That message |
@@ -401,8 +402,8 @@ Prerequisites:
 
 1. **`frontend/.env.local`** with the deployed values (see [Configuration](#configuration)).
 2. **`az login`** as a user with **Storage Blob Data Contributor** on `stigmpilotweb`. The
-   access configuration grants it to every operator in `operator_ids`
-   (`infra/env/<stage>/members.tfvars`; `azurerm_role_assignment.operator["frontend_blob:<id>"]`
+   access configuration grants it to every operator in
+   `infra/env/<stage>/people/operators.yaml` (`azurerm_role_assignment.operator["frontend_blob:<id>"]`
    in `infra/access/people.tf`, applied with `make access-plan` / `make access-apply`), and to the
    GitHub deploy identity (`deploy:frontend_blob`, see [GitHub Actions](#github-actions)); role
    assignments can take a few minutes to apply. Override the account with
@@ -497,12 +498,12 @@ production uses the static website.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `AADSTS50011` redirect URI mismatch on sign-in | Page origin not registered | Add it to `frontend_redirect_uris` in `infra/env/<stage>/stage.tfvars`, then `make tf-plan` and `make tf-apply` |
-| `AADSTS50105` on sign-in (user not assigned to the application) | The agents app requires assignment and the user is in no agent user group, so has no `User` role | Add the user to `agent_user_group_members` in `infra/env/<stage>/members.tfvars`, then `make access-plan` and `make access-apply` (the access configuration, `infra/access`; operators only), then sign in again |
+| The chatbot shows "You do not have access to the IGM assistant yet ..." (APIM 403) | APIM's platform access gate: the user is in no agent user group and no environment group (or in more than 200 groups, so the token has no `groups` claim), or signed in before being added | Add the user (`- id: <object ID>`, `name: <display name>`) to `infra/env/<stage>/people/agent-users/<agent>.yaml` in a pull request, merge, then `make access-plan` and `make access-apply` (the access configuration, `infra/access`; operators only), then sign in again |
 | `AADSTS65001` consent error | Frontend app not pre-authorized for `agent_access` (the scope needs admin consent otherwise) | Check `azuread_application_pre_authorized.frontend_obo` was applied |
 | Every chat request fails with `Request failed: 404` | Opened the static website URL, or `npm run preview`, which have no `/supervisor` route | Use the Front Door URL (or `npm run dev` locally) |
 | `Request failed: 401` | Token missing, expired, or for the wrong audience; or a stale build with old `VITE_*` values | Sign out and in; check `VITE_API_SCOPE` and rebuild |
 | Blank page or MSAL `invalid_request` | `VITE_AAD_TENANT_ID` / `VITE_AAD_CLIENT_ID` empty in the build | Fill `.env.local` (for the Docker image: `--build-arg`), rebuild, redeploy |
-| `make deploy-frontend`: "You do not have the required permissions" | No Storage Blob Data Contributor on `stigmpilotweb` | Add your object ID to `operator_ids` in `infra/env/<stage>/members.tfvars`, `make access-plan` and `make access-apply`, wait a few minutes |
+| `make deploy-frontend`: "You do not have the required permissions" | No Storage Blob Data Contributor on `stigmpilotweb` | Add yourself to `infra/env/<stage>/people/operators.yaml` in a pull request, merge, `make access-plan` and `make access-apply`, wait a few minutes |
 | Upload or Storage Explorer fails with `KeyBasedAuthenticationNotPermitted` | Account keys and SAS are disabled on every storage account | Use Entra: `--auth-mode login`, or sign Storage Explorer in with Entra |
 | Every answer is empty | An SPA build from before the asynchronous API: it expects the answer in the POST, which now returns `202` with empty `content` | Redeploy the current SPA (`make deploy-frontend`, or the `deploy.yml` workflow) |
 | "The request took too long to complete. Please try again." | The answer was not ready within the SPA's 6 minutes (or the supervisor's 600 s): the inbox worker is down or backed up, or the task message was lost | Check the supervisor logs for the task (`AppTraces`, "Task ... queued", "Task ... answered") and the `supervisor-inbox` subscription (active and dead-lettered messages); `IgmTurnTimeline("<X-Turn-Id>")` |

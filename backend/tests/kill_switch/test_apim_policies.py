@@ -67,5 +67,13 @@ def test_named_value_encoding_round_trips() -> None:
 
 
 def test_governance_policy_never_includes_the_fragment() -> None:
-    """The state must stay readable while everything is killed."""
-    assert "include-fragment" not in GOVERNANCE.read_text()
+    """The state must stay readable while everything is killed.
+
+    The only fragment it includes is the platform access gate (passed in by
+    Terraform as platform_access_fragment), never the kill switch one.
+    """
+    root = ET.parse(GOVERNANCE).getroot()
+    fragments = [f.get("fragment-id") for f in root.iter("include-fragment")]
+    assert fragments == ["${platform_access_fragment}"]
+    assert "igm-kill-switch" not in GOVERNANCE.read_text()
+    assert "kill_switch_fragment" not in GOVERNANCE.read_text()
