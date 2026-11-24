@@ -14,30 +14,23 @@ blocked rather than silently passed through unmoderated.
 
 from __future__ import annotations
 
-import asyncio
 from enum import Enum
 from typing import Any
 
 import httpx
 
+from .azure_auth import azure_token
 from .config import get_settings
 
 _COGNITIVE_SERVICES_SCOPE = "https://cognitiveservices.azure.com/.default"
-_credential: Any = None
 
 
 async def _auth_headers() -> dict[str, str]:
     s = get_settings()
     if s.content_safety_key:
         return {"Ocp-Apim-Subscription-Key": s.content_safety_key}
-    global _credential
-    if _credential is None:
-        # Sync credential (the aio variant needs aiohttp); reused for its token cache.
-        from azure.identity import DefaultAzureCredential
-
-        _credential = DefaultAzureCredential()
-    token = await asyncio.to_thread(_credential.get_token, _COGNITIVE_SERVICES_SCOPE)
-    return {"Authorization": f"Bearer {token.token}"}
+    # The process-wide credential and its token cache (azure_auth).
+    return {"Authorization": f"Bearer {await azure_token(_COGNITIVE_SERVICES_SCOPE)}"}
 
 
 def format_categories(categories: Any) -> str:

@@ -52,7 +52,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from azure.identity import DefaultAzureCredential
 from azure.servicebus import (
     NEXT_AVAILABLE_SESSION,
     ServiceBusMessage,
@@ -69,7 +68,7 @@ from opentelemetry.context import Context
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import SpanKind
 
-from . import eval_tracing
+from . import azure_auth, eval_tracing
 from .auth import TokenValidationError, verify_token
 from .config import get_settings
 from .delegation import DelegationDenied, authorize_delegation
@@ -224,37 +223,15 @@ def _trace_context(sb_message: Any) -> Context:
 # ---------------------------------------------------------------------------
 
 
-class _AsyncCredential:
-    """Async adapter over the sync DefaultAzureCredential.
-
-    The aio ServiceBusClient awaits credential.get_token(). The aio identity
-    credential needs aiohttp, which is not installed, so run the sync one
-    (and its token cache) in a worker thread instead.
-    """
-
-    def __init__(self) -> None:
-        self._credential = DefaultAzureCredential()
-
-    async def get_token(self, *scopes: str, **kwargs: Any) -> Any:
-        return await asyncio.to_thread(self._credential.get_token, *scopes, **kwargs)
-
-    async def close(self) -> None:
-        self._credential.close()
-
-    async def __aenter__(self) -> _AsyncCredential:
-        return self
-
-    async def __aexit__(self, *args: object) -> None:
-        await self.close()
-
-
 def _get_servicebus_client() -> ServiceBusClient:
     """Create a ServiceBusClient using managed identity or connection string."""
     settings = get_settings()
 
     # In production, use managed identity via the fully qualified namespace
     if settings.servicebus_fully_qualified_namespace:
-        credential = _AsyncCredential()
+        # Async view of the process-wide credential (azure_auth): the aio
+        # client awaits get_token(), and the token cache is shared.
+        credential = azure_auth.async_credential()
         # Strip protocol prefix if present (e.g. "sb://mynamespace.servicebus.windows.net")
         fqns = settings.servicebus_fully_qualified_namespace
         if fqns.startswith("sb://"):

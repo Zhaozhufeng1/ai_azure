@@ -45,6 +45,9 @@ locals {
   })
   # One Entra user group per specialist (modules/identity).
   agent_user_groups = { for name in local.specialists : name => local.registry[name].user_group }
+  # What each agent's managed identity may call (modules/identity grants
+  # exactly these): openai, mcp, content_safety.
+  agent_calls = { for name in local.agent_names : name => try(local.registry[name].calls, []) }
   # Image per agent container app (CD sets the variables).
   agent_images = {
     supervisor = var.supervisor_image
@@ -70,6 +73,10 @@ check "agent_registry" {
   assert {
     condition     = alltrue([for name in local.agent_names : contains(keys(local.agent_images), name)])
     error_message = "infra/agents.yaml: every supervisor/specialist needs an image in local.agent_images (infra/main.tf)."
+  }
+  assert {
+    condition     = alltrue([for name, a in local.registry : !can(a.calls) if a.kind == "tool"])
+    error_message = "infra/agents.yaml: a tool has no calls (its identity's roles are in modules/identity, scoped to what each tool reads)."
   }
 }
 
@@ -373,6 +380,7 @@ module "identity" {
   azure_ad_groups        = var.azure_ad_groups
   document_groups        = var.document_groups
   agent_user_groups      = local.agent_user_groups
+  agent_calls            = local.agent_calls
   group_name_prefix      = var.group_name_prefix
   preauthorize_azure_cli = var.preauthorize_azure_cli
   # Members, user assignments and the GitHub identities: infra/access.

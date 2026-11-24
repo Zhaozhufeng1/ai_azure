@@ -29,8 +29,8 @@ from azure.ai.agents.models import (
     ListSortOrder,
     ThreadMessageOptions,
 )
-from azure.identity.aio import DefaultAzureCredential
 from igm_kill_switch import enforce
+from igm_shared.azure_auth import async_credential
 from igm_shared.config import get_settings
 from igm_shared.telemetry import security_event
 
@@ -156,10 +156,11 @@ async def run(arguments: dict[str, Any], caller_oid: str = "") -> dict[str, Any]
     # Kill switch: the model the web search agent runs on.
     await enforce("mcp.web_search", model=s.web_search_agent_model)
 
-    async with (
-        DefaultAzureCredential() as credential,
-        AgentsClient(endpoint=s.foundry_project_endpoint, credential=credential) as client,
-    ):
+    # The process-wide credential (azure_auth), not one per search: a new
+    # credential has an empty token cache, so every search fetched a token.
+    async with AgentsClient(
+        endpoint=s.foundry_project_endpoint, credential=async_credential()
+    ) as client:
         found = await _search(client, query)
 
     return found

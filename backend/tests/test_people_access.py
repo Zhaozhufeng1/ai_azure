@@ -342,3 +342,86 @@ class TestAccessReview:
         group = ar.Group(id="g", name="igm-pilot-x", owners=[{"id": "o", "name": "O"}], users=[odd])
         review = ar.build_review([group], {}, prefix="igm-pilot-", days=30, now=NOW)
         assert "A \\| B" in ar.render_markdown(review)
+
+
+class FakeGraph:
+    """Answers az rest calls: POST /$batch and GET next pages, recording each call."""
+
+    def __init__(self, throttle_once: set[str] | None = None, pages: int = 1) -> None:
+        self.calls: list[tuple[str, int]] = []
+        self.throttle_once = set(throttle_once or ())
+        self.pages = pages
+
+    def __call__(self, *args: str) -> Any:
+        opts = dict(zip(args[::2], args[1::2], strict=False))
+        if opts["--method"] == "get":
+            self.calls.append(("get", 1))
+            return {"value": [{"id": "next-page-item"}]}
+        requests = json.loads(opts["--body"])["requests"]
+        self.calls.append(("batch", len(requests)))
+        responses = []
+        for r in requests:
+            if r["url"] in self.throttle_once:
+                self.throttle_once.discard(r["url"])
+                responses.append({"id": r["id"], "status": 429, "headers": {"Retry-After": "3"}})
+                continue
+            body: dict[str, Any] = {"value": [{"id": r["url"]}]}
+            if self.pages > 1:
+                body["@odata.nextLink"] = "https://graph.microsoft.com/v1.0/next"
+            responses.append({"id": r["id"], "status": 200, "body": body})
+        return {"responses": responses}
+
+
+class TestGraphBatching:
+    """Deploy-time Graph calls: 20 requests per $batch, throttled ones retried."""
+
+    def test_requests_go_twenty_per_batch(self) -> None:
+        graph = FakeGraph()
+        urls = {f"k{i}": f"/groups/{i}/owners" for i in range(45)}
+        found = ar.graph_batch(urls, rest=graph, sleep=lambda _: None)
+        assert graph.calls == [("batch", 20), ("batch", 20), ("batch", 5)]
+        assert found["k7"] == [{"id": "/groups/7/owners"}]
+
+    def test_throttled_requests_are_retried_after_retry_after(self) -> None:
+        graph = FakeGraph(throttle_once={"/groups/2/owners"})
+        waits: list[float] = []
+        found = ar.graph_batch(
+            {f"k{i}": f"/groups/{i}/owners" for i in range(3)}, rest=graph, sleep=waits.append
+        )
+        assert graph.calls == [("batch", 3), ("batch", 1)]
+        assert waits == [3.0]
+        assert set(found) == {"k0", "k1", "k2"}
+
+    def test_next_pages_are_followed(self) -> None:
+        graph = FakeGraph(pages=2)
+        found = ar.graph_batch({"k": "/groups/1/members"}, rest=graph, sleep=lambda _: None)
+        assert found["k"] == [{"id": "/groups/1/members"}, {"id": "next-page-item"}]
+
+    def test_a_failed_request_raises(self) -> None:
+        def rest(*_: str) -> Any:
+            return {
+                "responses": [
+                    {"id": "0", "status": 403, "body": {"error": {"message": "Forbidden"}}}
+                ]
+            }
+
+        with pytest.raises(RuntimeError, match="Forbidden"):
+            ar.graph_batch({"k": "/groups/1/owners"}, rest=rest, sleep=lambda _: None)
+
+    def test_fetch_groups_batches_three_requests_per_group(self) -> None:
+        class Groups(FakeGraph):
+            def __call__(self, *args: str) -> Any:
+                opts = dict(zip(args[::2], args[1::2], strict=False))
+                if opts["--method"] == "get":
+                    self.calls.append(("list", 1))
+                    return {
+                        "value": [
+                            {"id": f"g{i}", "displayName": f"igm-pilot-{i}"} for i in range(7)
+                        ]
+                    }
+                return super().__call__(*args)
+
+        graph = Groups()
+        groups = ar.fetch_groups("igm-pilot-", rest=graph)
+        assert len(groups) == 7
+        assert graph.calls == [("list", 1), ("batch", 20), ("batch", 1)]  # not 1 + 21 calls

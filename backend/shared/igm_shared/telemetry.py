@@ -165,9 +165,10 @@ def setup_telemetry(
     if app_insights_connection_string:
         cs = app_insights_connection_string
         if credential is None:
-            from azure.identity import DefaultAzureCredential
+            # The process-wide credential (azure_auth): one token cache.
+            from .azure_auth import credential as shared_credential
 
-            credential = DefaultAzureCredential()
+            credential = shared_credential()
         provider.add_span_processor(
             BatchSpanProcessor(
                 eval_tracing.without_content(

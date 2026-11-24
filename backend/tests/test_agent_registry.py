@@ -448,3 +448,56 @@ class TestApiCenterCatalog:
         assert 'source = "./modules/api_center"' in main_tf
         assert "agents                = local.registry" in main_tf
         assert '"${module.apim.gateway_url}/governance/agents"' in main_tf
+
+
+CALLS = ("openai", "mcp", "content_safety")
+IDENTITY_TF = REPO / "infra" / "modules" / "identity" / "main.tf"
+
+
+class TestAgentCalls:
+    """calls: what each agent's identity may call (modules/identity grants exactly these)."""
+
+    def test_every_agent_declares_known_calls(self) -> None:
+        for name, entry in _load().items():
+            if entry["kind"] == "tool":
+                assert "calls" not in entry, f"{name}: a tool has no calls"
+                continue
+            calls = entry.get("calls")
+            assert isinstance(calls, list) and calls, f"{name}: calls must list what it uses"
+            assert set(calls) <= set(CALLS), f"{name}: unknown calls {set(calls) - set(CALLS)}"
+            assert len(calls) == len(set(calls)), f"{name}: a call is listed twice"
+
+    def test_at_most_20_agents_call_mcp(self) -> None:
+        """One federated credential each on the agents app; Entra allows 20."""
+        assert sum("mcp" in e.get("calls", []) for e in _load().values()) <= 20
+
+    def test_the_code_uses_what_it_declares(self) -> None:
+        """Every agent runs on the LLM, moderates, and reaches MCP through OBO today."""
+        for name, entry in _load().items():
+            if entry["kind"] != "tool":
+                assert set(entry["calls"]) == set(CALLS), name
+
+    def test_terraform_grants_only_declared_calls(self) -> None:
+        identity = IDENTITY_TF.read_text()
+        for resource, call in (
+            ('"azuread_app_role_assignment" "agent_role"', "openai"),
+            ('"azuread_application_federated_identity_credential" "agent_obo"', "mcp"),
+            ('"azurerm_role_assignment" "agent_content_safety"', "content_safety"),
+        ):
+            block = identity[identity.index(resource) :]
+            block = block[: block.index("\n}\n")]
+            assert f'contains(lookup(var.agent_calls, k, []), "{call}")' in block, resource
+        validation = identity[identity.index('variable "agent_calls"') :]
+        for call in CALLS:
+            assert f'"{call}"' in validation[: validation.index("\n}\n")]
+
+    def test_every_agent_reads_the_kill_switch(self) -> None:
+        identity = IDENTITY_TF.read_text()
+        block = identity[
+            identity.index('"azuread_app_role_assignment" "agent_kill_switch_reader"') :
+        ]
+        assert "for_each = var.agent_principal_ids" in block[: block.index("\n}\n")]
+
+    def test_root_passes_the_calls(self) -> None:
+        main_tf = (REPO / "infra" / "main.tf").read_text()
+        assert "agent_calls            = local.agent_calls" in main_tf

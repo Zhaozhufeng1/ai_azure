@@ -3,6 +3,23 @@ variable "location" { type = string }
 variable "resource_group_name" { type = string }
 variable "tags" { type = map(string) }
 variable "agent_principal_ids" { type = map(string) }
+
+# Agent -> what its managed identity may call (infra/agents.yaml, calls).
+# Granted exactly: an agent that does not list a service gets no role on it.
+variable "agent_calls" {
+  type = map(list(string))
+
+  validation {
+    condition     = alltrue(flatten([for calls in values(var.agent_calls) : [for c in calls : contains(["openai", "mcp", "content_safety"], c)]]))
+    error_message = "agents.yaml calls: each entry must be openai, mcp or content_safety."
+  }
+  validation {
+    # One federated credential per agent that calls MCP, on the agents app:
+    # Entra allows 20 per app registration.
+    condition     = length([for calls in values(var.agent_calls) : 1 if contains(calls, "mcp")]) <= 20
+    error_message = "agents.yaml calls: at most 20 agents may call mcp (20 federated credentials per app registration)."
+  }
+}
 variable "mcp_principal_id" { type = string }
 # The memory job's managed identity (container_apps module).
 variable "memory_job_principal_id" { type = string }
@@ -130,8 +147,9 @@ resource "azuread_application_app_role" "agent" {
   }
 }
 
+# Only the agents whose calls list openai (infra/agents.yaml).
 resource "azuread_app_role_assignment" "agent_role" {
-  for_each = var.agent_principal_ids
+  for_each = { for k, id in var.agent_principal_ids : k => id if contains(lookup(var.agent_calls, k, []), "openai") }
 
   app_role_id         = azuread_application_app_role.agent.role_id
   principal_object_id = each.value
@@ -143,10 +161,11 @@ moved {
   to   = azuread_app_role_assignment.agent_role
 }
 
-# The MCP server polls the kill switch with a token for the agents app. APIM's
+# Every service polls the kill switch with a token for the agents app. APIM's
 # platform access gate (root apim_platform_access.tf) admits an app token only
-# with an app role, so MCP gets this one: it reads the kill switch, and
-# without Agent /openai answers 403.
+# with an app role, so each gets this one: it reads the kill switch, and
+# without Agent /openai answers 403. The agents hold it whatever their calls
+# list (they fail closed without the state); MCP and the kill-switch job too.
 resource "azuread_application_app_role" "kill_switch_reader" {
   application_id       = azuread_application_registration.agents.id
   role_id              = uuid()
@@ -158,6 +177,14 @@ resource "azuread_application_app_role" "kill_switch_reader" {
   lifecycle {
     ignore_changes = [role_id]
   }
+}
+
+resource "azuread_app_role_assignment" "agent_kill_switch_reader" {
+  for_each = var.agent_principal_ids
+
+  app_role_id         = azuread_application_app_role.kill_switch_reader.role_id
+  principal_object_id = each.value
+  resource_object_id  = azuread_service_principal.agents.object_id
 }
 
 resource "azuread_app_role_assignment" "mcp_kill_switch_reader" {
@@ -288,9 +315,10 @@ resource "azuread_application_pre_authorized" "agents_mcp" {
 # Federated identity credentials: agent managed identities sign in as the agents
 # app (OBO client) without a secret. The supervisor exchanges the user token for
 # an MCP token before publishing a bus task; the specialists still do OBO on
-# their HTTP A2A endpoints.
+# their HTTP A2A endpoints. Only the agents whose calls list mcp
+# (infra/agents.yaml); at most 20 (validated on agent_calls).
 resource "azuread_application_federated_identity_credential" "agent_obo" {
-  for_each = var.agent_principal_ids
+  for_each = { for k, id in var.agent_principal_ids : k => id if contains(lookup(var.agent_calls, k, []), "mcp") }
 
   application_id = azuread_application_registration.agents.id
   display_name   = "${var.name_prefix}-${each.key}-mi"
@@ -464,9 +492,10 @@ resource "azuread_app_role_assignment" "doc_ingest_agent_role" {
   resource_object_id  = azuread_service_principal.agents.object_id
 }
 
-# Agent + MCP managed identities -> Content Safety (keyless moderation calls)
+# Agent + MCP managed identities -> Content Safety (keyless moderation calls).
+# Only the agents whose calls list content_safety (infra/agents.yaml).
 resource "azurerm_role_assignment" "agent_content_safety" {
-  for_each             = var.agent_principal_ids
+  for_each             = { for k, id in var.agent_principal_ids : k => id if contains(lookup(var.agent_calls, k, []), "content_safety") }
   scope                = var.content_safety_id
   role_definition_name = "Cognitive Services User"
   principal_id         = each.value

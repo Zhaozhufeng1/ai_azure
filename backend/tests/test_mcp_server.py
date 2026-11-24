@@ -665,10 +665,9 @@ class TestWebSearchTool:
 
         client.__aenter__.return_value = client
         credential = AsyncMock()
-        credential.__aenter__.return_value = credential
         with (
             patch.object(web_search, "AgentsClient", return_value=client),
-            patch.object(web_search, "DefaultAzureCredential", return_value=credential),
+            patch.object(web_search, "async_credential", return_value=credential),
         ):
             return await web_search.run({"query": "latest JWST discoveries"})
 
