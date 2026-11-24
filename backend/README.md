@@ -564,7 +564,8 @@ or a context over the destination's maximum → the message unchanged (general).
 `update_summaries(oid, conversation_id, agents)` refreshes `s|<conversation>|<agent>` from that
 agent's replies only (so it has exactly their labels): up to 1,500 characters kept verbatim, else
 summarized by the chat model and moderated (unsafe → not kept). Run by the inbox worker after the
-task is marked completed; never raises.
+task is marked completed; never raises. With `CONTEXT_SHORT_MEMORY_TOKENS=0` (the default)
+`load` reads no summaries and `update_summaries` writes none.
 
 The rule (`labels.may_receive(piece, destination, caller_groups)`): the caller is currently in
 every group of the piece; the piece is within the destination's maximum (external egress: general
@@ -1215,7 +1216,7 @@ Read by `igm_shared.config.Settings` unless noted. "Azure" lists where Terraform
 | `AGENT_LABEL_POLICY` | hr confidential/restricted, group hr, internal; research general/general, group research, external | Each agent's label policy, built by Terraform from the `labels` of `infra/agents.yaml`. JSON: agent → `{"default", "max", "group", "accepts", "egress"}`: sensitivity of its replies (`max` also when it did not report its documents, and the most it may receive as context), its agent group, the groups whose non-general pieces it accepts, `internal`/`external` (external receives general pieces only). Missing agent or field fails closed: confidential/restricted, accepts only its own group, external. | supervisor |
 | `SHORT_TERM_DAYS` | `10` | Short-term context: conversations whose last turn is this recent. | supervisor |
 | `CONTEXT_CURRENT_TURNS` | `10` | Turns of the current conversation used as context: the last N, whole (a question and its agents' replies, however long); `0` = none. | supervisor |
-| `CONTEXT_SHORT_MEMORY_TOKENS` | `1000` | Budget (about 4 characters per token) for the summaries of the user's other recent conversations, newest first. | supervisor |
+| `CONTEXT_SHORT_MEMORY_TOKENS` | `0` (off) | Short-term memory: budget (about 4 characters per token) for the summaries of the user's other recent conversations, newest first. `0` = off: summaries are neither read nor written (`update_summaries` does nothing), and memory items of the user's other recent conversations are not skipped. | supervisor (Terraform `context_short_memory_tokens`, default `0`) |
 | `SEARCH_ENDPOINT` (supervisor, memory job) / `MEMORY_INDEX_NAME` | empty / empty (no default) | Long-term memory index through the `/search` facade. Empty endpoint = in-process memory (tests); endpoint without a name = memory unavailable (fails closed; the job builds nothing and exits 1). | supervisor and memory job: `{gw}/search` / `var.memory_index_name` |
 | `MEMORY_CANDIDATES` / `MEMORY_ITEMS` / `CONTEXT_LONG_MEMORY_TOKENS` / `MEMORY_HALF_LIFE_DAYS` | `20` / `5` / `800` / `30` | Memory: search candidates per turn; items and budget per destination; time-decay half-life (days). | supervisor |
 | `OUTBOUND_TERMS_SECRET` | empty | MCP outbound check: Key Vault secret with the restricted-term list (JSON list). Empty = no term list. | MCP (Terraform `outbound_terms_secret`) |

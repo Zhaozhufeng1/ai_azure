@@ -50,6 +50,8 @@ CARD = AgentCard(
 
 @pytest.fixture(autouse=True)
 def _env(clean_env: None) -> Any:  # noqa: ARG001
+    # Short-term memory is off by default (0); on here, as "never used twice" needs it.
+    os.environ["CONTEXT_SHORT_MEMORY_TOKENS"] = "1000"
     os.environ["DOCUMENT_GROUP_SENSITIVITY"] = f'{{"{HR_ADMINS}": "restricted"}}'
     os.environ["AGENT_LABEL_POLICY"] = (
         '{"hr": {"default": "confidential", "max": "restricted", "group": "hr",'
@@ -303,6 +305,30 @@ class TestRetrieval:
         self._setup()
         loaded = self._loaded("analyst salaries", conv="old")  # continuing it
         assert loaded.memories == []
+
+    def _continue_old(self) -> None:
+        """The user continued "old" today: it is short-term again, with summaries."""
+        now = time.time()
+        _turn(ALICE, "old", "More?", [_reply("research", "Still rising.", [])], now)
+        asyncio.run(context.update_summaries(ALICE, "old", ["research"], now=now))
+
+    def test_continued_other_conversation_gives_its_summary_not_its_memory(self) -> None:
+        self._setup()
+        self._continue_old()
+        loaded = self._loaded("analyst salaries")
+        assert loaded.memories == [] and loaded.others
+
+    def test_short_term_off_continued_other_conversation_keeps_its_memory(self) -> None:
+        """No summary stands in for it, so its memory items are used."""
+        self._setup()
+        self._continue_old()
+        os.environ["CONTEXT_SHORT_MEMORY_TOKENS"] = "0"
+        from igm_shared.config import get_settings
+
+        get_settings.cache_clear()
+        loaded = self._loaded("analyst salaries")
+        assert loaded.others == []
+        assert FALCON in [p.text for p in loaded.memories]
 
     def test_newer_items_win_at_equal_relevance(self) -> None:
         now = time.time()
