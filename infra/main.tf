@@ -148,7 +148,6 @@ module "network" {
   key_vault_id        = module.core.key_vault_id
   storage_docs_id     = module.core.storage_docs_id
   acr_id              = module.core.acr_id
-  log_analytics_id    = module.core.log_analytics_id
 }
 
 module "messaging" {
@@ -359,7 +358,6 @@ module "identity" {
     var.outbound_terms_secret != "" ? [var.outbound_terms_secret] : [],
   )
   storage_docs_id                = module.core.storage_docs_id
-  frontend_storage_id            = module.core.frontend_storage_id
   acr_id                         = module.core.acr_id
   servicebus_topic_id            = module.messaging.servicebus_topic_id
   servicebus_subscription_ids    = module.messaging.servicebus_subscription_ids
@@ -369,7 +367,6 @@ module "identity" {
   conversation_table_name        = module.core.conversation_table_name
   feedback_table_name            = module.core.feedback_table_name
   feedback_container_name        = module.core.feedback_container_name
-  apim_gateway_url               = module.apim.gateway_url
   apim_principal_id              = module.apim.apim_principal_id
   frontend_redirect_uris         = var.frontend_redirect_uris
   frontend_public_urls = [
@@ -393,7 +390,6 @@ module "cost" {
   source                = "./modules/cost"
   name_prefix           = local.name_prefix
   resource_group_id     = data.azurerm_resource_group.rg.id
-  subscription_id       = var.subscription_id
   contact_emails        = var.cost_alert_emails
   monthly_budget_amount = var.monthly_budget_amount
 }

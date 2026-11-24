@@ -59,6 +59,9 @@ llm_token_budget_per_hour = 500000
 search_index_name = "hr-docs"
 # Users' long-term memory (no default). Create it before the apply that
 # grants the supervisor's and the memory job's roles: make memory-index MEMORY_INDEX_NAME=<name>.
+# New stage: make tf-plan TF_TARGET=module.search && make tf-apply first (the
+# search service only), then make doc-index and make memory-index, then the
+# full plan (infra/README.md, Access configuration).
 memory_index_name = "user-lt-memory"
 # Long-term memory job: one build per run (cron, UTC).
 memory_job_schedule = "30 2 * * *"

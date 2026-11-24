@@ -38,7 +38,6 @@ variable "key_vault_id" { type = string }
 # Secrets named in KEY_VAULT_SECRET_POLICY: the only ones MCP may read.
 variable "key_vault_secret_names" { type = list(string) }
 variable "storage_docs_id" { type = string }
-variable "frontend_storage_id" { type = string }
 variable "acr_id" { type = string }
 variable "servicebus_topic_id" { type = string }
 variable "servicebus_subscription_ids" { type = map(string) }
@@ -50,7 +49,6 @@ variable "task_table_name" { type = string }
 variable "conversation_table_name" { type = string }
 variable "feedback_table_name" { type = string }
 variable "feedback_container_name" { type = string }
-variable "apim_gateway_url" { type = string }
 variable "apim_principal_id" { type = string }
 variable "frontend_redirect_uris" { type = list(string) }
 # Deployed frontend origins (Front Door, static site), added as SPA redirect URIs.
@@ -314,9 +312,10 @@ resource "azuread_application_pre_authorized" "agents_mcp" {
 
 # Federated identity credentials: agent managed identities sign in as the agents
 # app (OBO client) without a secret. The supervisor exchanges the user token for
-# an MCP token before publishing a bus task; the specialists still do OBO on
-# their HTTP A2A endpoints. Only the agents whose calls list mcp
-# (infra/agents.yaml); at most 20 (validated on agent_calls).
+# an MCP token before publishing a bus task; the specialists use that token
+# as is (no HTTP task endpoint, no exchange of their own). Only the agents
+# whose calls list mcp (infra/agents.yaml; today the supervisor); at most 20
+# (validated on agent_calls).
 resource "azuread_application_federated_identity_credential" "agent_obo" {
   for_each = { for k, id in var.agent_principal_ids : k => id if contains(lookup(var.agent_calls, k, []), "mcp") }
 
@@ -492,8 +491,9 @@ resource "azuread_app_role_assignment" "doc_ingest_agent_role" {
   resource_object_id  = azuread_service_principal.agents.object_id
 }
 
-# Agent + MCP managed identities -> Content Safety (keyless moderation calls).
-# Only the agents whose calls list content_safety (infra/agents.yaml).
+# Agent managed identities -> Content Safety (keyless moderation calls).
+# Only the agents whose calls list content_safety (infra/agents.yaml; today
+# the supervisor). MCP's own role is mcp_content_safety.
 resource "azurerm_role_assignment" "agent_content_safety" {
   for_each             = { for k, id in var.agent_principal_ids : k => id if contains(lookup(var.agent_calls, k, []), "content_safety") }
   scope                = var.content_safety_id

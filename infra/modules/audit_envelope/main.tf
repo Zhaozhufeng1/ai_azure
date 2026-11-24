@@ -2,9 +2,10 @@
 #
 #   - Custom table IgmTurnEnvelope_CL (Sentinel reads it in place: same workspace).
 #   - Data collection endpoint + rule: the curator's Logs Ingestion API target.
-#   - Workspace functions: IgmTurnEnvelopes(start, end) (assembly; the curator
-#     runs it), IgmTurnEnvelope (stored envelopes, deduplicated) and
-#     IgmTurnTimeline(turn_id) (live drill-down, no lag).
+#   - Workspace functions (four): IgmTurnEnvelopes(start, end) (assembly; the
+#     curator runs it), IgmTurnEnvelope (stored envelopes, deduplicated),
+#     IgmTurnTimeline(turn_id) (live drill-down, no lag) and IgmRecentTurns
+#     (the latest turns, with their Phoenix trace links); plus a hunting query.
 #   - Scheduled Container Apps job running backend/audit_envelope/curator, with its own
 #     managed identity: Log Analytics Reader (query), Monitoring Metrics
 #     Publisher on the rule (ingest), AcrPull, and for rated turns (it copies
@@ -129,7 +130,7 @@ locals {
     { name = "TurnId", type = "string", description = "Conversation turn ID (X-Turn-Id)" },
     { name = "ConversationId", type = "string", description = "Conversation ID (X-Conversation-Id), empty if the client sent none" },
     { name = "TraceId", type = "string", description = "W3C trace ID: OperationId in App Insights tables" },
-    { name = "TaskId", type = "string", description = "A2A task ID sent by the client" },
+    { name = "TaskId", type = "string", description = "Server task ID the client polls (from turn_completed); empty for turns that ended in the POST" },
     { name = "CallerOid", type = "string", description = "Entra object ID of the user (from the validated token)" },
     { name = "ClientIp", type = "string", description = "Caller IP (first X-Forwarded-For hop)" },
     { name = "EntryAgent", type = "string", description = "Agent that served the turn (supervisor)" },

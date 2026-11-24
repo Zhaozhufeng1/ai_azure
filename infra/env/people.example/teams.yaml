@@ -1,5 +1,6 @@
-# Team groups: igm-pilot-team-<key>. Their owners add and remove members
-# themselves (Azure portal or https://myaccount.microsoft.com/groups), with no
+# Team groups: <group_name_prefix>team-<key> (igm-pilot-team-<key> by
+# default). Their owners add and remove members themselves (Azure portal or
+# https://myaccount.microsoft.com/groups), with no
 # pull request. Put a team into a platform group by listing {team: <key>} in
 # that group's file, e.g. agent-users/hr.yaml. Owners: users {id, name}; the
 # operators are added as owners too.

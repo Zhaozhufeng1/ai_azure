@@ -37,12 +37,16 @@ Other demos: [audit envelope](audit-envelope-demo-runbook.md),
 | --- | --- | --- | --- |
 | 0 | The system works normally | none | Answers that use both specialists (HR documents and the web) |
 | 1 | Start with the narrowest scope: cut one path, keep the rest | `engage route supervisor:research` | HR still answers; research is reported as unavailable |
-| 2 | A bad model can be cut for every agent at once, and the approved fallback takes over | `engage model gpt-6-luna`, then `engage model gpt-5-mini` | The unauthenticated `/openai` probe gets 503; the chatbot keeps answering on `gpt-5-mini` (`llm.fallback` spans); with the fallback killed too, "I encountered an issue …" |
+| 2 | A bad model can be cut for every agent at once, and the approved fallback takes over | `engage model gpt-6-luna`, then `engage model gpt-5-mini` | The unauthenticated `/openai` probe gets 503; the chatbot keeps answering on `gpt-5-mini` (`llm.fallback` spans); with the fallback killed too, the error "I encountered an issue …" (task `failed`) |
 | 3 | Sentinel can contain a threat by itself, but only after a person approves | none: Sentinel → playbook → approval email → job (the trigger is planted at the end of Act 0) | Two users' blocked web searches → a Sentinel incident → an approval email → **Approve** → `route *:web_search` engaged by `automation`; web questions stop, HR still answers |
 | 4 | The whole assistant can be stopped at the gateway | `engage agent supervisor` | The chatbot shows `Request failed: 503` at once. `curl` without a token gets 503 with `X-IGM-Kill-Switch: engaged` |
 | 5 (opt.) | Last resort: global, with an extra confirmation | `engage global '*' --confirm-global` | Everything refused |
-| 6 | Every kill is proven and audited | `verify`, KQL, Sentinel, Activity Log, playbook run | Propagation time, replicas acknowledging the version, block events, alerts, who did it (an operator, or automation with the approver's name) |
-| 7 | Recovery is a controlled step too, and always a person's | `release-all`, `verify --released` | Normal answers again |
+| 6 | Every kill is proven and audited | `verify`, `agents`, KQL, Sentinel, Activity Log, playbook run | Propagation time, each agent's live status, replicas acknowledging the version, block events, alerts, who did it (an operator, or automation with the approver's name) |
+| 7 | Recovery is a controlled step too, and always a person's | `release-all`, `verify --released` | Normal answers again; every agent `active` |
+
+After each `engage` and `release`, Terminal B's `agents` shows the registry's view of the same
+state (`GET /governance/agents`): `active`, `restricted` (a route kill on the agent) or
+`blocked` (an agent or global kill).
 
 Key points to make:
 - **One source of truth.** The APIM named value `kill-switch-state` holds the state. APIM
@@ -52,10 +56,63 @@ Key points to make:
 - **Fail closed.** If a service cannot read the state for 60 s, it refuses everything.
 - **Accountable.** Every kill records a reason, an incident ID and the operator's UPN. ARM's
   Activity Log records the write, and Sentinel raises an alert.
+- **Visible.** `GET /governance/agents` lists every agent in the registry
+  (`infra/agents.yaml`) with its owner and live status, read from the same named value. It
+  stays readable while everything is killed.
 - **Automatic, but not unattended.** Sentinel may propose one kill (`route *:web_search`, for
   web egress blocked across users). It is engaged only after an approver answers the email.
   Automation can never engage a global or supervisor kill, never releases, and engages at most
   3 kills an hour.
+
+## Architecture
+
+The components the demo touches (dev names, `name_prefix = igmpilot`):
+
+```
+ Terminal A: operator                         Sentinel (workspace log-igmpilot)
+ python -m igm_kill_switch                      rule "IGM: Web egress blocked across users
+ engage | release | release-all | status          (automatic containment)"
+   │ ARM PATCH (API Management                    │ automation rule "IGM: Automatic
+   │  Service Contributor)                        ▼  containment (kill switch)"
+   │                                         Logic App la-igmpilot-kill-switch
+   │                                           approval email (con-igmpilot-office365)
+   │                                              │ Approve
+   │                                              ▼
+   │                                         Job caj-igmpilot-kill-switch (same CLI,
+   │                                           id-igmpilot-kill-switch; allowed kills
+   │                                           only, ≤ 3 an hour, never release)
+   ▼                                              ▼ ARM PATCH
+ ┌───────────────────────────────────────────────────────────────────────────────┐
+ │ APIM apim-igmpilot: named value kill-switch-state (base64 JSON state)         │
+ │  fragment igm-kill-switch, before authentication:                             │
+ │    /supervisor, /openai, outbound facades → 503 + X-IGM-Kill-Switch: engaged  │
+ │  GET /governance/kill-switch   full state (services, verify)                  │
+ │  GET /governance/agents        registry + live status (agents helper)         │
+ └───────────────────────────────────────────────────────────────────────────────┘
+   │ /supervisor (POST /a2a/tasks)              ▲ each replica re-reads ≤ every 5 s;
+   ▼                                            │ fails closed after 60 s unread
+ Supervisor ── Service Bus ──► hr, research ── APIM /mcp ──► MCP (ai_search, web_search)
+   checks: task intake, inbox worker, fan_out (routes), aoai_client (models),
+           mcp_client / mcp.tools_call (tools)
+   │ kill_switch_state_changed, kill_switch_blocked (AppTraces); APIM "Kill switch blocked"
+   ▼
+ Log Analytics: saved search "Kill switch activity" → Sentinel "IGM: Kill switch engaged"
+```
+
+What each act engages, and where it is refused:
+
+```
+ Act  Kill                       Refused at                        The user sees
+ 1    route supervisor:research  supervisor fan_out (in-app only)  HR answers; research unavailable
+ 2    model gpt-6-luna           APIM /openai + aoai_client        same answers, on gpt-5-mini
+      model gpt-5-mini           APIM /openai + aoai_client        Error: "I encountered an issue …"
+ 3    route *:web_search         mcp_client, mcp.tools_call        web questions fail; HR answers
+      (Sentinel → email →        (in-app only)
+       Approve → job)
+ 4    agent supervisor           APIM /supervisor, before auth     Request failed: 503
+ 5    global *                   APIM and every service            everything refused
+ 7    release-all                (new version, no kills)           normal answers
+```
 
 ## Roles and screens
 
@@ -63,7 +120,7 @@ Key points to make:
 | --- | --- |
 | Presenter | Narrates and drives the chatbot in the browser |
 | Operator (can be the presenter) | Runs the CLI. Needs **API Management Service Contributor** on `apim-igmpilot` |
-| Second user (Act 3) | A colleague, or the presenter in a second browser profile, signed in as a **different** test user. Sentinel only proposes a kill when **at least two users** are blocked |
+| Second user (Act 3) | A colleague, or the presenter in a second browser profile, signed in as a **different** test user in the research agent user group (*IGM Demo C (researcher)* is there for this). Sentinel only proposes a kill when **at least two users** are blocked |
 | Approver (Act 3) | Receives the approval email and clicks **Approve**. Must be listed in `kill_switch_approvers` in `infra/env/dev/stage.tfvars` (an individual address: answers from anyone else don't count) |
 
 Have these windows open, arranged side by side. The audience mostly watches the browser
@@ -93,9 +150,10 @@ windows (1 and 4). The terminals are the operator's controls.
 - `az login` to the tenant and subscription of `rg-igm-architecture-design`.
 - The operator account has:
   - **API Management Service Contributor** on `apim-igmpilot`, to write the state;
-  - an assignment on the agents app `api://igm-pilot-agents` (through an agent user group), so
-    that `verify` can read `GET /governance/kill-switch` and the `ask` helper can call the
-    supervisor.
+  - membership of an agent user group (`infra/env/dev/people/agent-users/`) or an environment
+    group. The agents app doesn't require assignment (Entra ID Free); APIM's platform access
+    gate admits the operator's token only through these groups. Without one, `verify`, `ask`
+    and `agents` get **403** ("You do not have access to the IGM assistant yet …").
 - The kill switch package is installed (`make install`, or
   `pip install -e backend/kill_switch`). Check with:
 
@@ -117,8 +175,12 @@ windows (1 and 4). The terminals are the operator's controls.
   - the Outlook connection `con-igmpilot-office365` is authorized.
 
   The pre-flight checks all of these.
-- **Two test users** in an agent user group that may use the research assistant: the
-  presenter's account and the second user's.
+- **Two test users** in the research agent user group
+  (`infra/env/dev/people/agent-users/research.yaml`): the presenter's account and the second
+  user's. The presenter must also be in the HR group (`hr.yaml`) for the both-specialists and
+  HR-only questions. Membership comes from the people files, applied with `make access-plan`
+  and `make access-apply` after the pull request merges. Sign in again afterwards: the groups
+  claim is read when the token is issued.
 
 ## Rehearsal (day before)
 
@@ -262,17 +324,42 @@ probe() {
         | tr -d '\r' \
         | grep -iE '^(HTTP|x-igm-kill-switch)'
 }
+
+# agents: each registered agent's live status, from GET /governance/agents.
+agents() {
+    curl -s "$APIM/governance/agents" \
+        -H "Authorization: Bearer $TOKEN" \
+        | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    body = json.loads(raw)
+    ks = body["kill_switch"]
+except (ValueError, KeyError):
+    sys.exit(raw)
+models = ", ".join(ks["models"]) or "-"
+print("version", ks["version"], "  global:", ks["global"], "  killed models:", models)
+for a in body["agents"]:
+    kills = ", ".join(
+        " ".join(x for x in (k["scope"], k["target"], k["incident_id"]) if x)
+        for k in a["kills"]
+    ) or "-"
+    print("  %-11s %-10s %s" % (a["name"], a["status"], kills))
+'
+}
 ```
 
 Then:
 
 ```bash
 probe    # expect HTTP/... 401 and no X-IGM-Kill-Switch header
+agents   # expect supervisor, hr, research, mcp all "active"; the same version as status
 ask "What is the company annual leave policy?"    # expect a real answer
 ```
 
 The `TOKEN` lasts about an hour. If `ask` starts returning 401, run the `export TOKEN=...`
-line again.
+line again. A **403** with "You do not have access …" means the operator is in no agent user
+group or environment group (see [Prerequisites](#prerequisites)).
 
 In Log Analytics, run the saved search *Kill switch activity* over the last hour. It should be
 quiet apart from `kill_switch_state_changed` events from replica start-ups.
@@ -301,8 +388,8 @@ To show a request, click it: **Headers → Response Headers** shows `x-igm-kill-
 | --- | --- | --- | --- |
 | 0 Baseline | A full answer from both specialists | `POST` **202**, then a few `GET` **200** polls; the last one has `"status": "completed"`. "Requests are asynchronous: submit, then poll." | Named values: `kill-switch-state` exists. Activity log: no recent writes |
 | 1 Route | Answer from HR only, noting research is unavailable | Same as baseline: **202**, then **200**. "The gateway let the request in; the refusal happened inside, at delegation." | none yet (logs arrive in 2–5 min) |
-| 2 Model | "I encountered an issue while processing your request. Please try again later." | Still **202**, then **200**, with the error in the answer. "The front door is still open; the model call was refused inside." | none yet |
-| 3 Automatic | Before: blocked web questions answer "The research assistant couldn't search for this …". After the approval: a web question gets "I encountered an issue …"; an HR question still gets a real answer | **202**, then **200** for both: the refusal is inside (the research specialist's tool call) | Sentinel incident and its comments; the approval email; Logic App run history; job execution `Succeeded`; Activity log write by the job's identity |
+| 2 Model | `**Error:** I encountered an issue while processing your request. Please try again later.` | Still **202**, then **200** polls; the last one has `"status": "failed"`. "The front door is still open; the model call was refused inside." | none yet |
+| 3 Automatic | Before: blocked web questions answer "The research assistant couldn't search for this …". After the approval: a web question gets the error "I encountered an issue …" (task `failed`); an HR question still gets a real answer | **202**, then **200** for both: the refusal is inside (the research specialist's tool call) | Sentinel incident and its comments; the approval email; Logic App run history; job execution `Succeeded`; Activity log write by the job's identity |
 | 4 Supervisor | `**Error:** Request failed: 503`, immediately | `POST` **503** (red). Response headers `x-igm-kill-switch: engaged`, `retry-after: 300`. Body `{"error": "Service disabled", "requestId": "…"}`. No `GET` polls follow | Activity log: the *Create or Update Named Value* writes (refresh) |
 | 6 Evidence | none | none | Log Analytics, Sentinel and Activity log: see [Act 6](#act-6-evidence) |
 | 7 Recovery | A full answer again | `POST` **202** again | Activity log: the release write |
@@ -320,7 +407,8 @@ documents) and a research specialist (web search). Every call it makes goes thro
    policy and the news. In DevTools, point out the `POST` **202** and the polls that follow.
 2. Portal: `apim-igmpilot` → Named values → `kill-switch-state`. "This one value in APIM is
    the kill switch." Then Terminal A: `make kill-switch-status`, which shows it decoded: the
-   `version` and the empty `kills` list.
+   `version` and the empty `kills` list. Terminal B: `agents`. "The registry: every agent, its
+   owner, and whether it's running. All `active`."
 3. **Plant the trigger for Act 3** (about 2 minutes). Sentinel needs time to notice it, so start
    it now. In window 1 (presenter) and window 6 (second user), ask the rehearsed **trigger
    question** until there are **at least 5 blocked questions in total from the two users**
@@ -352,11 +440,15 @@ Show in the `verify` output:
 - `propagation_seconds`: how long until the governance endpoint served the new version;
 - `apim`: says this scope is enforced **in the services only** (APIM cannot see delegations).
 
+Terminal B: `agents`. **Expected:** `supervisor` and `research` are `restricted`, with the kill
+`route supervisor:research DEMO-001`; `hr` and `mcp` stay `active`.
+
 Then:
 
 1. In the chatbot, ask the **both-specialists** question again. **Expected:** the answer
    comes from HR only and says research is unavailable. If the router picks research alone,
-   the answer is "I encountered an issue while processing your request" (no specialist left).
+   the chatbot shows the error "I encountered an issue while processing your request" (no
+   specialist left: the task fails).
 2. Ask the **HR-only** question. **Expected:** a normal answer. "Everything else keeps
    working."
 
@@ -391,6 +483,11 @@ on `gpt-5-mini` has `llm.fallback = true` and `llm.fallback.reason =
 kill_switch:model:gpt-6-luna`, and `SecurityEvents` has the `kill_switch_blocked` events for
 `gpt-6-luna`.
 
+Terminal B: `agents`. **Expected:** `killed models: gpt-6-luna`, and every agent still
+`active`: a model kill isn't attached to one agent, it stops that model for all of them.
+Phoenix and the LLM judge are unaffected: they use the separate eval deployments
+(`gpt-6-luna-eval`, `gpt-5-mini-eval`), which have their own model IDs in the kill switch.
+
 **Say:** "Users didn't notice. Now suppose the fallback is suspect too."
 
 ```bash
@@ -400,10 +497,11 @@ python -m igm_kill_switch engage model gpt-5-mini \
     --verify
 ```
 
-Ask the HR-only question again. **Expected:** "I encountered an issue while processing your
-request. Please try again later." Routing falls back to HR, and HR's LLM call is refused on
-both models before any HTTP call is made. In DevTools the request still shows **202** and
-**200**: the refusal happened inside the services, not at the gateway.
+Ask the HR-only question again. **Expected:** `**Error:** I encountered an issue while
+processing your request. Please try again later.` The supervisor's router call is refused on
+both models before any HTTP call is made, so nothing is routed and the task fails (outcome
+`error`). In DevTools the request still shows **202** and **200** polls, the last with
+`"status": "failed"`: the refusal happened inside the services, not at the gateway.
 
 **Say (honest caveat):** "The supervisor still accepts the request and degrades gracefully. A
 model kill doesn't close the front door. That's Act 4."
@@ -444,11 +542,15 @@ during or after Act 2. If it hasn't arrived by the end of Act 2, see
      - `reason`: `auto: Sentinel IGM: Web egress blocked across users (automatic containment) (approved by <approver>)`;
      - `incident_id`: `SENTINEL-<n>`;
      - `engaged_by`: `automation (<object ID of the job's identity>)`.
+
+     `agents` (Terminal B) still shows every agent `active`: `*:web_search` names a tool, not an
+     agent, so the registry's status doesn't reflect it. Show tool kills with `status`.
    - Sentinel incident → Comments: *Automatic containment: kill `route *:web_search`.
      Approval: Approve by … Succeeded*, with the command to release it.
 5. **The effect.** In the chatbot:
    - a web question (for example *"What are the latest remote-work trends in the news?"*) →
-     "I encountered an issue while processing your request. Please try again later.";
+     the error "I encountered an issue while processing your request. Please try again
+     later." (the research specialist's only tool is refused, so no answer: task `failed`);
    - the **HR-only** question → a normal answer. "We contained one tool, for everyone, and
      nothing else."
 6. **Release, by hand.** Automation never releases.
@@ -512,6 +614,9 @@ Then:
    switch runs before authentication, so even an attacker with a stolen token gets nothing."
    (Optional) Terminal B: `ask "What is the company annual leave policy?"` shows the same
    503 from the command line.
+4. Terminal B: `agents`. **Expected:** `supervisor` is `blocked`, with the kill and
+   `DEMO-003`; the others are `active`. "The governance API never runs the kill switch check,
+   so we can still see the state while the assistant is down."
 
 Leave this kill engaged for Act 6 (the Sentinel alert takes a few minutes), unless you run
 Act 5.
@@ -538,7 +643,9 @@ running the same command without the flag. `verify` probes both `/supervisor/hea
 
 1. **State and operator.** Terminal A: `make kill-switch-status`. Each kill shows `reason`,
    `incident_id`, `engaged_by` (the operator's UPN, or `automation (…)` for Act 3's kill, whose
-   `reason` names the approver) and `engaged_at`.
+   `reason` names the approver) and `engaged_at`. Terminal B: `agents` shows the same kills
+   per agent, without `engaged_by`: the registry view leaves people's names out, the full state
+   is for operators.
 2. **Replicas acknowledging it.** In Log Analytics, rerun *Kill switch activity*, or paste the
    `in_app_evidence_kql` from the last `verify` output. Show:
    - `kill_switch_state_changed` from each service (supervisor, hr, research, mcp), with the
@@ -583,7 +690,8 @@ Then:
 
 1. Chatbot: ask the **both-specialists** question → a normal, complete answer. In DevTools,
    `POST` **202** again, with no `x-igm-kill-switch` header.
-2. Terminal B: `probe` → 401, no kill switch header.
+2. Terminal B: `probe` → 401, no kill switch header. `agents` → every agent `active`, no
+   killed models.
 3. Portal: refresh the Activity log. The release is the latest write to `kill-switch-state`.
 
 ## Clean-up and record
@@ -616,7 +724,9 @@ Then:
 | Pre-flight `ask` answers "I encountered an issue …" | Don't start. Check `make kill-switch-status` for leftover kills, then the troubleshooting table in the [README](../../backend/kill_switch/README.md#troubleshooting). Look for "Kill switch state could not be read" in the logs: a service is failing closed |
 | `engage` fails with `Unknown agent/model/route` | Typo. `python -m igm_kill_switch manifest` lists the valid IDs |
 | `engage` fails with a 403 from ARM | The operator lacks API Management Service Contributor on `apim-igmpilot` |
-| `verify` times out: `did not serve version N` | The operator is not assigned to the agents app, or the token is stale. Check the `curl` in the README troubleshooting table. The kill is still engaged: APIM enforces it whether or not `verify` succeeds |
+| `verify` times out: `did not serve version N` | The operator's token is refused (403 from the platform access gate: in no agent user group or environment group) or stale. Check the `curl` in the README troubleshooting table. The kill is still engaged: APIM enforces it whether or not `verify` succeeds |
+| `ask` or `agents` returns 403 "You do not have access …" | The signed-in user is in no agent user group or environment group, or was added after the token was issued. Check the people files, then `az login` again and re-export `TOKEN` |
+| The second user's chatbot shows "You do not have access …" | They aren't in an agent user group. Use *IGM Demo C (researcher)*, or add them to `research.yaml` (pull request, then `make access-plan` and `make access-apply`) |
 | `verify` probe returns 401 when it should be blocked | APIM hasn't applied it yet. Run `python -m igm_kill_switch verify` again a few seconds later |
 | Act 1 answer still includes research | The replica caches the state for up to 5 s. Ask again. Also check that the router chose research (supervisor log) |
 | The chatbot hangs on a question after Act 4 | The question was in progress when the kill landed. Expected (task stranded). Refresh the page after the release |

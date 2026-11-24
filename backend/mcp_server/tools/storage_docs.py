@@ -6,9 +6,9 @@ group_ids stored as blob metadata for ACL enforcement.
 The caller's Entra group claims are used to filter documents — only
 documents whose group_ids overlap with the caller's groups are returned.
 
-Calls Blob Storage directly with the MCP managed identity (no key, no APIM
-hop). Terraform gives that identity "Storage Blob Data Reader" on the docs
-container only.
+Calls Blob Storage through APIM /blob (STORAGE_DOCS_ENDPOINT, set by Terraform
+to the facade) with the MCP managed identity's token (no key). Terraform gives
+that identity "Storage Blob Data Reader" on the docs container only.
 """
 
 from __future__ import annotations

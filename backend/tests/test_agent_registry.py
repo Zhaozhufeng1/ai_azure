@@ -472,10 +472,27 @@ class TestAgentCalls:
         assert sum("mcp" in e.get("calls", []) for e in _load().values()) <= 20
 
     def test_the_code_uses_what_it_declares(self) -> None:
-        """Every agent runs on the LLM, moderates, and reaches MCP through OBO today."""
+        """Least privilege: each agent declares what its code calls, no more.
+
+        The supervisor runs on the LLM, moderates (intake, replies, answer,
+        summaries) and exchanges the user's token for MCP (fan_out). The
+        specialists only run on the LLM: they call MCP with the sealed token on
+        the message and never moderate.
+        """
         for name, entry in _load().items():
-            if entry["kind"] != "tool":
+            if entry["kind"] == "supervisor":
                 assert set(entry["calls"]) == set(CALLS), name
+            elif entry["kind"] == "specialist":
+                assert entry["calls"] == ["openai"], name
+
+    def test_specialists_neither_exchange_nor_moderate(self) -> None:
+        """Keeps the specialists' calls honest: no OBO or Content Safety in their code."""
+        for name, entry in _load().items():
+            if entry["kind"] != "specialist":
+                continue
+            source = (REPO / "backend" / "agents" / f"specialist_{name}" / "app.py").read_text()
+            for marker in ("exchange_token", "moderate_text", "target_agent="):
+                assert marker not in source, f"{name} uses {marker}: add it to its calls"
 
     def test_terraform_grants_only_declared_calls(self) -> None:
         identity = IDENTITY_TF.read_text()

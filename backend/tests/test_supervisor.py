@@ -247,6 +247,57 @@ class TestSupervisorA2ATasks:
         assert "issue while processing" in self._ask("What is PTO?")["content"]
         self._mock_orchestrator.fan_out.assert_not_called()
 
+    def _run_inbox_task(self, prompt: str) -> dict:
+        import asyncio
+
+        from agents.supervisor.app import handle_inbox_task
+        from igm_shared.message_bus import TaskMessage
+
+        task = TaskMessage(
+            task_id="t-fail",
+            session_id="t-fail",
+            source="gateway",
+            target="supervisor",
+            message_type="request",
+            payload={"prompt": prompt},
+        )
+        return asyncio.run(handle_inbox_task(task))
+
+    def test_routing_failure_fails_the_task(self) -> None:
+        """No answer is a failed task (outcome error), not a completed apology."""
+        self._mock_aoai.chat.side_effect = [Exception("LLM unavailable")]
+
+        result = self._run_inbox_task("What is PTO?")
+
+        assert result.get("error")
+        assert "content" not in result
+        self._mock_orchestrator.fan_out.assert_not_called()
+
+    def test_every_specialist_failing_fails_the_task(self) -> None:
+        self._mock_aoai.chat.side_effect = ["hr"]
+        self._mock_orchestrator.fan_out.return_value = {
+            "results": {},
+            "errors": {"hr": "timeout"},
+            "session_id": "s",
+        }
+
+        assert self._run_inbox_task("What is PTO?").get("error")
+
+    def test_a_denial_is_still_an_answer(self) -> None:
+        """The no-access message is a real answer the user should keep."""
+        self._mock_aoai.chat.side_effect = ["hr"]
+        self._mock_orchestrator.fan_out.return_value = {
+            "results": {},
+            "errors": {"hr": "delegation denied"},
+            "denied": ["hr"],
+            "session_id": "s",
+        }
+
+        result = self._run_inbox_task("What is PTO?")
+
+        assert not result.get("error")
+        assert "access" in result["content"]
+
     def test_general_question_answered_by_the_supervisor(self) -> None:
         """A simple question: no specialist, no Service Bus, no tools."""
         self._mock_aoai.chat.side_effect = ["general", "Today is Tuesday, 17 November 2026."]

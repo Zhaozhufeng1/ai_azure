@@ -20,9 +20,11 @@ APIM is on both sides in Azure:
 - **Outbound**: every HTTP call MCP makes goes through an APIM facade with the MCP identity's own
   token, forwarded unchanged: `{gw}/search` (AI Search), `{gw}/blob` (HR documents),
   `{gw}/keyvault` (secrets), `{gw}/content-safety` (moderation), `{gw}/foundry` (web search
-  agent). Each facade admits only the listed callers' client IDs (the MCP identity; for
-  `/keyvault` and `/content-safety` also the agents), checks the kill switch for the calling
-  identity (agent `mcp`), and the backend still authorizes the MCP identity's roles.
+  agent). Each facade admits only its listed callers' client IDs (the MCP identity among them;
+  `infra/apim_outbound.tf` `outbound_apis` also lists the agents on `/keyvault` and
+  `/content-safety`, and other platform identities on `/search` and `/blob`), checks the kill
+  switch for the calling identity (agent `mcp`), and the backend still authorizes the MCP
+  identity's roles.
   Only Entra token requests, telemetry and the Bing search the Foundry agent runs bypass APIM.
 
 Deployed as the Container App `ca-igmpilot-mcp` with **external ingress**: the Consumption APIM
@@ -31,6 +33,43 @@ is not VNet-integrated, so it needs a public endpoint. The direct URL accepts th
 policy `infra/modules/apim/policies/passthrough.xml`. Shared code comes from
 [`igm_shared`](../README.md#shared-library-igm_shared) and
 [`igm_kill_switch`](../kill_switch/README.md).
+
+Where it sits (context):
+
+```
+Chatbot -> Front Door -> APIM /supervisor -> supervisor (POST, then its Service Bus inbox)
+                                                 |  Service Bus
+                                                 v
+                                          hr / research  (McpClient)
+                                                 |
+                                                 v
+                                          APIM /mcp  (the agents app's OBO token only)
+                                                 |
+                                                 v
+                                          MCP server  ca-igmpilot-mcp  (app.py)
+                                                 |  MCP managed identity
+      +--------------+-------------+-------------+--------------+
+      v              v             v             v              v
+  {gw}/search    {gw}/blob    {gw}/keyvault  {gw}/foundry   {gw}/content-safety
+  AI Search      Blob         Key Vault      Foundry agent  Content Safety
+  hr-docs index  hr-docs      policy secrets -> Bing        (tool arguments)
+                              + term list
+```
+
+Inside the server (modules):
+
+```
+app.py   /healthz  /tools  /tools/call
+  |  igm_shared.auth.validate_user_token   igm_shared.rate_limiter.check_rate_limit
+  |  igm_kill_switch.enforce_http          igm_shared.content_safety.moderate_text
+  +-- tools/ai_search.py     _acl_filter -> OData on group_ids
+  +-- tools/storage_docs.py  _is_authorized -> blob metadata group_ids
+  +-- tools/key_vault.py     KEY_VAULT_SECRET_POLICY (secret -> groups)
+  +-- tools/web_search.py    outbound_check.py (reads its term list via key_vault helpers)
+                             -> igm_kill_switch.enforce -> azure-ai-agents AgentsClient
+```
+
+Request flow (`POST /tools/call`):
 
 ```
 Specialist (hr / research)
@@ -56,7 +95,8 @@ MCP server  POST /tools/call
      +-- ai_search ----> AI Search    /indexes/hr-docs/docs/search   (MCP identity, ACL filter)
      +-- storage_docs -> Blob Storage /hr-docs/...                   (MCP identity, ACL metadata)
      +-- key_vault ----> Key Vault    /secrets/<name>                (MCP identity, secret policy)
-     +-- web_search ---> [KS] mcp.web_search: model WEB_SEARCH_AGENT_MODEL
+     +-- web_search ---> outbound_check (terms from Key Vault, PII, amounts) -> 200 {"blocked"}
+                         [KS] mcp.web_search: model WEB_SEARCH_AGENT_MODEL
                          Foundry Agents API: agent igm-pilot-web-search + Bing grounding
                          (MCP identity; thread deleted after each search)
 
@@ -76,7 +116,7 @@ Kill switch state, re-read at most every 5 s when a check needs it:
 | [`tools/key_vault.py`](tools/key_vault.py) | `key_vault` tool (secrets named in `KEY_VAULT_SECRET_POLICY`, from `KEY_VAULT_URL`). |
 | [`tools/storage_docs.py`](tools/storage_docs.py) | `storage_docs` tool (HR documents in Blob Storage, ACL from blob metadata). |
 | [`Dockerfile`](Dockerfile) | `python:3.11-slim`; installs `shared/`, then `kill_switch/`, then `requirements.txt`; copies the code to `/app/mcp_server`; runs `uvicorn mcp_server.app:app --host 0.0.0.0 --port 8080`. Build context `backend/`. |
-| [`requirements.txt`](requirements.txt) | Web stack plus `azure-ai-agents` and `aiohttp` (`web_search`, async client and `azure.identity.aio`), `azure-search-documents`, `azure-storage-blob` (the other tools use plain `httpx`). |
+| [`requirements.txt`](requirements.txt) | Web stack plus `azure-ai-agents` and `aiohttp` (`web_search`, async client and `azure.identity.aio`); the other tools use plain `httpx`. |
 
 ## Endpoints
 
@@ -130,7 +170,7 @@ more:
 | --- | --- | --- | --- |
 | `ai_search` | `SEARCH_ENDPOINT` = `{gw}/search` | `https://search.azure.com/.default` | Search Index Data Reader on the `hr-docs` index only |
 | `storage_docs` | `STORAGE_DOCS_ENDPOINT` = `{gw}/blob` | `https://storage.azure.com/.default` | Storage Blob Data Reader on the `hr-docs` container only |
-| `key_vault` | `KEY_VAULT_URL` = `{gw}/keyvault` | `https://vault.azure.net/.default` | Key Vault Secrets User on each secret named in `KEY_VAULT_SECRET_POLICY` (none by default); no vault-wide access |
+| `key_vault` | `KEY_VAULT_URL` = `{gw}/keyvault` | `https://vault.azure.net/.default` | Key Vault Secrets User on each secret named in `KEY_VAULT_SECRET_POLICY` (none by default), plus the `OUTBOUND_TERMS_SECRET` secret if set (read by `web_search`'s outbound check); no vault-wide access |
 
 The facade admits the token only for that audience and only from the MCP identity (403
 otherwise); the docs account accepts Entra tokens only (shared key access, and so account-key SAS, is
@@ -148,7 +188,9 @@ The tools still apply the caller's ACLs (`group_ids`, `KEY_VAULT_SECRET_POLICY`)
   - caller has no groups → `group_ids/any(g: g eq 'public')`;
   - `search.in` takes one comma-separated literal, so a group ID containing a comma is dropped and
     quotes are doubled (OData escaping).
-- **Result:** `{"results": [{"id", "title", "content", "score"}]}`.
+- **Result:** `{"results": [{"id", "title", "content", "score", "group_ids"}]}`. `group_ids` is
+  the document's ACL: the supervisor labels answers built from it (`igm_shared.labels`), so
+  restricted content is not reused where it must not go.
 - The index is built by [`../ingestion_local`](../ingestion_local/README.md); a missing index makes AI Search
   return 404, the tool raises, and the call fails with HTTP 500.
 
@@ -161,7 +203,8 @@ The tools still apply the caller's ACLs (`group_ids`, `KEY_VAULT_SECRET_POLICY`)
 - **Call:** Foundry Agents API at `FOUNDRY_PROJECT_ENDPOINT` (`azure-ai-agents`, async), which in
   Azure is the project endpoint rewritten onto the APIM facade
   (`{gw}/foundry/api/projects/<project>`; audience `https://ai.azure.com`), as the MCP managed
-  identity (`DefaultAzureCredential`; no key). The identity
+  identity (the process-wide `igm_shared.azure_auth.async_credential()`, so the token cache is
+  shared across searches; no key). The identity
   has a custom role limited to agents/threads/runs/messages plus reading connections and
   deployments (no keys or connection secrets).
 - **Agent:** `igm-pilot-web-search`, created on first use with a `BingGroundingTool`
@@ -270,10 +313,10 @@ the specialist replies with that HTTP error.
 
 **State.** The server reads the state like every service (`KILL_SWITCH_STATE_URL`, set by
 Terraform to `{APIM gateway}/governance/kill-switch`), with a managed identity token for
-`KILL_SWITCH_TOKEN_SCOPE` (`api://igm-pilot-agents/.default`). The agents app requires app role
-assignment, so the MCP identity holds the `KillSwitch.Read` app role (Terraform
-`modules/identity`), which only lets it get that token: APIM `/openai` still answers 403 (no
-`Agent` role). The state is cached for `KILL_SWITCH_REFRESH_SECONDS` (5 s). If it cannot be read,
+`KILL_SWITCH_TOKEN_SCOPE` (`api://igm-pilot-agents/.default`). APIM's platform access gate on
+the governance API admits an app token only with an app role, so the MCP identity holds the
+`KillSwitch.Read` app role (Terraform `modules/identity`), which only lets it read the state:
+APIM `/openai` still answers 403 (no `Agent` role). The state is cached for `KILL_SWITCH_REFRESH_SECONDS` (5 s). If it cannot be read,
 the last good copy is used for up to `KILL_SWITCH_MAX_STALE_SECONDS` (60 s); after that, or if it
 was never read, the server **fails closed** (a synthetic global kill: every `/tools/call` → 503
 with reason `Kill switch state unavailable (fail closed)`), unless `KILL_SWITCH_FAIL_MODE=open`.
@@ -312,6 +355,7 @@ Set by Terraform (`infra/modules/container_apps`, MCP app):
 | `FOUNDRY_PROJECT_ENDPOINT`, `BING_CONNECTION_ID`, `WEB_SEARCH_AGENT_MODEL` | Web search agent: the project endpoint rewritten to `{gw}/foundry/api/projects/<project>`, and the Terraform outputs of `modules/web_search`. |
 | `KEY_VAULT_URL` | `{gw}/keyvault`, for the `key_vault` tool. |
 | `KEY_VAULT_SECRET_POLICY` | Per-caller allow-list for the `key_vault` tool (default `{}` = deny all). |
+| `OUTBOUND_TERMS_SECRET` | Key Vault secret with the restricted-term list for `web_search`'s outbound check (root variable `outbound_terms_secret`, default empty = no term list). |
 | `STORAGE_DOCS_ENDPOINT` | `{gw}/blob`; enables `storage_docs`. |
 | `CONTENT_SAFETY_ENDPOINT` | `{gw}/content-safety`: moderation (managed identity; empty disables moderation). |
 | `APP_INSIGHTS_CONNECTION_STRING` | Telemetry export. |
@@ -414,7 +458,10 @@ path URL-encoded, 403 on `HEAD` is an error, not an ACL denial) and the `web_sea
 (`TestWebSearchTool`: created and returns a cited answer, matching agent reused, stale agent
 replaced, thread deleted when the run fails, not configured). `validate_user_token` is tested in
 `test_observability.py`.
-`test_mcp_client.py` (9) covers the client the specialists use.
+`test_mcp_client.py` (9) covers the client the specialists use. The outbound check is tested in
+[`../tests/test_short_term_context.py`](../tests/test_short_term_context.py) (`TestOutboundCheck`,
+`TestOutboundFetch`, `TestWebSearchBlocked`: each rule, cached and unreadable term lists, a
+blocked query never sent).
 [`../tests/test_apim_outbound_policy.py`](../tests/test_apim_outbound_policy.py) (6) covers the
 facade policy `passthrough.xml` used by `/mcp` and MCP's outbound facades: well-formed XML, the
 backend audience with v1 and v2 issuers, only listed callers pass, the token is forwarded

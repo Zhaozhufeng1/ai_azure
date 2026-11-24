@@ -13,17 +13,20 @@
 # Phases:
 #   phase1  local   Static analysis: py_compile, Ruff lint/format, tsc, Vite
 #                   build, terraform validate/fmt (1.1-1.7)
-#   phase2  local   Shared library unit tests, pytest warnings as errors
-#                   (2.1-2.10; backend/tests/)
+#   phase2  local   Shared library unit tests, pytest warnings as errors,
+#                   agent registry, people and platform access
+#                   (2.1-2.12; backend/tests/)
 #   phase3  local   Integration tests with mocked Azure SDKs/HTTP: AOAI, MCP,
 #                   Key Vault, Service Bus, task token, observability,
-#                   ingestion, task store, APIM outbound facade policy
-#                   (3.1-3.13; backend/tests/)
+#                   ingestion, task store, APIM outbound facade policy,
+#                   event-driven doc ingestion, documents index definition
+#                   (3.1-3.18; backend/tests/)
 #   phase4  local   FastAPI TestClient tests of every agent app and the MCP
 #                   server, gateway enforcement, conversation history,
-#                   short-term context and long-term memory (4.1-4.12;
-#                   backend/tests/)
-#   phase5  local   Frontend vitest suite (5.1-5.6; frontend/src/__tests__/)
+#                   ratings, short-term context, long-term memory and the
+#                   memory job (4.1-4.12; backend/tests/)
+#   phase5  local   Frontend vitest suite (5.1-5.9 in one check;
+#                   frontend/src/__tests__/)
 #   phase6  AZURE   End-to-end smoke tests against the deployed stack
 #                   (6.1-6.46). SENDS REAL REQUESTS through APIM, Front Door
 #                   and the supervisor (HR, research and ACL questions use
@@ -36,6 +39,9 @@
 # Phases run in order (1-8) and independently: a failing phase does not stop
 # the next one unless FAIL_FAST=true. The exit code is 1 if any check failed.
 # Skipped checks (missing token or opt-in not set) never fail the run.
+#
+# Every backend test file is run by some check (the same set as CI's
+# `cd backend && python -m pytest -q`).
 #
 # Environment variables (all optional; defaults match the current Terraform
 # outputs for the igmpilot deployment):
@@ -889,7 +895,7 @@ SENTINEL_API="api-version=2024-03-01"
 
 # Rules and alerts defined in infra/modules/monitoring (names without the
 # "<prefix>-" prefix). Keep in sync with that module.
-SENTINEL_RULES="apim-brute-force waf-blocked-spike task-token-tampering gateway-bypass token-rejections delegation-denials harmful-content rate-limit-abuse secret-access-denied openai-unauthorized"
+SENTINEL_RULES="apim-brute-force waf-blocked-spike task-token-tampering gateway-bypass token-rejections delegation-denials outbound-blocked harmful-content rate-limit-abuse secret-access-denied openai-unauthorized"
 LOG_ALERTS="specialist-failures specialist-timeouts llm-failures llm-token-budget app-exceptions security-event-spike"
 
 # expect_sentinel_onboarded <ws-id>
@@ -1151,11 +1157,12 @@ phase1() {
 #
 # Framework: pytest + pytest-asyncio
 # Needs: local only (.venv with the backend dev dependencies).
-# Checks: 2.1-2.9 run as ONE check (109 tests); 2.10 separately.
+# Checks: 2.1-2.9 run as ONE check (119 tests); 2.10, 2.11 (44 tests) and
+# 2.12 (44 tests) separately.
 # Location: backend/tests/
 #
 # Test files (Phase 2.1–2.9, test count in brackets):
-#   2.1 test_config.py        [15] — Settings defaults, env var overrides,
+#   2.1 test_config.py        [16] — Settings defaults, env var overrides,
 #                                    caching
 #   2.2 test_message_bus.py   [10] — TaskMessage creation & JSON round-trip
 #   2.3 test_auth.py          [12] — CallerContext, local-mode token
@@ -1168,20 +1175,21 @@ phase1() {
 #                                    fail-open/errors)
 #   2.6 test_a2a.py           [17] — AgentSkill, AgentCard, A2AMessage,
 #                                    A2ATaskRequest/Response, A2AClient
-#   2.7 test_obo.py           [15] — OBO token exchange
+#   2.7 test_obo.py           [23] — OBO token exchange
 #                                    (success/failure/payload), scope
-#                                    resolution for ABAC model
-#   2.8 test_telemetry.py     [7]  — setup_telemetry (provider, resource
+#                                    resolution for ABAC model, shared
+#                                    in-flight exchange, retries, LRU cache
+#   2.8 test_telemetry.py     [8]  — setup_telemetry (provider, resource
 #                                    attrs, connection string), get_tracer,
 #                                    add_span_attributes
 #   2.9 test_delegation.py    [6]  — delegation policy: open/group-restricted
 #                                    targets, unknown targets and invalid
 #                                    policy denied
-#   2.11 test_agent_registry.py — infra/agents.yaml rules, the backend
+#   2.11 test_agent_registry.py [44] — infra/agents.yaml rules, the backend
 #                                    defaults match it, registry.py, the
 #                                    supervisor's routing built from it, the
 #                                    GET /governance/agents policy
-#   2.12 test_people_access.py — the people files (infra/env/*/people/), the
+#   2.12 test_people_access.py [44] — the people files (infra/env/*/people/), the
 #                                    APIM platform access gate, the access
 #                                    review's logic
 # ---------------------------------------------------------------------------
@@ -1238,11 +1246,11 @@ phase2() {
 # Framework: pytest + pytest-asyncio + unittest.mock
 # Needs: local only; no Azure resources or credentials (every SDK and HTTP
 # call is mocked; Service Bus mocks in backend/tests/sb_mocks.py).
-# Checks: 3.1-3.13, one pytest run per file; the test counts in the check
+# Checks: 3.1-3.18, one pytest run per file (3.18 the eval directory); the test counts in the check
 # names must match test-plan.md (verify with pytest --collect-only -q).
 # Location: backend/tests/
 #
-# Test files (Phase 3.1–3.13):
+# Test files (Phase 3.1–3.18):
 #   3.1 test_aoai_client.py       — AoaiClient chat() and embed() with
 #                                   mocked httpx (URL, headers, kwargs,
 #                                   error handling, managed identity mode)
@@ -1311,6 +1319,12 @@ phase2() {
 #                                   contract between the two ingestion
 #                                   folders: fields, vector size, own copy
 #                                   per index, index names, create/update
+#   3.16 test_azure_auth.py       — one credential per process (sync and
+#                                   async), shared by every client
+#   3.17 test_eval_tracing.py     — OpenInference span kinds, redacted
+#                                   inputs/outputs, the Phoenix exporter
+#   3.18 tests/eval/              — igm_eval: evaluators, dataset, runner,
+#                                   gate, summary publishing
 # ---------------------------------------------------------------------------
 
 phase3() {
@@ -1318,7 +1332,7 @@ phase3() {
     echo -e "${YELLOW}  Phase 3: Backend Integration Tests (mocked)${NC}"
     echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
 
-    check "3.1 AoaiClient (8 tests)" \
+    check "3.1 AoaiClient (18 tests)" \
         python3 -m pytest backend/tests/test_aoai_client.py -v --tb=short
 
     check "3.2 McpClient (9 tests)" \
@@ -1330,7 +1344,7 @@ phase3() {
     check "3.4-3.7 Message bus integration (17 tests)" \
         python3 -m pytest backend/tests/test_message_bus_integration.py -v --tb=short
 
-    check "3.8 Message bus tracing, token verification, delegation policy & error logging (21 tests)" \
+    check "3.8 Message bus tracing, token verification, delegation policy & error logging (23 tests)" \
         python3 -m pytest backend/tests/test_message_bus_security.py -v --tb=short
 
     check "3.9 Task token sealing (10 tests)" \
@@ -1348,11 +1362,20 @@ phase3() {
     check "3.13 APIM outbound facade policy (6 tests)" \
         python3 -m pytest backend/tests/test_apim_outbound_policy.py -v --tb=short
 
-    check "3.14 Event-driven doc ingestion: blob event -> documents index (37 tests)" \
+    check "3.14 Event-driven doc ingestion: blob event -> documents index (46 tests)" \
         python3 -m pytest backend/tests/test_ingest_docs.py -v --tb=short
 
     check "3.15 Documents index definition, shared by both ingestion paths (20 tests)" \
         python3 -m pytest backend/tests/test_doc_index.py -v --tb=short
+
+    check "3.16 One credential per process: shared token cache (4 tests)" \
+        python3 -m pytest backend/tests/test_azure_auth.py -v --tb=short
+
+    check "3.17 Eval tracing: OpenInference spans, redaction, Phoenix export (16 tests)" \
+        python3 -m pytest backend/tests/test_eval_tracing.py -v --tb=short
+
+    check "3.18 Eval runner and evaluators (backend/eval, 36 tests)" \
+        python3 -m pytest backend/tests/eval -v --tb=short
 
     summary "Phase 3"
 }
@@ -1368,14 +1391,18 @@ phase3() {
 # Needs: local only. LLM, MCP, Service Bus and moderation calls are mocked;
 # OTEL_SDK_DISABLED=true (backend/tests/conftest.py) so importing several
 # agent apps in one run does not deadlock the instrumentation.
-# Checks: 4.1-4.10 run as ONE check (63 tests); 4.11 separately (13 tests).
+# Checks: 4.1-4.10 run as ONE check (82 tests); 4.11 separately (13 tests);
+# 4.12 as ONE check over five files (167 tests).
 # Location: backend/tests/
-#   4.1-4.2  test_supervisor.py          [8]
-#   4.3-4.4  test_specialist_hr.py       [5]
+#   4.1-4.2  test_supervisor.py          [26]
+#   4.3-4.4  test_specialist_hr.py       [6]
 #   4.5-4.6  test_specialist_research.py [5]
 #   4.7-4.9  test_mcp_server.py          [31]
 #   4.10     test_agent_app.py           [14]
 #   4.11     test_gateway.py             [13]
+#   4.12     test_conversation_history.py [26], test_feedback.py [21],
+#            test_short_term_context.py [58], test_long_term_memory.py [34],
+#            test_memory_job.py [28]
 # ---------------------------------------------------------------------------
 
 phase4() {
@@ -1431,7 +1458,7 @@ phase4() {
     #   - the memory job (backend/memory_job): the scheduled build's exit
     #     codes, index creation (names required, own schema copy each)
     #   - answer ratings: kept with the user, the redacted text and the agent workflow
-    check "4.12 History, ratings, short-term context, long-term memory, memory job (160 tests)" \
+    check "4.12 History, ratings, short-term context, long-term memory, memory job (167 tests)" \
         python3 -m pytest \
         backend/tests/test_conversation_history.py \
         backend/tests/test_feedback.py \
@@ -1453,13 +1480,14 @@ phase4() {
 # Framework: vitest + @testing-library/react + jsdom
 # Needs: local only (npm install in frontend/); MSAL and the API client are
 # mocked, so no sign-in or network.
-# Checks: 5.1-5.6 run as ONE check (30 tests, 3 files).
+# Checks: 5.1-5.9 run as ONE check, named "5.1-5.9 Frontend tests" (60
+# tests, 3 files; rows of test-plan.md).
 # Location: frontend/src/__tests__/
-#   5.1-5.3, 5.6  App.test.tsx        [16]
-#   5.4           api.test.ts         [11]: conversation storage [7], submit
-#                                     and poll (202, poll until completed,
-#                                     failed task, rejected POST, timeout) [4]
-#   5.5           authConfig.test.ts  [3]
+#   App.test.tsx        [35]: 5.1-5.3, 5.6 [18], 5.7 sidebar history [7],
+#                       5.8 memory [5], 5.9 ratings [5]
+#   api.test.ts         [22]: 5.4 server-side history [10] and submit and
+#                       poll [4], 5.8 memory [4], 5.9 ratings [4]
+#   authConfig.test.ts  [3]: 5.5
 # ---------------------------------------------------------------------------
 
 phase5() {
@@ -1470,7 +1498,7 @@ phase5() {
     # Run vitest tests for the frontend.
     # Tests cover:
     #   - App component renders (header, welcome screen, suggestion chips,
-    #     sign-in and new-chat buttons)
+    #     sign-in and new-chat buttons, the user's name, composer column)
     #   - Chat input updates on typing; send disabled when empty or busy
     #   - Send message triggers the API call and shows the reply or an error
     #   - Conversation history from the server (sidebar, older view, open,
@@ -1478,9 +1506,11 @@ phase5() {
     #     removed; the memory setting and "Memories used"
     #   - sendMessage: POST answered 202, then GET /a2a/tasks/{id} polled
     #     until completed; failed task, rejected POST and timeout as errors
+    #   - Answer ratings: thumbs up / down, clear, put back when not saved,
+    #     rated by the server's X-Turn-Id
     #   - Auth config exports, MSAL instance, apiBaseUrl default /supervisor
     #   - Markdown content renders (bold, inline code, code blocks, lists)
-    check "5.1-5.6 Frontend tests" \
+    check "5.1-5.9 Frontend tests" \
         bash -c 'cd frontend && npx vitest run'
 
     summary "Phase 5"
@@ -2046,18 +2076,19 @@ phase6() {
 # Phase 7: Kill Switch (backend/kill_switch/)
 # ---------------------------------------------------------------------------
 # Purpose: The kill switch's suite: state, manifest, enforcement, controller,
-# CLI, the APIM policy files, every choke point in the services, and killed
+# CLI, the automatic containment guardrails, the APIM policy files, every choke point in the services, and killed
 # turns in the Unified Audit Envelope. Runs locally; no Azure needed.
 #
 # Framework: pytest
 # Needs: local only (.venv). test_audit_envelope.py reads the envelope's
 # schema (backend/audit_envelope/schema/) and KQL
 # (infra/modules/audit_envelope/kql/) from the repo.
-# Checks: 7.1, ONE check for the whole directory (129 tests, none skip).
+# Checks: 7.1, ONE check for the whole directory (169 tests, none skip).
 # Location: backend/tests/kill_switch/
-#   test_state.py [39], test_manifest.py [19], test_controller.py [17],
-#   test_enforcer.py [16], test_choke_points.py [16],
-#   test_audit_envelope.py [14], test_apim_policies.py [8]
+#   test_state.py [39], test_manifest.py [31], test_controller.py [17],
+#   test_enforcer.py [16], test_choke_points.py [18],
+#   test_automation.py [15], test_audit_envelope.py [14],
+#   test_apim_policies.py [8]
 # ---------------------------------------------------------------------------
 
 phase7() {
@@ -2065,7 +2096,7 @@ phase7() {
     echo -e "${YELLOW}  Phase 7: Kill Switch${NC}"
     echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
 
-    # 7.1 The whole directory in one pytest run (129 tests): state,
+    # 7.1 The whole directory in one pytest run (169 tests): state,
     # manifest, enforcer, controller and CLI, APIM policy files, choke
     # points in the services, killed turns in the audit envelope.
     check "7.1 Kill switch: state, manifest, enforcement, controller, choke points" \
@@ -2098,7 +2129,7 @@ phase7() {
 # Uses Phase 6's defaults (APIM_URL, RESOURCE_GROUP, NAME_PREFIX,
 # LOG_ANALYTICS_WORKSPACE).
 # Framework: pytest, az CLI
-# Location: backend/tests/audit_envelope/ (8.3 [11 tests], 8.4 [26 tests]),
+# Location: backend/tests/audit_envelope/ (8.3 [29 tests], 8.4 [26 tests]),
 # backend/audit_envelope/scripts/run_kql.py (8.5)
 # ---------------------------------------------------------------------------
 
@@ -2132,13 +2163,15 @@ phase8() {
         terraform fmt -recursive -check infra/modules/audit_envelope
 
     # 8.3 Curator logic (window, query, trimming to the column limit, upload /
-    # dry run, rated turns' envelopes copied to their rating records) and the
+    # dry run, rated turns' envelopes copied to their rating records, ratings
+    # sent to Phoenix as trace annotations) and the
     # envelope's columns kept identical in the KQL, Terraform table, JSON
     # Schema and curator.
-    check "8.3 Audit envelope: curator and schema consistency (18 tests)" \
+    check "8.3 Audit envelope: curator, Phoenix feedback and schema consistency (29 tests)" \
         python3 -m pytest \
         backend/tests/audit_envelope/test_curator.py \
         backend/tests/audit_envelope/test_feedback_traces.py \
+        backend/tests/audit_envelope/test_phoenix_feedback.py \
         backend/tests/audit_envelope/test_schema_consistency.py \
         -v --tb=short
 

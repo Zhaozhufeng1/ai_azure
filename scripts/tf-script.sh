@@ -19,9 +19,8 @@
 # over the stage file when set and non-empty.
 #
 # There is no plan step and no confirmation: review `terraform -chdir=infra plan`
-# (or `make tf-plan`) first. After the apply, roll out the images and restore
-# the specialist replicas: `make acr-build rollout min-replicas deploy-frontend`
-# (see infra/README.md, "After apply").
+# (or `make tf-plan`) first. After the apply, roll out the images and the SPA:
+# `make acr-build rollout deploy-frontend` (see infra/README.md, "After apply").
 set -euo pipefail
 
 STAGE="${TF_STAGE:-dev}"
@@ -36,7 +35,7 @@ for arg in "$@"; do
     --init) run_init=true ;;
     --foreground) foreground=true ;;
     -h | --help)
-      sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)

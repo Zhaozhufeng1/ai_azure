@@ -7,7 +7,8 @@ The only OBO target is the MCP server: the user token (audience
 api://igm-pilot-agents) is exchanged for an MCP-only token (api://igm-pilot-mcp).
 The supervisor does this before publishing a bus task, so messages carry the
 MCP token rather than the user's agents token (message_bus.fan_out). The
-specialists' HTTP A2A endpoints exchange the caller's token themselves.
+specialists have no HTTP task endpoint and never exchange: they call MCP with
+the sealed token from the message.
 
 Client authentication for the exchange:
   - Azure: the agent's managed identity signs in as the agents app registration

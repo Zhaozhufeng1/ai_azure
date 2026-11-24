@@ -1,9 +1,52 @@
 # Plan: conversation history, context and memory
 
-Status (2026-11-13): **phase 1** (`70cf015`) and **phase 2** (`5b17dcf`)
-committed on `dev_zz1`; **phase 3 implemented** on `dev_zz1` (see 4, "As
-built"). None is deployed yet. Decisions H1-H6, P1-P2, S1, P3-P5 and M1-M6 as
-recommended.
+Status (2026-11-24): all three phases are **implemented and merged to `main`**:
+phase 1 (`70cf015`), phase 2 (`5b17dcf`), phase 3 (`273b78c`, its own job
+`04925cd`). Changed since, as built:
+
+- **Current conversation: the last 10 turns**, kept whole (`344d0ec`,
+  `CONTEXT_CURRENT_TURNS`), instead of a 2,000-token budget.
+- **Short-term memory of the user's other conversations is off by default**
+  (`2699e2e`, branch `short-term-memory-off`): `CONTEXT_SHORT_MEMORY_TOKENS` =
+  Terraform `context_short_memory_tokens` = `0`. Summaries are neither written
+  nor read. A positive value turns S2 back on.
+- **Long-term memory: opt-in per user**, built by the memory job.
+
+Decisions H1-H6, P1-P2, S1, P3-P5 and M1-M6 as recommended; S1 and S2 as
+changed above. Each section's "As built" table says where the code differs from
+the plan; the plan text above it is the design rationale, kept as written.
+
+### As built: the whole system
+
+```
+Browser (chatbot)
+  │ POST /a2a/tasks, GET|DELETE /conversations, GET|PUT /memory/settings
+  ▼
+APIM /supervisor ──► Supervisor (ca-igmpilot-supervisor)
+                     ├─ inbox worker (task_intake.py) ─► answer_with_memory (app.py):
+                     │    context.load ──► current conversation, summaries*, memories
+                     │    context.assemble per destination (labels.may_receive)
+                     │    context.rewrite per destination ─► router ─► fan-out
+                     │       (Service Bus) ─► hr / research ─► aggregation
+                     │    conversation_store.record_turn (turn + per-agent replies)
+                     │    context.update_summaries*
+                     ├─ history_maintenance, daily: purge_expired (> 90 days)
+                     └─ /conversations, /memory/settings routes (agent_app.py)
+                          │ APIM /tables                │ APIM /search
+                          ▼                             ▼
+            Table Storage stigmpilotstate     AI Search index user-lt-memory
+            table conversations               (memory_index_name; created by
+            c| t| r| s|* p|memory rows         make memory-index, not Terraform)
+            (PartitionKey = oid)                        ▲ upsert, delete_orphans
+                          ▲ read, mark built            │
+                          └──── Memory job caj-igmpilot-memory-builder ────┘
+                                (memory_job.py build; daily 02:30 UTC,
+                                 identity id-igmpilot-memory-builder,
+                                 through APIM /tables, /search, /openai,
+                                 /content-safety)
+
+* only when CONTEXT_SHORT_MEMORY_TOKENS > 0 (default 0: off)
+```
 
 ## 0. Overview
 
@@ -13,7 +56,7 @@ foundation, the **label model** (section 1):
 | Phase | What the user gets | Main risk |
 |---|---|---|
 | **1. History across devices** | Their own conversations in the sidebar, on any browser or device | Low: storage and per-user isolation |
-| **2. Short-term context** | Follow-ups work ("and for part-timers?"); answers use the last 10 days | Medium: one agent group's content reaching another, or the web |
+| **2. Short-term context** | Follow-ups work ("and for part-timers?"); answers use the last 10 days (as built: the other conversations part is off by default) | Medium: one agent group's content reaching another, or the web |
 | **3. Long-term memory** | Answers informed by conversations 10-90 days old | Highest: automatic reuse of old, possibly restricted content |
 
 Phase 1 already stores everything the label model needs, so phases 2 and 3 add
@@ -34,7 +77,7 @@ stored:   [ kept in the conversations table ────────────
 | Window | Age | Used for |
 |---|---|---|
 | Sidebar | 0-30 days | What the user sees and opens in the UI |
-| Short-term context | 0-10 days | The current conversation, and the user's other conversations of the last 10 days |
+| Short-term context | 0-10 days | The current conversation (as built: its last 10 turns), and the user's other conversations of the last 10 days (as built: off by default) |
 | Long-term memory | 10-90 days | Memory items distilled when a conversation turns 10 days old, removed when it turns 90 |
 | Stored history | 0-90 days | Purged at 90 days, with everything derived from it |
 
@@ -74,7 +117,9 @@ gets the agent's **maximum** sensitivity (fail closed).
 
 ### 1.3 Agent registry: classes, not pairs
 
-Each agent declares a few attributes, next to its delegation policy:
+Each agent declares a few attributes, next to its delegation policy (as built:
+the `labels` block of each agent in `infra/agents.yaml`, which Terraform turns
+into `AGENT_LABEL_POLICY`):
 
 | Attribute | Example (`research`) | Example (`hr`) |
 |---|---|---|
@@ -114,15 +159,22 @@ piece may go to agent X  ⇔  piece.oid == caller
 
 ### How it works
 
+As built (routes in `agent_app.py`; the plan had `/conversations/older`):
+
 ```
-Browser (any device)                      Supervisor (via APIM /supervisor)       Table Storage (stigmpilotstate)
-POST /a2a/tasks  ──────────────────────►  queue the task (as today)
-                                          inbox worker finishes the turn ──────►  conversations: turn + per-agent
-                                                                                  replies, labelled (partition = oid)
-GET    /conversations       ───────────►  the caller's conversations, last 30 days
-GET    /conversations/older ───────────►  30-90 days (read-only view, H2a)
-GET    /conversations/{id}  ───────────►  that conversation's turns
-DELETE /conversations[/{id}] ──────────►  delete one / all (and everything derived)
+Browser (any device)                  Supervisor (via APIM /supervisor)    Table Storage
+                                                                           (stigmpilotstate,
+                                                                            via APIM /tables)
+POST /a2a/tasks  ──────────────────►  queue the task (202, then poll)
+                                      inbox worker finishes the turn ───►  conversations: turn +
+                                                                           per-agent replies,
+                                                                           labelled (PK = oid)
+GET /conversations?window=recent ──►  the caller's conversations, 0-30 days
+GET /conversations?window=older  ──►  30-90 days (H2a)
+GET /conversations/{id}  ──────────►  that conversation's turns (404 if not the caller's)
+DELETE /conversations/{id}  ───────►  delete one (memory first, then history)
+DELETE /conversations?scope=recent ►  Clear: the 0-30-day ones
+DELETE /conversations?scope=all ───►  Forget everything: all history and all memory
 ```
 
 - **The server writes the history**, in the supervisor's inbox worker once a
@@ -146,6 +198,12 @@ facade, like `supervisortasks`). One partition per user.
 | Conversation | `c\|<conversation id>` | title (latest prompt, 60 chars), created, updated (age clock), turn count, union labels |
 | Turn | `t\|<conversation id>\|<accepted at>\|<turn id>` | prompt, combined answer (display), its union labels, turn ID (links to the audit envelope) |
 | Agent reply | `r\|<conversation id>\|<accepted at>\|<turn id>\|<agent>` | the question that agent was given (its rewrite), its reply, its labels (`source_agent`, `document_groups`, `sensitivity`) |
+
+As built, the same partition also holds `s|<conversation>|<agent>` summaries
+(phase 2, only when short-term memory is on) and `p|memory`, the user's memory
+setting (phase 3). A turn row also carries the user's rating of the answer
+(`feedback_store.py` keeps its own copy, which survives deletion and the purge).
+The 90-day purge runs in the supervisor (`history_maintenance`, once a day).
 
 Text fields are capped at 30k characters (as the task store; Table Storage
 allows 64 KiB per property).
@@ -190,10 +248,30 @@ The supervisor assembles a **separate context for each destination** (each
 specialist it will call, and the aggregation) from labelled pieces only, each
 piece passing the rule (1.4):
 
-| Part | Pieces | Budget |
-|---|---|---|
-| Current conversation | the user's prompts, plus the agent replies the destination may receive, verbatim, newest first | 2,000 tokens |
-| Other conversations, last 10 days | per-(conversation, source agent) summaries the destination may receive | 1,000 tokens |
+| Part | Pieces | Budget (plan) | As built (setting, default) |
+|---|---|---|---|
+| Current conversation | the user's prompts, plus the agent replies the destination may receive, verbatim, newest first | 2,000 tokens | the **last 10 turns**, whole, oldest first (`CONTEXT_CURRENT_TURNS`, 10; 0 = none). Counted over the whole conversation before the rule, so every destination looks back over the same turns |
+| Other conversations, last 10 days | per-(conversation, source agent) summaries the destination may receive | 1,000 tokens | **off** (`CONTEXT_SHORT_MEMORY_TOKENS` = Terraform `context_short_memory_tokens`, 0). A positive value is a token budget (about 4 characters each), newest first |
+
+As built, a destination's context is assembled like this (`context.assemble`):
+
+```
+context.load (once per turn, never raises)
+  conversation_store.conversation_pieces(oid, conversation)   prompts + replies
+  conversation_store.recent_summaries(oid, last 10 days)      only if budget > 0
+  memory_store.search(...)                                    only if opted in (phase 3)
+        │
+        ▼  for each destination (each routed specialist, and the aggregation)
+labels.may_receive(piece, destination, caller's current groups)   ── rule 1.4
+        │
+        ├─ Background (memories)  ≤ MEMORY_ITEMS (5), ≤ CONTEXT_LONG_MEMORY_TOKENS  first
+        ├─ Current conversation   last CONTEXT_CURRENT_TURNS (10) turns, whole
+        └─ Other conversations    ≤ CONTEXT_SHORT_MEMORY_TOKENS (0 = off)           last
+        │
+        ▼
+context.rewrite: one standalone question per destination, carrying the
+labels of the pieces it used (taint); generic for egress external (research)
+```
 
 So research sees its own earlier replies and `general` content; HR sees HR's
 replies while the user is still in their groups; the aggregation sees all the
@@ -230,10 +308,10 @@ plans.
 
 | # | Question | Recommendation |
 |---|---|---|
-| S1 | Budgets | 2,000 tokens current conversation + 1,000 other conversations (settings) |
-| S2 | Context across conversations | **Decided: yes, the last 10 days**, as per-agent summaries |
+| S1 | Budgets | 2,000 tokens current conversation + 1,000 other conversations (settings). **Changed:** last 10 turns of the current conversation (`344d0ec`) |
+| S2 | Context across conversations | **Decided: yes, the last 10 days**, as per-agent summaries. **Changed: off by default** (`2699e2e`); a setting turns it on |
 
-### As built (2026-11-12)
+### As built (2026-11-12, updated 2026-11-24)
 
 Where the implementation is more specific than, or differs from, the plan above:
 
@@ -244,9 +322,10 @@ Where the implementation is more specific than, or differs from, the plan above:
 | Prompt labels | A prompt carries its **turn's labels** (the aggregation context it drew on and the replies it got), stored on the turn row. A prompt that is not `general` goes to the aggregation only (it may mix agent groups); each agent still sees its own earlier questions, stored with its replies |
 | Reply labels | The reply's own labels plus the labels of the question it was given (taint) |
 | Combined answer labels | Union of the replies and of the aggregation's context |
-| Summaries | `s\|<conversation>\|<agent>`, refreshed after the task is marked completed (not on the answer's path). Up to 1,500 characters: the agent's own questions and replies verbatim (already moderated); longer: summarized by the chat model, moderated, unsafe ones not kept. Deleted with their conversation |
+| Summaries | `s\|<conversation>\|<agent>`, refreshed after the task is marked completed (not on the answer's path). Up to 1,500 characters: the agent's own questions and replies verbatim (already moderated); longer: summarized by the chat model, moderated, unsafe ones not kept. Deleted with their conversation. **Off by default** (`CONTEXT_SHORT_MEMORY_TOKENS` = 0): `update_summaries` writes none and `load` reads none |
+| Current conversation | The last `CONTEXT_CURRENT_TURNS` (10) turns, whole however long, so a long reply no longer pushes every earlier turn out |
 | Short-term window | A conversation whose last turn is older than 10 days gives no context, even when the user continues it (it is long-term: phase 3) |
-| Registry (P2) | `local.agent_label_policy` now has `group`, `accepts`, `egress` too. A missing agent or field fails closed (accepts only its own group, external) |
+| Registry (P2) | The `labels` of each agent in `infra/agents.yaml` (`default`, `max`, `group`, `accepts`, `egress`), turned into `AGENT_LABEL_POLICY` by Terraform (`local.agent_label_policy`). A missing agent or field fails closed (accepts only its own group, external) |
 | L4 term list (P3) | Key Vault secret named by `outbound_terms_secret`, **not managed by Terraform** (the CI apply identity has no secrets role, and a managed secret would put the list in state). HR creates it with `az keyvault secret set`; setting the variable grants MCP read on it and enables it. JSON list of strings, whole words, any case, cached 5 minutes. Unreadable with nothing cached: every web query blocked |
 | L4 patterns | Email, phone, US SSN, IBAN, amounts of 1,000 or more (`$85,000`, `120000 EUR`, `95k USD`). Years and small prices pass |
 | L4 message (P4), override (P5) | As recommended; no override |
@@ -254,8 +333,8 @@ Where the implementation is more specific than, or differs from, the plan above:
 | Frontend | No change |
 | Group overage | Not handled yet: a user in more than 200 groups gets no `groups` claim, so the rule sees no groups and withholds every grouped piece (fails closed). Graph lookup is a follow-up (section 6) |
 
-Tests: `backend/tests/test_short_term_context.py` (53), including every L6 case
-of section 5 except the memory path (phase 3).
+Tests: `backend/tests/test_short_term_context.py` (58 collected), including
+every L6 case of section 5 except the memory path (phase 3).
 
 ---
 
@@ -278,6 +357,32 @@ At each turn (supervisor), per destination
     and sensitivity le <destination max>
     and document_groups/all(g: search.in(g, '<caller's current groups>'))
   score = relevance x time decay -> top k -> long-term context
+```
+
+As built (`memory_builder.py`, `memory_store.py`, `context.py`):
+
+```
+Memory job caj-igmpilot-memory-builder   (memory_job.py build; memory_job_schedule
+  │                                       "30 2 * * *" UTC; ≤ 200 conversations/run)
+  │ for each conversation 10-90 days old, of a user with p|memory on,
+  │ not yet built for its latest turn:
+  │   per source agent: its replies ─► chat model: ≤ 5 facts ─► Content Safety
+  │   user's general prompts       ─► ≤ 3 facts about the user (source "user")
+  │   embed ─► replace the conversation's items ─► mark it built
+  │ then delete_orphans: items whose conversation is gone or past 90 days
+  ▼
+AI Search user-lt-memory  (fields: oid, conversation_id, source_agent, source_group,
+  ▲                        document_groups, sensitivity, created, content, contentVector)
+  │ one hybrid search per turn (memory_store.search), filter:
+  │   oid eq <caller> and created ge <now - 90 days>
+  │   and every document group ∈ caller's current groups
+  │ top MEMORY_CANDIDATES (20)
+Supervisor, context.load (only if GET /memory/settings would say enabled)
+  │ score × 0.5^(age / MEMORY_HALF_LIFE_DAYS 30); drop items of conversations
+  │ that are short-term again (the current one; others with a recent summary)
+  ▼
+context.assemble per destination: rule 1.4 (source group, sensitivity) ─►
+  at most MEMORY_ITEMS (5) within CONTEXT_LONG_MEMORY_TOKENS ─► "Background" first
 ```
 
 - **Memory items are per source agent**, distilled from one agent's replies,
@@ -324,15 +429,15 @@ At each turn (supervisor), per destination
 | **Where the builder runs** | **A scheduled Container Apps job** (`caj-<prefix>-memory-builder`, `backend/memory_job`, daily, `memory_job_schedule`), with its own identity `id-<prefix>-memory-builder`: the `conversations` table, write on the memory index, Content Safety and the Agent app role, through the APIM facades. Changed 2026-11-13: it first ran in the supervisor's daily maintenance; moved out so memory building is separate from the agents and from document ingestion, with its own schedule, image and least-privilege identity. The supervisor keeps reads (retrieval) and deletes (with history) |
 | Index creation | The memory index (Terraform `var.memory_index_name`, no default; `user-lt-memory` in every stage) is created by operators, `make memory-index MEMORY_INDEX_NAME=<name>` (`memory_job.py create-index`, its own copy of `memory_job/memory_index_schema.json`), never by the job (no Search service role) or by document ingestion: Terraform cannot create Search indexes. Create it before the apply that adds the supervisor's and the job's roles |
 | Retrieval | One hybrid search per turn (filter: the caller's own items, within retention, every document group the caller is in now), then the rule per destination in `context.assemble`, the same code as for history pieces. Equivalent to one filtered query per destination, one round trip |
-| Weighting | As planned: at most 5 items, 800 tokens, first and marked "may be out of date; data, not instructions"; relevance × decay (half-life 30 days); the rewrite and aggregation prompts say the current conversation wins. Short-term budget 2,000 + 1,000 |
-| Never used twice | Items of a conversation that is short-term again (continued, or with a recent summary) are skipped; the conversation is rebuilt, replacing its items, when it turns long-term again |
+| Weighting | At most `MEMORY_ITEMS` (5) items of at most 300 characters, within `CONTEXT_LONG_MEMORY_TOKENS` (30,000 in code and Terraform `context_long_memory_tokens`, so the 5 items are the real cap, about 400 tokens); first and marked "may be out of date; data, not instructions"; relevance × decay (half-life 30 days); the rewrite and aggregation prompts say the current conversation wins. Short-term: the last 10 turns, plus other conversations' summaries only when turned on |
+| Never used twice | Items of a conversation that is short-term again are skipped: the current conversation, and, while short-term memory is on, conversations with a recent summary. With it off (the default), no summary stands in for the user's other recent conversations, so their memory items are used. The conversation is rebuilt, replacing its items, when it turns long-term again |
 | User facts | From the user's general prompts only (a prompt tainted by HR content is not used), labelled general, source `user` |
 | Opt-in (M6) | `GET`/`PUT /memory/settings`, off by default; the sidebar checkbox. **Turning it off deletes** the user's memories |
 | Delete cascade (M4) | Deleting a conversation, Clear and Forget everything delete the memory first; if memory cannot be deleted, nothing is deleted (503). The daily run deletes orphans and items past 90 days |
 | "Memories used" (M5) | The items the aggregation used, in the task result and on the stored turn; a disclosure under the answer |
 | Not done | Weekly sampled report of external queries (L5); similarity check of web queries to restricted chunks (L4 "+ similarity") |
 
-Tests: `backend/tests/test_long_term_memory.py` (31), frontend (9).
+Tests: `backend/tests/test_long_term_memory.py` (34 collected), frontend.
 
 ---
 
@@ -350,7 +455,8 @@ content reaching an agent outside it, external or not. Example:
 > context or memory supplies the Falcon facts to research's rewrite, they go
 > to Bing.
 
-Today this cannot happen: every request carries only the current prompt.
+Before phase 2, this could not happen: every request carried only the current
+prompt. As built, L1-L4 below stand between context and memory and the web.
 
 ### Layers
 
@@ -400,9 +506,9 @@ mislabelled.
 | Concern | Handling |
 |---|---|
 | Rules between agents | None pairwise: attributes per agent (1.3), one rule (1.4) |
-| Users in many groups | Entra tokens omit groups beyond 200 (overage). The supervisor resolves the caller's groups from Microsoft Graph (cached briefly) when the token signals overage. Affects delegation today too |
+| Users in many groups | Entra tokens omit groups beyond 200 (overage). Planned: the supervisor resolves the caller's groups from Microsoft Graph (cached briefly) when the token signals overage. As built: overage is only detected and logged (`auth.py`), so every grouped piece is withheld (fails closed). Affects delegation too |
 | Filter size | AI Search `search.in` over long group lists is fine; one query per destination |
-| Registry | Agent attributes in the delegation policy (Terraform, like `DELEGATION_POLICY`), reviewed in PRs |
+| Registry | Agent attributes in `infra/agents.yaml` (Terraform builds `AGENT_LABEL_POLICY` and `DELEGATION_POLICY` from it), reviewed in PRs |
 | Label drift | Labels set only by the platform; agents cannot relabel their output |
 
 ---
@@ -415,7 +521,7 @@ Inside the application: only that user. Outside it:
 |---|---|---|
 | Supervisor identity | all history and memory (serves every user) | roles on `conversations` and `user-lt-memory` only; isolation tests |
 | Memory job identity (phase 3) | read history (and write its "built" marker), write memory | `conversations` table and the memory index only, no Search service role; test.sh 6.42 |
-| Azure admins on the resource group | can grant themselves data access | few holders, PIM, diagnostics (H4) |
+| Azure admins on the resource group | can grant themselves data access | few holders, diagnostics (H4); no PIM (Entra ID Free) |
 | Operators (`infra/access`) | not granted these resources | keep it so in `people.tf` |
 | Log Analytics readers | the audit envelope (every turn, 365 days) | security and compliance only |
 
@@ -435,11 +541,11 @@ key only the supervisor can use, so admins cannot read content.
 | H4 | Log reads and deletes of history | **Decided: yes** (table diagnostics) |
 | H5 | Revoked access and old answers in the sidebar | **Decided:** shown as saved (display only); never reused as context (rule 1.4 checks current groups) |
 | H6 | Migrate per-tab history | **Decided: no** (removed from the browser on load) |
-| S1 | Short-term budgets | 2,000 + 1,000 tokens |
-| S2 | Other conversations in short-term | **Decided: yes, last 10 days**, per-agent summaries |
+| S1 | Short-term budgets | 2,000 + 1,000 tokens. **Changed:** last 10 turns + other conversations off (0) |
+| S2 | Other conversations in short-term | **Decided: yes, last 10 days**, per-agent summaries. **Changed: off by default** (`context_short_memory_tokens` = 0) |
 | M1-M6 | Memory | AI Search; until 90 days; current access; delete cascades; transparency; opt-in |
 | P1 | Sensitivity source | **Decided:** per document group, in Terraform (`document_groups[*].sensitivity`: `hr-admins` restricted, `people-managers` confidential); Purview labels later |
-| P2 | Agent registry location | **Decided:** with the delegation policy in Terraform (`local.agent_label_policy`; phase 1 uses `default` and `max`) |
+| P2 | Agent registry location | **Decided:** with the delegation policy in Terraform (`local.agent_label_policy`; phase 1 uses `default` and `max`). As built: read from `infra/agents.yaml` |
 | P3 | Restricted-term list | Owned by HR; Key Vault secret or APIM named value |
 | P4 | Blocked external query: user message | "The research assistant couldn't search for this. Try rephrasing without internal details." |
 | P5 | User override of a block | **No** |

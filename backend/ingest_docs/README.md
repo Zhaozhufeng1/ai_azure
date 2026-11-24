@@ -4,17 +4,35 @@ Upload, replace or delete a document in the `hr-docs` container, and the
 documents index follows within seconds. No pipeline to run.
 
 ```
-hr-docs container ──BlobCreated / BlobDeleted──▶ Event Grid system topic
-   (docs storage)                                  │  writes with its own identity
+hr-docs container ──BlobCreated / BlobDeleted──▶ Event Grid system topic egst-<prefix>-docs
+   (docs storage)     names ending .md / .txt      │  subscription docs-to-doc-ingest,
+                      (doc_ingest_blob_suffixes)   │  writes with its own identity;
+                                                   │  undeliverable for 24 h ─▶ st<prefix>evdl
                                                    ▼
-                                 queue doc-events  (st<prefix>func)
+                                 queue doc-events  (st<prefix>func, messages kept 7 days)
                                                    ▲  polled (pull) with the Function's identity
-                                                   │
+                                                   │  12 failed attempts ─▶ doc-events-poison
                                  func-<prefix>-doc-ingest  (Flex Consumption, Python 3.11)
                                    │ APIM /blob    read the blob and its metadata
                                    │ APIM /openai  embed the text (Agent app role, kill switch)
                                    ▼ APIM /search  upsert / delete in the documents index
-                                 hr-docs index
+                                 hr-docs index  (group_ids = the blob's ACL, source_blob)
+```
+
+Inside the Function, one message:
+
+```
+function_app.ingest_docs(msg)
+  parse_queue_message ── not one event ──▶ log "Queue message <id> ignored", acknowledge
+  DocIngestor.handle_event(event_type, subject)
+    parse_subject; other container or event type ──▶ Outcome "ignored"
+    sync_blob(blob)
+      BlobReader.get ── 404 ──▶ SearchIndex.ids_from_blob + delete       ──▶ "removed"
+      _document: parse_group_ids, document_key, decode_text,
+                 AoaiClient.embed (kill switch), vector size check
+          RejectedDocument ──▶ delete everything from this blob           ──▶ "rejected"
+      SearchIndex.upsert (mergeOrUpload); delete other ids from the blob  ──▶ "indexed"
+  TransientError / other exception ──▶ raised: the message is retried
 ```
 
 Pull, not push: nothing calls the Function, so it has no trigger endpoint and
@@ -60,7 +78,7 @@ Set by whoever uploads the blob:
 
 | Metadata | Required | Meaning |
 |---|---|---|
-| `group_ids` | yes | Comma-separated Entra **group object IDs**, or `public`. Group *names* are refused: tokens carry object IDs, so a name would match no user. |
+| `group_ids` | yes | Comma-separated Entra **group object IDs**, or `public`. Group *names* are refused: tokens carry object IDs, so a name would match no user. IDs are lowercased and duplicates dropped. |
 | `document_id` | no | The index key (letters, digits, `_`, `-`, `=`). Default: derived from the blob name (URL-safe base64). |
 | `title` | no | Percent-encoded (metadata is ASCII-only HTTP headers). Default: the file name without its extension. |
 
@@ -78,7 +96,9 @@ the people and pipelines that publish HR documents.
 
 The Function logs these as warnings: `Document rejected: blob=... <reason>`.
 A queue message that isn't one blob event (not JSON, no event type or
-subject) is acknowledged too: `Queue message <id> ignored: <reason>`.
+subject) is acknowledged too: `Queue message <id> ignored: <reason>`. An event
+for another container, of another type, or with a subject that isn't a blob
+is acknowledged as `Document ignored`.
 
 ### Retried (transient: the Function fails and the message comes back)
 
@@ -94,8 +114,8 @@ to `doc-events`.
 
 Event Grid's own dead-letter container (`deadletter` in its own account
 `st<prefix>evdl`; `terraform output doc_ingest_deadletter_url`) only gets events
-it could not write to the queue within 24 hours, for example while its queue
-role is missing. It has an account of its own because Event Grid accepts only an
+it could not write to the queue within 24 hours (up to 30 delivery attempts), for
+example while its queue role is missing. It has an account of its own because Event Grid accepts only an
 account-scoped role for dead-lettering, and that role must not reach the
 Function's runtime account (its code package).
 
@@ -134,6 +154,7 @@ the APIM facades:
 | Upsert, find by `source_blob`, delete | `/search` | Search Index Data Contributor on the documents index only (`infra/modules/identity`). No Search service role: it can't change the index definition. |
 | Host state, package download | its own storage account | Storage Blob Data Owner on `st<prefix>func` (`infra/modules/doc_ingest`) |
 | The queue trigger (`doc-events`, `doc-events-poison`) | its own storage account | Storage Queue Data Contributor on `st<prefix>func` (`infra/modules/doc_ingest`) |
+| Host telemetry | Application Insights | Monitoring Metrics Publisher (`infra/modules/identity`; local auth is off there) |
 
 The facades admit its client ID (`apim_outbound.tf`: `blob`, `search`).
 
@@ -147,10 +168,11 @@ Set by Terraform as app settings (`infra/modules/doc_ingest`):
 | `DOCS_CONTAINER` | `hr-docs` |
 | `SEARCH_ENDPOINT` | `<apim>/search` |
 | `SEARCH_INDEX_NAME` | `var.search_index_name` (`hr-docs`) |
-| `APIM_BASE_URL`, `API_AUDIENCE`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Embeddings through APIM |
+| `APIM_BASE_URL`, `API_AUDIENCE` (`api://igm-pilot-agents`), `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Embeddings through APIM |
 | `KILL_SWITCH_STATE_URL`, `KILL_SWITCH_TOKEN_SCOPE` | The kill switch (`AoaiClient` enforces it) |
 | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` | The user-assigned identity |
 | `AzureWebJobsStorage__*` | Identity-based host storage and the queue trigger's connection (no keys) |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING`, `APPLICATIONINSIGHTS_AUTHENTICATION_STRING` | Host telemetry, signed in with the user-assigned identity (`Authorization=AAD;ClientId=...`) |
 | `MAX_DOCUMENT_CHARS`, `VECTOR_DIMENSIONS` | Optional: 24000, 1536 |
 
 ## Setup (once)
@@ -191,7 +213,8 @@ Set by Terraform as app settings (`infra/modules/doc_ingest`):
    doc_ingest_events_enabled = true
    ```
 
-   then plan and apply. This can go with step 2: the subscription writes to
+   then plan and apply. Only blobs whose names end in `doc_ingest_blob_suffixes`
+   (default `.md`, `.txt`) send events. This can go with step 2: the subscription writes to
    the queue, not the Function, so events just wait until the code is
    deployed.
 

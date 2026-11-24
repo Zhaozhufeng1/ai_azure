@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Create or refresh the GitHub side of CI/CD for a stage: the environments
-# (dev-plan, dev-infra, dev), their variables, and TF_PLAN_ENABLED. Managed by
-# infra/access/github_settings.tf; this only supplies the GitHub token.
+# (dev-plan, dev-infra, dev, and dev-access-review when
+# github_environments.review is set), their variables, and the repository
+# variables (github_repository_variables: TF_PLAN_ENABLED,
+# ACCESS_REVIEW_ENABLED, ...). Managed by infra/access (github.tf,
+# github_settings.tf), so this runs the whole access configuration's
+# init/plan/apply for the stage; it only supplies the GitHub token.
 # Usage: scripts/github-setup.sh [stage]   (default dev)
 set -euo pipefail
 cd "$(dirname "$0")/.."

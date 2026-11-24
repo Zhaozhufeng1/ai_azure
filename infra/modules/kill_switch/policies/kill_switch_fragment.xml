@@ -5,8 +5,10 @@
     ksAgent  agent_id of the caller (else derived from the validated JWT in
              variable "jwt": its azp/appid client ID looked up in the named
              value kill-switch-agent-ids, "clientId=agentId;...")
-    ksModel  model deployment (from /openai/deployments/{name}/...)
-    ksRoute  "<source>:<target>", e.g. "*:ai_search" for a tool API
+    ksModel  model deployment (from /openai/deployments/{name}/..., or the
+             JSON body's "model" on the v1 API; aoai.xml)
+    ksRoute  "<source>:<target>", e.g. "*:keyvault" for an outbound facade
+             (passthrough.xml)
 
   State: named value kill-switch-state, base64 of the kill switch JSON
   (igm_kill_switch/state.py), written by `python -m igm_kill_switch`.

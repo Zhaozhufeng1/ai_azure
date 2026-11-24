@@ -1,8 +1,8 @@
 """Agent manifest: the registry of agents, routes, models and tools the kill switch governs.
 
 The manifest (data/agent_manifest.json) is the authoritative inventory
-for containment: a kill may only name an agent, model, tool or route listed
-here, so a typo cannot silently "kill" nothing. Its JSON Schema
+for containment: a kill may only name an agent, model, tool, APIM outbound
+facade or route listed here, so a typo cannot silently "kill" nothing. Its JSON Schema
 (data/agent_manifest.schema.json) is generated from these models
 (`python -m igm_kill_switch manifest --schema`).
 """
@@ -72,6 +72,20 @@ class ToolEntry(_Model):
     enforced_at: list[str]
 
 
+class FacadeEntry(_Model):
+    facade_id: str = Field(
+        description="APIM outbound facade: the API path (infra/apim_outbound.tf, outbound_apis)."
+    )
+    backend: str
+    callers: list[str] = Field(
+        description="Who APIM admits on it (agents by agent_id; jobs and functions by name)."
+    )
+    enforced_at: list[str] = Field(
+        description="apim.outbound: the facade policy checks route '*:<facade_id>'."
+    )
+    continuity: str = Field(description="What stops, and what keeps working, when it is killed.")
+
+
 class Manifest(_Model):
     schema_version: Literal["0.1"]
     system: str
@@ -79,6 +93,7 @@ class Manifest(_Model):
     agents: list[AgentEntry]
     models: list[ModelEntry]
     tools: list[ToolEntry]
+    facades: list[FacadeEntry] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _consistent(self) -> Manifest:
@@ -102,6 +117,12 @@ class Manifest(_Model):
                 known = agent_ids if route.kind == "delegation" else self.tool_ids
                 if target not in known:
                     raise ValueError(f"Route {route.route_id} targets unknown {route.kind}")
+        facade_ids = self.facade_ids
+        if len(facade_ids) != len(self.facades):
+            raise ValueError("Duplicate facade_id")
+        shadowed = facade_ids & (agent_ids | self.tool_ids | self.direct_targets)
+        if shadowed:
+            raise ValueError(f"Facade {sorted(shadowed)} shadows an agent, tool or direct route")
         kinds = {m.model_id: m.kind for m in self.models}
         for model in self.models:
             if model.fallback is None:
@@ -124,6 +145,10 @@ class Manifest(_Model):
     @property
     def tool_ids(self) -> set[str]:
         return {t.tool_id for t in self.tools}
+
+    @property
+    def facade_ids(self) -> set[str]:
+        return {f.facade_id for f in self.facades}
 
     @property
     def route_ids(self) -> set[str]:
@@ -149,9 +174,16 @@ class Manifest(_Model):
             if source != WILDCARD and source not in self.agent_ids:
                 raise KillStateError(f"Unknown route source {source!r}")
             if target != WILDCARD and target not in (
-                self.agent_ids | self.tool_ids | self.direct_targets
+                self.agent_ids | self.tool_ids | self.direct_targets | self.facade_ids
             ):
                 raise KillStateError(f"Unknown route target {target!r}")
+            if target in self.facade_ids and source != WILDCARD:
+                # APIM's facade policy checks the route '*:<facade>' only, so a
+                # source-specific kill would be accepted and enforced nowhere.
+                raise KillStateError(
+                    f"Facade {target!r} is checked in APIM for every caller: use route "
+                    f"'*:{target}' (or kill the calling agent)"
+                )
             if source == WILDCARD and target == WILDCARD:
                 raise KillStateError("Route '*:*' stops everything: use a global kill")
 

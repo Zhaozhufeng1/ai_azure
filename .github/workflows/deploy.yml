@@ -5,9 +5,11 @@ name: Deploy to ACA
 # plan or apply. Run by hand, Terraform must already match this commit.
 #
 # Five toggles, any combination:
-#   agents     build and roll out supervisor, research, hr, mcp, the
-#              memory job and the turn-envelope curator job (the jobs'
-#              images; they run on their schedules)
+#   agents     build and roll out supervisor, research, hr, mcp, and the
+#              images of the memory job, the kill-switch job and the
+#              turn-envelope curator job (a job's next run uses its new
+#              image: the memory and curator jobs run on schedules, the
+#              kill-switch job when the Sentinel playbook starts it)
 #   functions  package and publish the doc ingestion Function
 #              (backend/ingest_docs, func-<prefix>-doc-ingest; it pulls
 #              the docs container's blob events from a storage queue)
@@ -100,10 +102,10 @@ permissions:
   id-token: write # OIDC token for azure/login
   contents: read
 
-env:
-  ACR_NAME: crigmpilot
-  RESOURCE_GROUP: rg-igm-architecture-design
-  NAME_PREFIX: igmpilot
+# RESOURCE_GROUP, NAME_PREFIX and ACR_NAME (cr<prefix>) are not fixed here:
+# each job reads them from infra/env/<environment>/stage.tfvars right after
+# checkout (scripts/stage-env.sh), so staging and prod never use dev's registry
+# or resource group. A stage whose file still has <placeholders> fails there.
 
 jobs:
   build-and-deploy:
@@ -149,6 +151,9 @@ jobs:
             job: true
     steps:
       - uses: actions/checkout@v4
+
+      - name: Stage settings (infra/env/<environment>/stage.tfvars)
+        run: scripts/stage-env.sh "${{ inputs.environment || 'dev' }}" >> "$GITHUB_ENV"
 
       - name: Azure login (OIDC)
         uses: azure/login@v2
@@ -199,6 +204,9 @@ jobs:
       REPOSITORY: eval/phoenix
     steps:
       - uses: actions/checkout@v4
+
+      - name: Stage settings (infra/env/<environment>/stage.tfvars)
+        run: scripts/stage-env.sh "${{ inputs.environment || 'dev' }}" >> "$GITHUB_ENV"
 
       - name: Azure login (OIDC)
         uses: azure/login@v2
@@ -256,6 +264,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Stage settings (infra/env/<environment>/stage.tfvars)
+        run: scripts/stage-env.sh "${{ inputs.environment || 'dev' }}" >> "$GITHUB_ENV"
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -298,6 +309,9 @@ jobs:
     environment: ${{ inputs.environment || 'dev' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Stage settings (infra/env/<environment>/stage.tfvars)
+        run: scripts/stage-env.sh "${{ inputs.environment || 'dev' }}" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -340,6 +354,9 @@ jobs:
     environment: ${{ inputs.environment || 'dev' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Stage settings (infra/env/<environment>/stage.tfvars)
+        run: scripts/stage-env.sh "${{ inputs.environment || 'dev' }}" >> "$GITHUB_ENV"
 
       - name: Azure login (OIDC)
         uses: azure/login@v2

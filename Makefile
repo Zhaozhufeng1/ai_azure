@@ -45,6 +45,7 @@ install: ## Install shared lib + all backend deps (into current venv)
 	for a in $(AGENTS); do pip install -r $(BACKEND)/agents/$$a/requirements.txt; done
 	pip install -r $(BACKEND)/mcp_server/requirements.txt
 	pip install -r $(BACKEND)/ingestion_local/requirements.txt
+	pip install -r $(BACKEND)/audit_envelope/curator/requirements.txt
 	pip install -e $(BACKEND)/eval
 
 .PHONY: frontend-install
@@ -83,8 +84,9 @@ dev-frontend: ## Run the Vite dev server
 
 .PHONY: ingest_local
 # Settings default to the deployed values (terraform outputs); anything already
-# set in the environment wins. Runs as your `az login` user (needs the
-# ingestion_* roles from infra/modules/identity).
+# set in the environment wins. Runs as your `az login` user: an operator
+# (people/operators.yaml: docs blob and search roles) with the Agent role for
+# embeddings (people/app-roles.yaml, ingestion), both applied by infra/access.
 TF_OUT = terraform -chdir=$(CURDIR)/infra output -raw
 # Document ingestion only (backend/ingestion_local): the documents index and the HR
 # documents. Long-term memory is the memory job (below), never ingestion.
@@ -159,7 +161,7 @@ KILL_SWITCH_JOB_REPO = jobs/kill-switch
 KILL_SWITCH_JOB = caj-$(NAME_PREFIX)-kill-switch
 
 .PHONY: images
-images: ## Build backend images, the curator and the memory job locally (linux/amd64, as Container Apps runs) + frontend
+images: ## Build the service images and the curator, memory and kill-switch job images locally (linux/amd64) + frontend
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
 		docker build --platform linux/amd64 -f "$(BACKEND)/$$file" -t "$(REGISTRY)/$$repo:$(TAG)" $(BACKEND); \
@@ -172,7 +174,7 @@ images: ## Build backend images, the curator and the memory job locally (linux/a
 	docker build -t igmpilot-frontend:$(TAG) frontend
 
 .PHONY: push
-push: ## Push locally built backend, curator and memory job images to the registry
+push: ## Push the locally built service, curator, memory and kill-switch job images to the registry
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
 		docker push "$(REGISTRY)/$$repo:$(TAG)"; \
@@ -182,7 +184,7 @@ push: ## Push locally built backend, curator and memory job images to the regist
 	docker push "$(REGISTRY)/$(KILL_SWITCH_JOB_REPO):$(TAG)"
 
 .PHONY: acr-build
-acr-build: ## Build + push backend, curator and memory job images in ACR (no local Docker): tags TAG and git SHA
+acr-build: ## Build + push service, curator, memory and kill-switch job images in ACR (no Docker): TAG + git SHA
 	sha=$$(git rev-parse --short HEAD); \
 	for s in $(SERVICES); do \
 		IFS=: read -r svc file repo app <<< "$$s"; \
@@ -219,7 +221,7 @@ rollout: ## Roll the container apps, the curator, the memory job and the kill-sw
 	fi
 
 .PHONY: min-replicas
-min-replicas: ## Keep 1 replica of each specialist (they pull from Service Bus; terraform apply resets to 0)
+min-replicas: ## Set min replicas 1 on the specialists again (Terraform sets 1; they pull from Service Bus)
 	for app in hr research; do \
 		az containerapp update -n "ca-$(NAME_PREFIX)-$$app" -g $(RESOURCE_GROUP) --min-replicas 1 \
 			--query properties.latestRevisionName -o tsv || exit 1; \
@@ -330,12 +332,12 @@ tf-init: ## terraform init for STAGE against its remote state (env/<stage>/backe
 	terraform -chdir=infra init -input=false -backend-config=$(STAGE_DIR)/backend.hcl
 
 .PHONY: tf-plan
-tf-plan: ## terraform plan for STAGE (default dev), saved to infra/env/<stage>/<stage>.tfplan
+tf-plan: ## terraform plan for STAGE (default dev), saved to infra/env/<stage>/<stage>.tfplan; TF_TARGET=<address> plans only that (new stage: module.search first)
 	@test -f infra/$(STAGE_DIR)/stage.tfvars || { echo "infra/$(STAGE_DIR)/stage.tfvars not found"; exit 1; }
-	terraform -chdir=infra plan $(STAGE_VARS) -out=$(STAGE_DIR)/$(STAGE).tfplan
+	terraform -chdir=infra plan $(STAGE_VARS) $(if $(TF_TARGET),-target=$(TF_TARGET)) -out=$(STAGE_DIR)/$(STAGE).tfplan
 
 .PHONY: deploy-frontend
-deploy-frontend: frontend-build ## Build the SPA and upload it to the static website ($$web)
+deploy-frontend: frontend-build ## Build the SPA and upload it to the static website ($web)
 	az storage blob upload-batch --account-name $(FRONTEND_STORAGE) --auth-mode login \
 		-s frontend/dist -d '$$web' --overwrite
 

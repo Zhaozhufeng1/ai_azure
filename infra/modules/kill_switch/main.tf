@@ -7,7 +7,8 @@
 #                                      fragment can tell which agent's managed
 #                                      identity called /openai
 #   policy fragment igm-kill-switch    the inline check, included by the agent
-#                                      facade, aoai and tool API policies
+#                                      (supervisor), aoai and outbound facade
+#                                      (passthrough) policies
 #   API governance                     GET /governance/kill-switch: the state
 #                                      for the services' in-process checks
 #                                      (Entra token for the agents API);

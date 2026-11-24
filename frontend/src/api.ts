@@ -83,7 +83,10 @@ export type Answer = {
 
 const DEFAULT_POLL_DELAY_MS = 2000;
 const MAX_POLL_DELAY_MS = 5000;
-// The server reports a task still pending after 10 minutes as failed.
+// The client gives up after 6 minutes. A queued task older than
+// TASK_MAX_AGE_SECONDS (240 s) is failed by the inbox worker, so a real answer
+// comes well before this; the server itself reports a task still pending after
+// TASK_RESULT_TIMEOUT_SECONDS (600 s) as failed.
 const POLL_TIMEOUT_MS = 6 * 60 * 1000;
 
 function sleep(ms: number): Promise<void> {

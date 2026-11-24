@@ -99,8 +99,16 @@ processing. The KQL and the curator did not need to change (see
    │
    ▼
  IgmTurnEnvelope_CL (90 days interactive, 365 total)
-   ├─ IgmTurnEnvelope      latest curation per TurnId (dedup view)
+   ├─ IgmTurnEnvelope      latest curation per TurnId (dedup view, + PhoenixTraceUrl)
    └─ Sentinel hunting query "IGM: conversation turns with security events, failures or ..."
+   │
+ RATED TURNS (same curator run, after the upload)
+ ───────────────────────────────────────────────
+   ▼
+ feedback table (trace_status = pending) ─▶ stored envelope ─▶ feedback/<oid>/<turn>.trace.json
+   │                                        (feedback_traces.py; row complete / missing)
+   ▼  phoenix_status = pending, when PHOENIX_URL and PHOENIX_API_KEY are set
+ Phoenix POST /v1/trace_annotations  user_feedback on the turn's trace (phoenix_feedback.py)
 
  IgmTurnTimeline(turn_id)   live drill-down straight from the source tables (no curator lag)
  IgmRecentTurns(caller_oid) live list of recent turns with their prompts: find a turn ID
@@ -252,7 +260,7 @@ generated from the same Terraform list). Lists keep at most the item count shown
 | `PlatformMetrics` | dynamic (200) | Window: AzureMetrics (1-minute bins overlapping the turn) of the apps in the trace, APIM, Service Bus, Azure OpenAI, AI Search, Key Vault, summarized per resource and metric: `maximum`, `average`, `total`, `bins` |
 | `EdgeRequests` | dynamic (10) | Window: Front Door access log entries for `/supervisor/` from the turn's `ClientIp` (the POST and the SPA's polls): `time`, `uri`, `status`, `trackingReference`, `wafAction` |
 | `CuratedAt` | datetime | When the curator ran (added by the curator) |
-| `CuratorVersion` | string | `1.0` (added by the curator) |
+| `CuratorVersion` | string | `CURATOR_VERSION` in `curator.py`, currently `1.1` (added by the curator) |
 | `TruncatedColumns` | dynamic | Columns the curator trimmed, as `Column:kept/total` (text columns by name); empty when complete |
 
 ## The curator
@@ -295,8 +303,8 @@ timeout, 1 retry), with its own user-assigned identity `id-igmpilot-turn-curator
    [Agent evals](../eval/README.md)). Rows with `phoenix_status = pending` (set by every rating
    change) and `trace_status = complete` get the trace annotation `user_feedback` on their
    turn's trace in Phoenix: label `up` / `down` / `none`, score 1 / 0 / none, annotator `HUMAN`,
-   one per user (identifier: the first 16 hex characters of the SHA-256 of the user's object
-   ID, never the ID itself). Upserted, so a changed rating replaces the earlier one. The row is
+   one per user (identifier: `user:` plus the first 16 hex characters of the SHA-256 of the
+   user's object ID, never the ID itself), through `POST /v1/trace_annotations?sync=true`. Upserted, so a changed rating replaces the earlier one. The row is
    then `synced` (`phoenix_at`, `phoenix_trace_url`); if Phoenix still has no such trace a
    day after the turn (the agents were not exporting yet), `missing`; otherwise it stays
    pending. Uses Phoenix's REST API with a system API key, read from Key Vault
@@ -326,7 +334,8 @@ then `Rated turns: N envelope(s) attached, M missing, P still pending`, then (st
 | `PHOENIX_PUBLIC_URL` | `PHOENIX_URL` | What people open (Front Door): the base of `phoenix_trace_url` on rating rows |
 | `PHOENIX_API_KEY` | none (step 7 skipped; also while it is the placeholder `not-set`) | The Key Vault secret `phoenix-ingest-key` (a Container Apps secret reference) |
 
-Options: `--dry-run` prints the envelopes as JSON lines and uploads nothing; `--start` and
+Options: `--dry-run` prints the envelopes as JSON lines and uploads nothing (steps 6 and 7 are
+skipped too); `--start` and
 `--end` (ISO 8601, both required together) replace the window, for backfill. The Logs Ingestion
 API rejects `TimeGenerated` values more than 2 days old, so backfill is limited to that.
 
@@ -386,8 +395,9 @@ documented with results in [`test-plan.md`](../../test-plan.md#phase-8-unified-a
 8.6–8.9 and 8.11 need `AGENT_TOKEN` (taken from `az account get-access-token --resource
 api://igm-pilot-agents` when unset); 8.5 and 8.7–8.11 need the `log-analytics` CLI extension
 and read access to `log-igmpilot`. Overrides: `APIM_URL`, `RESOURCE_GROUP`, `NAME_PREFIX`,
-`LOG_ANALYTICS_WORKSPACE`. Locally, `pytest backend/tests/audit_envelope` runs all 44 tests
-(curator 8, rated turns 7, schema consistency 3, turn context 26).
+`LOG_ANALYTICS_WORKSPACE`. Locally, `pytest backend/tests/audit_envelope` runs all 55 tests
+(curator 8, rated turns 7, ratings to Phoenix 11, schema consistency 3, turn context 26). `test.sh`
+8.3 runs the curator, rated-turn, Phoenix and schema files (29); 8.4 the turn context (26).
 
 ## Deploy
 
@@ -418,9 +428,10 @@ AUDIT_ENVELOPE_WAIT=1 ./scripts/test.sh phase8
 
 Without `--foreground`, `tf-script.sh` returns at once and applies in the background
 (`tail -f infra/tf-apply.log`). The module creates 20 resources: the table, DCE, DCR, four
-functions, the hunting query, the curator identity and its five role assignments, the job,
-per-app metric diagnostic settings for the four container apps, and the Azure OpenAI
-`RequestResponse` diagnostic setting.
+functions, the hunting query, the curator identity and its five role assignments (six with the
+Phoenix sync: Key Vault Secrets User on `phoenix-ingest-key`), the job, per-app metric
+diagnostic settings for the container apps of `infra/agents.yaml` (the three agents and `mcp`),
+and the Azure OpenAI `RequestResponse` diagnostic setting.
 
 If the job's first scheduled run comes before the image is pushed, it fails to pull; and right
 after the apply its first run may fail with `InsufficientAccessError` while the new role
@@ -553,7 +564,8 @@ curator); 8.3 fails until they agree. Bump `SchemaVersion` in the KQL when you d
 | Execution fails to start / image pull error | `audit/turn-curator` not pushed, or the job's identity has no AcrPull yet | `make acr-build rollout`; wait for role propagation |
 | Upload fails with 403 | Monitoring Metrics Publisher on the DCR missing or not yet propagated (also when uploading from a workstation) | Check `curator_ingest`; wait, or use `--dry-run` locally |
 | No envelope 25 minutes after a turn | The turn has no `turn_completed` yet (still queued or running, or it will appear as `incomplete` about 25 min after it started), the job is not running, or the turn never started (refused before the turn, see [above](#how-a-turn-is-identified)) | Check `AppTraces \| where Properties.event_category == "turn" and Properties.turn_id == "<id>"`, then the job executions; `IgmTurnTimeline("<id>")` shows the live data |
-| Turn has `turn_started` but no `turn_completed`, and the user got "The request took too long to complete" | The inbox worker did not finish the deferred turn: the task store write failed (it logs `turn_completed` only after it), the answer's moderation raised, the message expired or was dead-lettered, or the worker was down (see [Deferred turns](#deferred-turns-asynchronous-requests)) | `IgmTurnTimeline("<id>")` for the worker's errors; dead-lettered messages in the `supervisor-inbox` subscription || `IgmTurnTimeline` returns nothing for a turn older than a day | Default `lookback` is `1d` | Pass a longer one: `IgmTurnTimeline("<id>", 7d)` |
+| Turn has `turn_started` but no `turn_completed`, and the user got "The request took too long to complete" | The inbox worker did not finish the deferred turn: the task store write failed (it logs `turn_completed` only after it), the answer's moderation raised, the message expired or was dead-lettered, or the worker was down (see [Deferred turns](#deferred-turns-asynchronous-requests)) | `IgmTurnTimeline("<id>")` for the worker's errors; dead-lettered messages in the `supervisor-inbox` subscription |
+| `IgmTurnTimeline` returns nothing for a turn older than a day | Default `lookback` is `1d` | Pass a longer one: `IgmTurnTimeline("<id>", 7d)` |
 | `Spans` empty, or only the supervisor's | Trace ID missing on the turn records, or the specialist ran a stale image without the hooks | Roll out current images (`make acr-build rollout`); check 8.8 |
 | `ConversationId` empty | The client sent no or a malformed `X-Conversation-Id` (curl, scripts) | Expected; the SPA always sends one |
 | `TruncatedColumns` not empty | A column exceeded 30 KB (very long turns) | The full detail is still in the source tables for 30 days: `IgmTurnTimeline` or `TraceId` |

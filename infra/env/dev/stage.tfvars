@@ -65,6 +65,9 @@ search_index_name = "hr-docs"
 doc_ingest_events_enabled = true
 # Users' long-term memory (no default). Create it before the apply that
 # grants the supervisor's and the memory job's roles: make memory-index MEMORY_INDEX_NAME=<name>.
+# New stage: make tf-plan TF_TARGET=module.search && make tf-apply first (the
+# search service only), then make doc-index and make memory-index, then the
+# full plan (infra/README.md, Access configuration).
 memory_index_name = "user-lt-memory"
 # Long-term memory job: one build per run (cron, UTC).
 memory_job_schedule = "30 2 * * *"
@@ -93,9 +96,10 @@ phoenix_export_enabled = true
 # ("Provisioning is restricted in this region", 2026-11-18): the trace store
 # runs in eastus2, reached through a private endpoint in the eastus VNet.
 phoenix_postgres_location = "eastus2"
-# Phoenix's playground, assistant and LLM evaluators on the eval deployment
-# (aoai_eval_deployment, gpt-5-mini-eval) through APIM /openai, as Phoenix's
-# managed identity: no key. Kill switch agent `phoenix`.
+# Phoenix's playground, assistant and LLM evaluators on aoai_phoenix_deployment
+# (gpt-6-luna-eval), falling back in APIM to aoai_eval_deployment
+# (gpt-5-mini-eval), through APIM /openai as Phoenix's managed identity: no
+# key. Kill switch agent `phoenix`.
 phoenix_llm_enabled = true
 
 # --- Agent catalog (Azure API Center, Free; infra/modules/api_center) ---

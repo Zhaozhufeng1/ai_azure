@@ -66,9 +66,10 @@ Key points to make:
 - **The identity comes from the token.** The groups are the `groups` claim of the user's
   Entra token, validated by the MCP server. Anything an agent or client says about groups is
   ignored.
-- **Fail closed.** No groups → public documents only. A document without a valid ACL is not
-  indexed, and an indexed one whose ACL becomes invalid is removed. A user in too many groups
-  for the token (over 200) is treated as having none.
+- **Fail closed.** No document groups → public documents only. A document without a valid ACL
+  is not indexed, and an indexed one whose ACL becomes invalid is removed. A user in too many
+  groups for the token (over 200) gets no `groups` claim, so APIM's platform access gate refuses
+  them (403) before the assistant is reached.
 - **One access model.** Who can read what is Entra group membership, reviewed as code
   (committed files under `infra/env/dev/people/`, changed in pull requests, then
   `make access-plan`), not a second permission system inside the app.
@@ -96,16 +97,26 @@ Publisher ──upload + metadata group_ids──▶ hr-docs container (stigmpil
 **Asking (Acts 1, 2, 4):**
 
 ```
-Chatbot ──user token──▶ APIM ─▶ Supervisor ─(Service Bus)─▶ HR specialist
-                                    │ OBO: MCP token for the same user
-                                    ▼
-                         MCP server  POST /tools/call (ai_search)
-                           validates the user's MCP token
-                           groups = token's groups claim   (request's groups ignored)
-                                    │
-                                    ▼
-                         AI Search, index hr-docs
-                           filter: group_ids/any(g: search.in(g, '<user's groups>,public'))
+Chatbot ──user token (api://igm-pilot-agents)──▶ Front Door ─▶ APIM /supervisor
+                                     validate-jwt; platform access gate: an agent user
+                                     group or environment group in the groups claim, else 403
+                                                   │
+                                                   ▼
+                                    Supervisor  router picks hr; DELEGATION_POLICY: the caller
+                                     must be in the hr agent user group (else delegation_denied)
+                                     OBO: the user token → an MCP token (api://igm-pilot-mcp)
+                                                   │ Service Bus (task carries the MCP token)
+                                                   ▼
+                                    HR specialist ──▶ APIM /mcp
+                                                   │
+                                                   ▼
+                                    MCP server  POST /tools/call (ai_search)
+                                     validates the user's MCP token
+                                     groups = token's groups claim   (request's groups ignored)
+                                                   │ span tool_ai_search
+                                                   ▼   (caller.groups, result.count)
+                                    AI Search, index hr-docs, filter:
+                                     group_ids/any(g: search.in(g, '<user's groups>,public'))
 ```
 
 | Layer | What it does | Where |
@@ -229,8 +240,8 @@ show_index
 - `show_index` lists the four sample documents, and **not** `hr-mgr-onboarding-001` (left over
   from a rehearsal). If it is there, run the [Clean-up](#clean-up) delete first.
 - All three windows signed in to the chatbot, each on a **new conversation**.
-- Ask each window "What is our PTO policy?" once to warm the specialists up (the first answer
-  after scale-to-zero is slow).
+- Ask each window "What is our PTO policy?" once to warm up the MCP server (it scales to zero;
+  the agents keep one replica, so the first answer after a quiet period is slow).
 - Membership is back to the baseline (Employee in no document group).
 
 ## Act 0: The knowledge base
@@ -519,9 +530,9 @@ there a few minutes after the blob is gone, the delete event was missed: upload 
   conversion step first.
 - **Membership changes apply at the next token.** The groups are read from the sign-in token, so
   a change applies when the user signs in again or the token is renewed (up to about an hour).
-- **Over 200 groups.** Entra then leaves the groups out of the token. The user is treated as
-  having no groups (public documents only) and a warning is logged; there is no Microsoft Graph
-  lookup.
+- **Over 200 groups.** Entra then leaves the groups out of the token. APIM's platform access
+  gate refuses such a user (403: no agent user group can be seen), and the services log a
+  warning; there is no Microsoft Graph lookup.
 - **Small sample.** Four short documents. The trimming works the same for a larger corpus, but
   relevance and chunking are not what this demo shows.
 - **The publisher decides.** Whoever can write to the `hr-docs` container decides who can read a
@@ -538,5 +549,6 @@ there a few minutes after the blob is gone, the delete event was missed: upload 
 | `Document …` line, but the answer has not changed | Answer drawn from the conversation's context, or the specialist still warming up | Ask in a **new** conversation |
 | Upload fails with 403 | The operator account lacks Storage Blob Data Contributor on `stigmpilotdocs` | Add it to `infra/env/dev/people/operators.yaml`, open a pull request, merge, then `make access-plan && make access-apply` |
 | `show_index` fails with 403 | No Search Index Data Contributor (operators have it) | As above |
-| Every answer is slow or fails | Specialists scaled to zero, or a kill is engaged | Warm up (pre-flight); `make kill-switch-status` |
+| Every answer is slow or fails | MCP server scaled to zero, or a kill is engaged | Warm up (pre-flight); `make kill-switch-status` |
+| A window shows "You do not have access to the IGM assistant yet …" (403) | The user is in no agent user group (APIM's platform access gate) | Add them to `infra/env/dev/people/agent-users/hr.yaml`, pull request, `make access-plan && make access-apply`, sign in again |
 | An Act 5 query returns nothing | Not yet ingested (1–3 minutes), or a different time range | Wait and re-run; widen `ago(…)` |

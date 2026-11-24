@@ -5,7 +5,9 @@
  * 5.2 Chat input
  * 5.3 Send message
  * 5.6 Markdown rendering
- * 5.7 Answer ratings (thumbs up / down)
+ * 5.7 Sidebar history
+ * 5.8 Long-term memory
+ * 5.9 Answer ratings (thumbs up / down)
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -315,7 +317,7 @@ describe("App — 5.6 Markdown rendering", () => {
     });
   });
 });
-describe("App — server-side history in the sidebar", () => {
+describe("App — 5.7 server-side history in the sidebar", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetHistory();
@@ -407,7 +409,7 @@ describe("App — server-side history in the sidebar", () => {
   });
 });
 
-describe("App — long-term memory", () => {
+describe("App — 5.8 long-term memory", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetHistory();
@@ -475,7 +477,7 @@ describe("App — long-term memory", () => {
 });
 
 
-describe("App — 5.7 answer ratings", () => {
+describe("App — 5.9 answer ratings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetHistory();

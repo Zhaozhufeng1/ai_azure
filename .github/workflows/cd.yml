@@ -5,10 +5,11 @@ name: CD
 #   2. plan     terraform plan against the remote state, saved as an artifact
 #   3. apply    the saved plan; only in a run started by hand with "apply"
 #               ticked (Actions > CD > Run workflow), never on a push
-#   4. deploy   images, Container Apps rollout and the SPA (deploy.yml); the
-#               eval platform's Phoenix only when backend/eval/phoenix
-#               changed in the push (or "phoenix" ticked in a run by hand),
-#               since a new Phoenix version migrates its database
+#   4. deploy   images, Container Apps rollout, the doc ingestion Function
+#               and the SPA (deploy.yml; never the reindex); the eval
+#               platform's Phoenix only when backend/eval/phoenix changed in
+#               the push (or "phoenix" ticked in a run by hand), since a new
+#               Phoenix version migrates its database
 #
 # Applying is manual because GitHub offers required reviewers on a private
 # repository only with GitHub Enterprise: without them, the dev-infra
