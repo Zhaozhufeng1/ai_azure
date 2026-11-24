@@ -164,13 +164,14 @@ class Settings(BaseModel):
     # Short-term context (context.py): the last CONTEXT_CURRENT_TURNS turns of
     # the current conversation (whole turns, however long; 0 = none), and
     # summaries of the user's other conversations updated in the last
-    # SHORT_TERM_DAYS within CONTEXT_SHORT_MEMORY_TOKENS (about 4 characters each).
+    # SHORT_TERM_DAYS within CONTEXT_SHORT_MEMORY_TOKENS (about 4 characters
+    # each; 0 = off, the default: no summaries are read or written).
     short_term_days: int = Field(default_factory=lambda: int(_env("SHORT_TERM_DAYS", "10")))
     context_current_turns: int = Field(
         default_factory=lambda: int(_env("CONTEXT_CURRENT_TURNS", "10"))
     )
     context_short_memory_tokens: int = Field(
-        default_factory=lambda: int(_env("CONTEXT_SHORT_MEMORY_TOKENS", "1000"))
+        default_factory=lambda: int(_env("CONTEXT_SHORT_MEMORY_TOKENS", "0"))
     )
 
     # Long-term memory (memory_store.py, memory_builder.py): AI Search index

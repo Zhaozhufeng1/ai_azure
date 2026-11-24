@@ -486,8 +486,8 @@ variable "api_center_lifecycle_stage" {
 
 variable "context_short_memory_tokens" {
   type        = number
-  description = "Supervisor's CONTEXT_SHORT_MEMORY_TOKENS: token budget (about 4 characters each) for the summaries of the user's other conversations of the last SHORT_TERM_DAYS, newest first. 0 = off. The current conversation (CONTEXT_CURRENT_TURNS) is separate."
-  default     = 150000
+  description = "Supervisor's CONTEXT_SHORT_MEMORY_TOKENS: token budget (about 4 characters each) for the summaries of the user's other conversations of the last SHORT_TERM_DAYS, newest first. 0 = off (the default): summaries are neither read nor written. The current conversation (CONTEXT_CURRENT_TURNS) is separate."
+  default     = 0
 
   validation {
     condition     = var.context_short_memory_tokens >= 0 && floor(var.context_short_memory_tokens) == var.context_short_memory_tokens

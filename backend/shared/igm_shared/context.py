@@ -8,7 +8,8 @@ history only, each piece passing the rule (labels.may_receive):
                          CONTEXT_CURRENT_TURNS turns (whole turns)
   other conversations    per-(conversation, agent) summaries of the user's
                          conversations updated in the last SHORT_TERM_DAYS,
-                         within CONTEXT_SHORT_MEMORY_TOKENS
+                         within CONTEXT_SHORT_MEMORY_TOKENS (0 = off, the
+                         default: summaries are neither read nor written)
 
 Combined answers are never context: they blend agents.
 
@@ -118,15 +119,20 @@ async def load(
     if not oid:
         return Loaded()
     now = time.time() if now is None else now
-    since = now - get_settings().short_term_days * DAY
+    s = get_settings()
+    since = now - s.short_term_days * DAY
     try:
         current = (
             await conversation_store.conversation_pieces(oid, conversation_id)
             if conversation_id
             else []
         )
-        others = await conversation_store.recent_summaries(
-            oid, since=since, exclude=conversation_id
+        # Off (budget 0): no summaries, so none can stand in for memory items
+        # of the user's other recent conversations (those are used instead).
+        others = (
+            await conversation_store.recent_summaries(oid, since=since, exclude=conversation_id)
+            if s.context_short_memory_tokens > 0
+            else []
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Context unavailable, answering without it: %s", exc)
@@ -302,6 +308,8 @@ async def update_summaries(
     """
     if not oid or not conversation_store.valid_id(conversation_id) or not agents:
         return
+    if get_settings().context_short_memory_tokens <= 0:
+        return  # short-term memory off: summaries are never read
     now = time.time() if now is None else now
     try:
         pieces = await conversation_store.conversation_pieces(oid, conversation_id)

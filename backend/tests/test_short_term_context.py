@@ -39,6 +39,8 @@ UNSAFE = ModerationResult(
 
 @pytest.fixture(autouse=True)
 def _env(clean_env: None) -> Any:  # noqa: ARG001
+    # Short-term memory is off by default (0); these tests turn it on.
+    os.environ["CONTEXT_SHORT_MEMORY_TOKENS"] = "1000"
     os.environ["DOCUMENT_GROUP_SENSITIVITY"] = (
         f'{{"{HR_ADMINS}": "restricted", "{MANAGERS}": "confidential"}}'
     )
@@ -546,6 +548,37 @@ class TestSummaries:
         assert asyncio.run(store.delete_conversation(ALICE, "c1"))
         assert asyncio.run(store.recent_summaries(ALICE, since=0)) == []
         assert store._memory == {}
+
+    def test_off_no_summary_written_or_read(self) -> None:
+        """CONTEXT_SHORT_MEMORY_TOKENS=0 (the default): short-term memory is off."""
+        now = time.time()
+        _turn("c1", "t1", "Q", [_reply("research", "Earlier answer.", [])], when=now)
+        _summaries(ALICE, "c1", ["research"], now)  # written while on
+        os.environ["CONTEXT_SHORT_MEMORY_TOKENS"] = "0"
+        from igm_shared.config import get_settings
+
+        get_settings.cache_clear()
+        _turn("c2", "t2", "Q", [_reply("research", "Other answer.", [])], when=now)
+        llm = MagicMock()
+        llm.chat = AsyncMock(return_value="Summary.")
+        asyncio.run(context.update_summaries(ALICE, "c2", ["research"], llm=llm, now=now))
+
+        llm.chat.assert_not_called()
+        found = asyncio.run(store.recent_summaries(ALICE, since=now - DAY))
+        assert [p.conversation_id for p in found] == ["c1"]  # c2 not written
+        loaded = asyncio.run(context.load(ALICE, "c3"))
+        assert loaded.others == []  # c1 not read
+        assert _ctx(labels.AGGREGATION, "c3").empty
+
+    def test_off_keeps_the_current_conversation(self) -> None:
+        os.environ["CONTEXT_SHORT_MEMORY_TOKENS"] = "0"
+        from igm_shared.config import get_settings
+
+        get_settings.cache_clear()
+        _turn("c1", "t1", "Q1", [_reply("research", "A1", [])], when=time.time())
+
+        text = _ctx(labels.AGGREGATION, "c1").text
+        assert "User: Q1" in text and "A1" in text
 
 
 # --- Labels stored by the inbox worker ---------------------------------------------
