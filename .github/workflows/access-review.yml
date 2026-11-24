@@ -1,0 +1,74 @@
+name: Access review
+
+# Weekly access review of the platform's Entra groups (Entra ID Free has no
+# access reviews): scripts/access_review.py lists every group named
+# <GROUP_NAME_PREFIX>*, its owners and members (transitive), and flags disabled
+# accounts, users with no chatbot turn in 30 days, guests and groups without
+# owners. Read-only: removals go through the people files
+# (infra/env/<stage>/people/) and a pull request.
+#
+# Output: the job summary, and an artifact (report + full membership snapshot)
+# kept 90 days: the membership history Entra ID Free does not keep.
+#
+# One-time setup, all by infra/access (make access-apply, dev):
+#   - the review identity (github.tf, github_environments.review): Graph
+#     Group.Read.All and User.Read.All, Log Analytics Reader on the workspace
+#   - GitHub environment dev-access-review, main only, with AZURE_CLIENT_ID,
+#     AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, GROUP_NAME_PREFIX and
+#     LAW_WORKSPACE_ID
+#   - repository variable ACCESS_REVIEW_ENABLED = "true" (until then the job
+#     is skipped)
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Inactivity window in days (at most 30: log retention)'
+        default: '30'
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for azure/login
+
+concurrency:
+  group: access-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: vars.ACCESS_REVIEW_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: dev-access-review
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Review
+        env:
+          GROUP_NAME_PREFIX: ${{ vars.GROUP_NAME_PREFIX }}
+          LAW_WORKSPACE_ID: ${{ vars.LAW_WORKSPACE_ID }}
+          DAYS: ${{ inputs.days || '30' }}
+        run: |
+          python scripts/access_review.py \
+            --days "$DAYS" \
+            --out access-review
+
+      - name: Keep the report and snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: access-review-${{ github.run_number }}
+          path: access-review/
+          retention-days: 90

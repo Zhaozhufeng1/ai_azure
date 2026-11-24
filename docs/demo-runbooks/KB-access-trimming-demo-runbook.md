@@ -70,7 +70,8 @@ Key points to make:
   indexed, and an indexed one whose ACL becomes invalid is removed. A user in too many groups
   for the token (over 200) is treated as having none.
 - **One access model.** Who can read what is Entra group membership, reviewed as code
-  (`members.tfvars`, `make access-plan`), not a second permission system inside the app.
+  (committed files under `infra/env/dev/people/`, changed in pull requests, then
+  `make access-plan`), not a second permission system inside the app.
 
 ## How access trimming works here
 
@@ -131,10 +132,11 @@ The sample documents ([`sample_docs/manifest.json`](../../backend/ingestion_loca
 | Who | Does |
 | --- | --- |
 | Presenter | Narrates, drives the three chatbot windows |
-| Operator (can be the presenter) | Publishes documents, changes group membership and runs the queries. Needs: `az login` as an operator (`operator_ids`: Storage Blob Data Contributor on `stigmpilotdocs` and Search Index Data Contributor), rights to manage members of the document groups in Entra, and Log Analytics Reader on `log-igmpilot` |
+| Operator (can be the presenter) | Publishes documents, changes group membership and runs the queries. Needs: `az login` as an operator (`people/operators.yaml`: Storage Blob Data Contributor on `stigmpilotdocs` and Search Index Data Contributor), rights to manage members of the document groups in Entra, and Log Analytics Reader on `log-igmpilot` |
 
 Three test users, all in the `hr` agent user group (so all three can use the HR assistant). The
-accounts for dev are listed in `infra/env/dev/members.tfvars` (gitignored):
+accounts for dev are listed in `infra/env/dev/people/` (`agent-users/hr.yaml` and
+`documents/<group>.yaml`):
 
 | Persona | Document groups | Browser |
 | --- | --- | --- |
@@ -157,10 +159,12 @@ Use test accounts, not anyone's real account: the demo changes group membership.
 
 ## Prerequisites
 
-- **Test users and groups** in `infra/env/dev/members.tfvars`: the HR admin in `hr-admins`, the
-  Manager in `people-managers`, the Employee in neither, and all three in
-  `agent_user_group_members.hr`. Then `make access-plan` and `make access-apply`. These lists
-  are authoritative: keep every existing member, or the apply removes them.
+- **Test users and groups** in `infra/env/dev/people/`: the HR admin in
+  `documents/hr-admins.yaml`, the Manager in `documents/people-managers.yaml`, the Employee in
+  neither, and all three in `agent-users/hr.yaml` (each as `- id: <object ID>` with
+  `name: <display name>`). Open a pull request, merge, then `make access-plan` and
+  `make access-apply`. These lists are authoritative: keep every existing member, or the apply
+  removes them.
 - **Sample documents indexed:** `make ingest_local` (once; it maps the manifest's group names to
   object IDs).
 - **Event-driven ingestion on** for Act 3: `doc_ingest_events_enabled = true` in
@@ -401,7 +405,8 @@ the deploy pipeline. None of the three demo users can upload.
    az ad group member add --group igm-pilot-people-managers --member-id <Employee oid>
    ```
 
-   (In production this goes through `members.tfvars` and `make access-plan`, reviewed. The
+   (In production this goes through `infra/env/dev/people/documents/people-managers.yaml` in a
+   reviewed pull request, then `make access-plan`. The
    direct command is for the demo; Clean-up puts the baseline back.)
 2. In the **Employee** window: sign out, sign in again. The groups are in the token, so a new
    token is needed. **(rehearse)**
@@ -492,8 +497,8 @@ az storage blob delete-batch \
   --account-name stigmpilotdocs --source hr-docs --auth-mode login \
   --pattern 'policies/manager-onboarding.md'
 
-# Membership back to members.tfvars (authoritative: removes the Employee from
-# people-managers, adds the HR admin back to hr-admins).
+# Membership back to the people files on main (authoritative: removes the Employee
+# from people-managers, adds the HR admin back to hr-admins).
 make access-plan
 make access-apply
 ```
@@ -528,10 +533,10 @@ there a few minutes after the blob is gone, the delete event was missed: upload 
 | --- | --- | --- |
 | HR admin gets no bands | Not in `hr-admins` in the token (signed in before the membership change), or the index is empty | Sign out and in; `make ingest_local` |
 | Employee gets the termination steps in Act 1 | Still in `people-managers` from a rehearsal | `make access-apply` (baseline), sign out and in |
-| HR questions get no HR answer for one user; a `delegation_denied` security event is logged | User not in the `hr` agent user group | Add to `agent_user_group_members.hr`, `make access-plan access-apply` |
+| HR questions get no HR answer for one user; a `delegation_denied` security event is logged | User not in the `hr` agent user group | Add `- id: <object ID>` / `name: <display name>` to `infra/env/dev/people/agent-users/hr.yaml`, open a pull request, merge, then `make access-plan && make access-apply` |
 | No `Document …` line 2 minutes after an upload | Function cold or not deployed, or the event was not delivered | Function `func-igmpilot-doc-ingest` running? Messages waiting in queue `doc-events` (`stigmpilotfunc`)? Event Grid dead letters: `terraform -chdir=infra output doc_ingest_deadletter_url` |
 | `Document …` line, but the answer has not changed | Answer drawn from the conversation's context, or the specialist still warming up | Ask in a **new** conversation |
-| Upload fails with 403 | The operator account lacks Storage Blob Data Contributor on `stigmpilotdocs` | Add it to `operator_ids`, `make access-plan access-apply` |
+| Upload fails with 403 | The operator account lacks Storage Blob Data Contributor on `stigmpilotdocs` | Add it to `infra/env/dev/people/operators.yaml`, open a pull request, merge, then `make access-plan && make access-apply` |
 | `show_index` fails with 403 | No Search Index Data Contributor (operators have it) | As above |
 | Every answer is slow or fails | Specialists scaled to zero, or a kill is engaged | Warm up (pre-flight); `make kill-switch-status` |
 | An Act 5 query returns nothing | Not yet ingested (1–3 minutes), or a different time range | Wait and re-run; widen `ago(…)` |

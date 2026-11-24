@@ -1,0 +1,8 @@
+# Who may use the research specialist (group igm-pilot-research-agent-users):
+# public web research. End-to-end tests 6.14 use Zach and Demo C.
+# Members: a user {id, name} or a team {team: <key of teams.yaml>}.
+members:
+  - id: 62f38d47-8715-47fa-8177-ecbf919d32b0
+    name: Zach Zhao
+  - id: 901e8841-1c82-4def-b706-c9565e7ca8c8
+    name: IGM Demo C (researcher)

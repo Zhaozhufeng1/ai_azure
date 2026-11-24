@@ -27,12 +27,14 @@
   engaged_by is left out (a person's name); GET /governance/kill-switch has
   the full state.
 
-  Same callers as GET /governance/kill-switch: any valid tenant token for the
-  agents API (the agents, operators with an Azure CLI token). Nothing secret.
+  Same callers as GET /governance/kill-switch: a valid tenant token for the
+  agents API that passes the platform access gate ($${platform_access_fragment}:
+  the agents by their app roles, operators and users by their groups). Nothing
+  secret.
 
   No <base /> in inbound, deliberately: the governance API policy
   (governance.xml) returns the kill switch state for every request, so it
-  must not run here; this policy validates the token itself. outbound and
+  must not run here; this policy validates the token (and the gate) itself. outbound and
   on-error keep <base /> (the global policy's header stripping and generic
   error bodies). Never includes the kill switch fragment: it must stay
   readable while everything is killed.
@@ -40,7 +42,7 @@
 -->
 <policies>
   <inbound>
-    <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer">
+    <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
       <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
       <audiences>
         <audience>api://igm-pilot-agents</audience>
@@ -48,6 +50,7 @@
         <audience>{{agents-app-client-id}}</audience>
       </audiences>
     </validate-jwt>
+    <include-fragment fragment-id="${platform_access_fragment}" />
     <return-response>
       <set-status code="200" reason="OK" />
       <set-header name="Content-Type" exists-action="override">

@@ -8,8 +8,8 @@
 #     from name_prefix.
 #   - Its own state: fill in env/staging/backend.hcl.
 #
-# Membership is not here: infra/access with env/staging/access.tfvars and the
-# gitignored env/staging/members.tfvars (operators only). Never dev's members.
+# Membership is not here: infra/access with env/staging/access.tfvars and
+# env/staging/people/ (applied by operators). Never dev's people.
 
 # --- Where ---
 subscription_id     = "<staging-subscription-id>"

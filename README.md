@@ -80,6 +80,7 @@ identity).
                        │   token only: no subscription keys    │
                        │   kill switch fragment (503 if killed)│
                        │   validate-jwt · turn IDs · logging   │
+                       │   platform access gate (else 403)     │
                        │   /supervisor/* → Supervisor (ACA)    │
                        │   /openai/*     → Azure OpenAI        │
                        │     (Agent app role only, else 403)   │
@@ -181,8 +182,9 @@ for the `dev` stage (the pilot) in [`infra/env/dev/stage.tfvars`](infra/env/dev/
 ## Request and token flow
 
 1. **Sign-in.** The SPA signs the user in with MSAL and gets an Entra token for
-   `api://igm-pilot-agents/agent_access` (the *agents app*). Signing in needs an assignment to that
-   app: each agent user holds the `User` app role. Each message is one **turn**: the SPA
+   `api://igm-pilot-agents/agent_access` (the *agents app*). Anyone in the tenant can sign in (the
+   app does not require assignment); APIM decides who gets through (below). Each message is one
+   **turn**: the SPA
    (`frontend/src/api.ts`) sends `POST /supervisor/a2a/tasks` with the token, a fresh
    `X-Turn-Id` (a UUID, also sent as `task_id` in the body, which the server ignores) and
    `X-Conversation-Id` (the chat's ID).
@@ -190,6 +192,9 @@ for the `dev` stage (the pilot) in [`infra/env/dev/stage.tfvars`](infra/env/dev/
    - the **kill switch fragment** returns 503 (`X-IGM-Kill-Switch: engaged`) if a global kill or
      a kill of agent `supervisor` is engaged, before any authentication;
    - `validate-jwt` checks the user token (audience `api://igm-pilot-agents`);
+   - the **platform access fragment** (`igm-platform-access`) admits the user only if their
+     `groups` claim contains an agent user group or an environment group; anyone else gets 403
+     with a message the chatbot shows ([security model](#security-model));
    - APIM gets its own managed identity token for the agents app (`Gateway` app role) and puts it
      in `X-Gateway-Authorization`, and puts the user's object ID in `X-User-Id` (the supervisor
      rate-limits on it). Client-supplied values of both are always replaced;
@@ -254,7 +259,7 @@ for the `dev` stage (the pilot) in [`infra/env/dev/stage.tfvars`](infra/env/dev/
 
 | Caller | Target | Credential | Role or scope that admits it |
 |---|---|---|---|
-| User (SPA) | Front Door → APIM `/supervisor` (`POST /a2a/tasks`, `GET /a2a/tasks/{id}`) | User token, MSAL | Scope `agent_access` on the agents app; the user must be assigned to the app (`User` app role) |
+| User (SPA) | Front Door → APIM `/supervisor` (`POST /a2a/tasks`, `GET /a2a/tasks/{id}`) | User token, MSAL | Scope `agent_access` on the agents app; the user must be in an agent user group or an environment group (APIM fragment `igm-platform-access`, else 403) |
 | APIM | Supervisor `/a2a/tasks` | User token (forwarded) + APIM system MI token in `X-Gateway-Authorization` | `Gateway` app role on the agents app |
 | APIM | Azure OpenAI | APIM system MI | `Cognitive Services OpenAI User` (the only OpenAI role assignment) |
 | Supervisor, hr, research | APIM `/openai` | Own user-assigned MI token for `api://igm-pilot-agents` | `Agent` app role |
@@ -268,7 +273,7 @@ for the `dev` stage (the pilot) in [`infra/env/dev/stage.tfvars`](infra/env/dev/
 | MCP | AI Search, Blob Storage, Key Vault (APIM `/search`, `/blob`, `/keyvault`) | MCP MI | `Search Index Data Reader` on index `hr-docs`; `Storage Blob Data Reader` on container `hr-docs`; `Key Vault Secrets User` per policy secret |
 | MCP | Foundry project `web-search` (APIM `/foundry`) | MCP MI | Custom role `igmpilot Foundry agent runner` |
 | Supervisor, hr, research, MCP | Content Safety (APIM `/content-safety`) | Own MI | `Cognitive Services User` |
-| Supervisor, hr, research, MCP | APIM `/governance/kill-switch` | Own MI token for `api://igm-pilot-agents` | Any valid token for the agents app; MCP holds `KillSwitch.Read` (no `/openai` access) because the app requires assignment |
+| Supervisor, hr, research, MCP | APIM `/governance/kill-switch` | Own MI token for `api://igm-pilot-agents` | A token for the agents app that passes the platform access gate: an app role other than `User` (the agents' `Agent`; MCP holds `KillSwitch.Read`, no `/openai` access), or a user in an agent user group or environment group (the kill switch CLI) |
 | Curator job | Log Analytics (query), DCR (ingest), ACR; table and container `feedback` (directly, not through APIM) | Curator MI | `Log Analytics Reader` on the workspace, `Monitoring Metrics Publisher` on the DCR, `AcrPull`; `Storage Table Data Contributor` on table `feedback`, `Storage Blob Data Contributor` on container `feedback` |
 | Operator (`az login`) | APIM named value `kill-switch-state` | Operator's ARM token | `API Management Service Contributor` on `apim-igmpilot` |
 
@@ -332,25 +337,40 @@ Details: [`infra/README.md`](infra/README.md) (identities, roles, policies),
   and keep the caller's own token, so least privilege per identity is unchanged.
 - **Service Bus in front of every agent.** No agent does work on an HTTP request: user requests
   are queued for the supervisor's inbox worker, and specialists receive only Service Bus tasks.
-- **Assigned users only.** The agents app requires assignment: only agent users (each assigned the
-  `User` app role per user by the [access configuration](#1-provision-infrastructure)), ingestion
-  users (`Agent` role) and identities holding an app role can get a token for
-  `api://igm-pilot-agents`. Anyone else in the tenant gets `AADSTS50105` at sign-in. The `User`
-  role grants nothing by itself: no API checks it, `/openai` still requires `Agent`, and which
-  specialists answer is decided by the agent user groups.
+- **Platform users only.** The agents app does not require assignment (on Entra ID Free an app
+  cannot be assigned to a group), so APIM decides instead: the policy fragment
+  `igm-platform-access` (`infra/modules/apim/policies/platform_access_fragment.xml`, created in
+  `infra/apim_platform_access.tf`), included right after `validate-jwt` on `/supervisor`,
+  `GET /governance/kill-switch` and `GET /governance/agents`, admits a token holding any app role
+  of the agents app other than `User` (the managed identities' `Agent`, `Gateway` and
+  `KillSwitch.Read`; ingestion users' `Agent`), or a user whose `groups` claim contains one of
+  the named value `platform-user-groups` (the agent user groups and the environment groups
+  developers, operators and admins). Groups are transitive, so members of a nested team group
+  count. Everyone else gets 403 with a JSON `detail` that the chatbot shows; a user in more than
+  200 groups (no `groups` claim) is refused (fail closed). The `User` app role still exists but is
+  no longer assigned and the gate ignores it. Passing the gate grants nothing by itself:
+  `/openai` still requires `Agent`, and which specialists answer is decided by the agent user
+  groups (a user in the HR group only still gets nothing delegated to research).
 - **Task results for their owner only.** `GET /a2a/tasks/{id}` returns a task only to the user
   whose token submitted it (anyone else gets 404). Task records hold the caller's object ID and
   the answer (capped at 30,000 characters), never a token.
 - **People's access is separate from CI.** Group memberships, people's app role assignments,
   operators' data-plane roles and the GitHub CI identities are a separate Terraform configuration
   (`infra/access`) applied only by an operator. The CI apply identity can manage the platform but
-  not its own or anyone's access ([CI/CD](#cicd)).
+  not its own or anyone's access ([CI/CD](#cicd)). People are listed in committed YAML files
+  under `infra/env/<stage>/people/`, one per group, changed in pull requests (`.github/CODEOWNERS`
+  names who approves each file) and applied by an operator after the merge. Every Entra group is
+  named `<group_name_prefix><name>` (default `igm-pilot-`), checked at plan time.
+  `make access-review` (also weekly, `.github/workflows/access-review.yml`) reports the platform
+  groups' owners and members and flags disabled accounts, users with no chatbot turn in 30 days,
+  guests and groups without owners; it changes nothing.
 - **Identity only from tokens.** Every hop takes `oid`/`groups` from a validated Entra token,
   never from request bodies or message fields.
 - **Delegation policy** (`DELEGATION_POLICY` env var): which Entra groups may use which
   specialist, checked by the supervisor before publishing and again by the specialist. Terraform
   creates one user group per specialist (`igm-pilot-hr-agent-users`,
-  `igm-pilot-research-agent-users`; members in `agent_user_group_members`, set by `infra/access`)
+  `igm-pilot-research-agent-users`; members in `infra/env/<stage>/people/agent-users/<agent>.yaml`,
+  set by `infra/access`)
   and builds the policy from their IDs, so only members get answers from that specialist.
   `delegation_policy` overrides it. A user denied every specialist the question needs is told they
   lack access to that assistant, without group names or policy text.
@@ -369,7 +389,8 @@ Details: [`infra/README.md`](infra/README.md) (identities, roles, policies),
   tenant configured, unsealed or unsealable tokens are rejected (fail closed).
 - **Short-lived tasks.** Message TTL 5 minutes; workers drop tasks older than 240 s.
 - **Least-privilege `/openai`.** Only tokens with the `Agent` app role (the agents' managed
-  identities, and from `infra/access` the GitHub deploy identity and `ingestion_user_ids`); plain
+  identities, and from `infra/access` the GitHub deploy identity and the `ingestion:` users of
+  `people/app-roles.yaml`); plain
   user tokens get 403, so users
   reach the LLM only through the agents. No gateway rate limit (on Consumption `rate-limit` counts
   per subscription key and `rate-limit-by-key` is unavailable); the limits are the per-user rate
@@ -806,8 +827,8 @@ Turn functions and rating rows link to each turn's Phoenix trace. Deployed with
 | `backend/tests/` | Pytest suite (802 tests): 563 for the services (phases 2–4), 149 in `kill_switch/` (Phase 7), 55 in `audit_envelope/` (Phase 8), 35 in `eval/` (the eval runner; CI only, no test.sh phase yet) | [`test-plan.md`](test-plan.md) |
 | `frontend/` | React + TypeScript + Vite chatbot with MSAL; `Dockerfile` + `nginx.conf` build an optional nginx image (`make images`; Azure uses the static website) | [`frontend/README.md`](frontend/README.md) |
 | `infra/` | Terraform root and modules: `core`, `ai`, `web_search`, `apim`, `search`, `network`, `messaging`, `container_apps`, `identity`, `waf`, `monitoring`, `cost`, `kill_switch`, `audit_envelope` (with its KQL in `kql/`), `phoenix` (the eval platform, off unless `phoenix_enabled`); `apim_outbound.tf` (the APIM outbound facades, policy `modules/apim/policies/passthrough.xml`) | [`infra/README.md`](infra/README.md) |
-| `infra/env/` | One folder per stage (`dev` = the pilot, `staging`, `prod` = templates): `stage.tfvars` (settings), `backend.hcl` (where the state lives), `access.tfvars`, `access-backend.hcl` (committed); `members.tfvars` (people, gitignored, from `env/members.tfvars.example`) | [`infra/README.md`](infra/README.md#apply) |
-| `infra/access/` | The access configuration (own state, operator only): GitHub OIDC identities (`github.tf`), GitHub environments and variables (`github_settings.tf`), people's memberships and roles (`people.tf`) | [`infra/README.md`](infra/README.md#access-configuration) |
+| `infra/env/` | One folder per stage (`dev` = the pilot, `staging`, `prod` = templates): `stage.tfvars` (settings), `backend.hcl` (where the state lives), `access.tfvars`, `access-backend.hcl` (committed); `people/` (who may do what: YAML files, one per group, committed and reviewed in pull requests; template `env/people.example/`) | [`infra/README.md`](infra/README.md#apply) |
+| `infra/access/` | The access configuration (own state, operator only): GitHub OIDC identities (`github.tf`), GitHub environments and variables (`github_settings.tf`), people's memberships and roles (`people.tf`, `teams.tf`, `directory_roles.tf`) | [`infra/README.md`](infra/README.md#access-configuration) |
 | `infra/bootstrap/` | `state-storage.sh`: creates the Terraform state storage (`stigmtfstate`), outside Terraform | [`infra/README.md`](infra/README.md#apply) |
 | `scripts/test.sh` | Eight-phase test runner (static checks → unit → integration → app → frontend → end-to-end → kill switch → audit envelope) | [`test-plan.md`](test-plan.md) |
 | `scripts/tf-script.sh` | Unattended `terraform apply -auto-approve` for one stage (`TF_STAGE`, default `dev`), in the background, logging to `infra/tf-apply.log` | [`infra/README.md`](infra/README.md) |
@@ -828,7 +849,7 @@ Turn functions and rating rows link to each turn's Phoenix trace. Deployed with
 | **HR specialist** | Service Bus worker (FastAPI serves `/healthz` and the agent card only) | Pulls tasks from subscription `hr`; calls MCP `ai_search` with the user's MCP token; answers with the LLM using its managed identity. |
 | **Research specialist** | Service Bus worker (FastAPI serves `/healthz` and the agent card only) | Pulls tasks from subscription `research`; calls MCP `web_search`. |
 | **MCP server** | FastAPI | Validates MCP tokens, trims by token groups, moderates tool input, runs `ai_search`, `key_vault` and `storage_docs` against AI Search, Key Vault and Blob Storage with its managed identity (through the APIM facades), and `web_search` as a Foundry agent with Grounding with Bing Search. |
-| **Ingestion** | Python | Creates the `hr-docs` index and uploads HR documents with `group_ids` (manifest group names mapped to Entra object IDs via `DOCUMENT_GROUP_IDS`) and 1536-dimension embeddings (through APIM `/openai`, which needs the `Agent` app role: `ingestion_user_ids` or the GitHub deploy identity), and to Blob Storage. |
+| **Ingestion** | Python | Creates the `hr-docs` index and uploads HR documents with `group_ids` (manifest group names mapped to Entra object IDs via `DOCUMENT_GROUP_IDS`) and 1536-dimension embeddings (through APIM `/openai`, which needs the `Agent` app role: the `ingestion:` users of `people/app-roles.yaml` or the GitHub deploy identity), and to Blob Storage. |
 | **Frontend** | React + TS + MSAL | Chat UI calling `/supervisor` through Front Door → APIM: posts each message (`X-Conversation-Id`, `X-Turn-Id`), then polls the task until it is `completed` or `failed` (up to 6 minutes). |
 | **Kill switch** | Python package + CLI, APIM policy fragment | Holds the kill state in APIM, enforces it in APIM and in every service, fails closed. See [Kill switch](#kill-switch). |
 | **Turn curator** | Python, scheduled ACA job | Every 10 minutes, assembles one audit envelope per finished turn and writes it to `IgmTurnEnvelope_CL`. See [Audit envelope](#audit-envelope). |
@@ -931,10 +952,11 @@ Common `make` targets (`make help` lists all):
 | `make compile` | Byte-compile all backend Python |
 | `make check` | `compile` + `frontend-build` + `tf-validate` |
 | `make dev-frontend` | Vite dev server |
-| `make ingest_local` | `ingest_local.py --all`: create index, upload documents (with embeddings) and blobs; settings (including `DOCUMENT_GROUP_IDS`) from Terraform outputs unless set. You must be in `ingestion_user_ids` (`Agent` app role) and `operator_ids` (data roles) |
+| `make ingest_local` | `ingest_local.py --all`: create index, upload documents (with embeddings) and blobs; settings (including `DOCUMENT_GROUP_IDS`) from Terraform outputs unless set. You must be under `ingestion:` in `people/app-roles.yaml` (`Agent` app role) and in `people/operators.yaml` (data roles) |
 | `make fmt` / `make tf-validate` | Terraform format; validate (`init -backend=false`) |
 | `make tf-init` / `make tf-plan` / `make tf-apply` | For `STAGE` (default `dev`): `init` against the stage's remote state (`env/<stage>/backend.hcl`); plan from `env/<stage>/stage.tfvars`, saved to `infra/env/<stage>/<stage>.tfplan`; apply that saved plan. `TF_DATA_DIR=.terraform-<stage>` is exported for every target |
-| `make access-init` / `make access-plan` / `make access-apply` | The same for the access configuration (`infra/access`, operators only): `access-plan` needs `env/<stage>/members.tfvars` and `GITHUB_TOKEN`, and saves `<stage>-access.tfplan` |
+| `make access-init` / `make access-plan` / `make access-apply` | The same for the access configuration (`infra/access`, operators only): `access-plan` reads `env/<stage>/people/`, refuses people files that differ from `origin/main` (merge the pull request first, or `ALLOW_UNMERGED_PEOPLE=1`), needs `GITHUB_TOKEN`, and saves `<stage>-access.tfplan` |
+| `make access-review` | Read-only report of the platform groups (found by name prefix): owners and transitive members; flags disabled accounts, users with no chatbot turn in 30 days, guests and groups without owners (`scripts/access_review.py`; also weekly in `.github/workflows/access-review.yml`) |
 | `make frontend-build` | Type-check and build the SPA |
 | `make deploy-frontend` | Build the SPA and upload `frontend/dist` to the `$web` container of `stigmpilotweb` |
 | `make images` / `make push` | Local `docker build --platform linux/amd64` / `push` of the four backend images under the ACR repository names (`agents/supervisor`, `agents/hr`, `agents/research`, `mcp-server`) and the curator (`audit/turn-curator`, built from `backend/audit_envelope/curator`); `images` also builds a local `igmpilot-frontend` image, which is not pushed |
@@ -1007,22 +1029,29 @@ make access-apply
 - On the **first** apply the curator job is created with image
   `crigmpilot.azurecr.io/audit/turn-curator:latest`; its runs fail until step 2 pushes that image.
 - Who may use what is the **access configuration** (`infra/access`, its own state
-  `dev-access.tfstate`, applied by an operator, never by CI): copy
-  `infra/env/members.tfvars.example` to `infra/env/dev/members.tfvars` (gitignored), set
-  `operator_ids` (required), `agent_user_group_members` (who may use each specialist),
-  `document_group_members` (who may read restricted HR documents), `env_group_members` and
-  `ingestion_user_ids`, then `make access-plan` and `make access-apply` (or
-  `scripts/github-setup.sh dev`, which also signs in to `gh`). All lists are authoritative; members
-  need a new token (sign in again) before the group shows up in their claims. The agents app
-  requires assignment, so only `agent_user_group_members` can sign in to the chatbot at all (each
-  gets the `User` role). It also creates the GitHub CI identities and environments
+  `dev-access.tfstate`, applied by an operator, never by CI). People are listed in committed YAML
+  files under `infra/env/dev/people/`, one file per group (template for a new stage:
+  `infra/env/people.example/`): `operators.yaml` (required), `agent-users/<agent>.yaml` (who may
+  use each specialist), `documents/<group>.yaml` (who may read restricted HR documents),
+  `env/<group>.yaml` (developers, operators, admins), `app-roles.yaml` (`ingestion:` and
+  `phoenix:` users), `teams.yaml` (team groups `igm-pilot-team-<key>` whose owners manage the
+  members themselves; a group file can list one as `- team: <key>`) and `directory-roles.yaml`
+  (least-privilege built-in Entra roles). A user is `- id: <object ID>` with
+  `name: <display name>`; app roles and directory roles take users only (Entra ID Free cannot
+  assign them to groups). Change a file in a pull request (`.github/CODEOWNERS` names who
+  approves it); after the merge an operator runs `make access-plan` and `make access-apply` (or
+  `scripts/github-setup.sh dev`, which also signs in to `gh`). All lists are authoritative;
+  members need a new token (sign in again) before the group shows up in their claims. Anyone in
+  the tenant can sign in to the chatbot, but APIM refuses (403) a user in no agent user group and
+  no environment group ([security model](#security-model)). It also creates the GitHub CI identities and environments
   ([CI/CD](#cicd)) and reads the platform's `access_targets` output from its state, so it runs
   after the platform apply.
-- To run `make ingest_local` yourself, add your object ID to `ingestion_user_ids` (gives you the `Agent`
-  app role for `/openai`), `make access-apply`, then sign in again (`az login`).
+- To run `make ingest_local` yourself, add yourself under `ingestion:` in `people/app-roles.yaml`
+  (gives you the `Agent` app role for `/openai`), merge, `make access-plan` and
+  `make access-apply`, then sign in again (`az login`).
 - The first apply may fail creating the Key Vault task-token keys (one per agent,
   `task-token-supervisor` included) with 403: the *Key Vault Crypto Officer* role (from
-  `infra/access`: `operator_ids` and the CI apply identity) takes a few minutes to propagate. Run
+  `infra/access`: `people/operators.yaml` and the CI apply identity) takes a few minutes to propagate. Run
   the apply again.
 - The static website on `stigmpilotweb` is switched on by a `local-exec` running
   `az storage blob service-properties update --auth-mode login`, so the machine or identity that
@@ -1034,9 +1063,10 @@ make access-apply
   `preauthorize_azure_cli` (default `true`: lets `az account get-access-token --resource
   api://igm-pilot-agents` return a user token for testing), `cost_alert_emails`,
   `frontend_redirect_uris`. See [`infra/README.md`](infra/README.md).
-- The access configuration gives each operator (`operator_ids`) the roles `make ingest_local` needs
+- The access configuration gives each operator (`people/operators.yaml`) the roles `make ingest_local` needs
   (Storage Blob Data Contributor on the docs account, Search Service Contributor and Search Index
-  Data Contributor); the `Agent` app role for its embeddings comes from `ingestion_user_ids`.
+  Data Contributor); the `Agent` app role for its embeddings comes from `ingestion:` in
+  `people/app-roles.yaml`.
 - Terraform keeps every agent at `min_replicas = 1` (see step 4); MCP stays at 0.
 - The backends behind the APIM facades must keep public network access enabled (Consumption
   APIM reaches them publicly).
@@ -1172,7 +1202,7 @@ make deploy-frontend
 ```
 
 Uses your Entra login (`--auth-mode login`; the account has no keys); the access configuration
-grants each operator (`operator_ids`) *Storage Blob Data Contributor* on the static-site account.
+grants each operator (`people/operators.yaml`) *Storage Blob Data Contributor* on the static-site account.
 Deploy the SPA together with the images: the current SPA expects `202` and polls. Use the app
 through the Front Door URL
 (`terraform output frontdoor_url`): the relative `/supervisor` path only reaches APIM there.
@@ -1252,7 +1282,7 @@ Phase 8 run against the deployment.
 | 3 | `./scripts/test.sh phase3` | Mocked integration tests (113): AOAI, MCP, Key Vault, Service Bus, task tokens, observability, ingestion ACL group mapping, the task store (3.12) and the APIM outbound facade policy (3.13) |
 | 4 | `./scripts/test.sh phase4` | FastAPI app tests (76), including the `202` intake and `GET` polling (owner only, timeout), the supervisor's inbox worker and the specialists' Service Bus handlers, gateway enforcement, the MCP `key_vault` secret policy, the `ai_search` ACL filter, managed identity tool calls and the `web_search` Foundry agent |
 | 5 | `./scripts/test.sh phase5` | Frontend tests with Vitest (30, including the `202` + polling flow in `api.test.ts`) |
-| 6 | `./scripts/test.sh phase6` | End-to-end against Azure (35 checks): routing and auth through APIM, `/search` only through its token-checked facade and the old key-based tool APIs gone, `/openai` caller rule (`Agent` role only), an HR question end to end (submitted, then polled until answered), telemetry arrival, Sentinel rules and log alerts, research routing and Grounding with Bing Search, document ACLs, delegation policy groups, app assignment required, Azure OpenAI reachable only through APIM, MCP data roles narrowly scoped, every outbound facade closed without the backend's token (6.35) |
+| 6 | `./scripts/test.sh phase6` | End-to-end against Azure (35 checks): routing and auth through APIM, `/search` only through its token-checked facade and the old key-based tool APIs gone, `/openai` caller rule (`Agent` role only), an HR question end to end (submitted, then polled until answered), telemetry arrival, Sentinel rules and log alerts, research routing and Grounding with Bing Search, document ACLs, delegation policy groups, a non-member of the platform groups refused by APIM (6.31) and the agents app gated by APIM on the agent user groups (6.32), Azure OpenAI reachable only through APIM, MCP data roles narrowly scoped, every outbound facade closed without the backend's token (6.35), the access review of the platform groups (6.46) |
 | 7 | `./scripts/test.sh phase7` | Kill switch (129 tests, no Azure): state matching and encoding, manifest consistency with the code, enforcer caching/staleness/fail-closed, the controller against a mocked ARM, the CLI, every choke point in the services, the APIM policy files, and killed turns in the audit envelope |
 | 8 | `./scripts/test.sh phase8` | Unified Audit Envelope (11 checks): lint and Terraform format (8.1–8.2), curator and schema consistency (8.3, 11 tests), turn context hooks (8.4, 26 tests), envelope KQL on live data (8.5), one real turn through APIM (submitted, polled until the inbox worker stores the answer): `X-Turn-Id` echoed on the `202`, turn events, turn IDs on spans across Service Bus, console lines tagged (8.6–8.9), table/rule/job/functions deployed (8.10), and opt-in 8.11 (`AUDIT_ENVELOPE_WAIT=1`, up to 35 min) for the stored envelope |
 
@@ -1260,8 +1290,7 @@ Phase 8 run against the deployment.
 Phase 1.6 (`terraform validate`) needs the providers that `make tf-init` installs in the stage's
 data directory (`test.sh` exports `TF_DATA_DIR=.terraform-${STAGE:-dev}`).
 
-**Asking the supervisor in tests.** Every check that asks a question (6.14, 6.26–6.29, 6.31,
-8.6) uses one helper, `ask_supervisor`: it submits the question (`POST /supervisor/a2a/tasks`
+**Asking the supervisor in tests.** Every check that asks a question (6.14, 6.26–6.29, 8.6) uses one helper, `ask_supervisor`: it submits the question (`POST /supervisor/a2a/tasks`
 must return `202`), then polls `GET /supervisor/a2a/tasks/{id}` every `Retry-After` seconds (at
 most 5) until the task is `completed` or `failed`, for up to `TASK_POLL_TIMEOUT` seconds (default
 360, as the SPA). A refused POST or poll fails the check with its status; a request that is never
@@ -1281,16 +1310,17 @@ Phase 6 environment variables:
 | Variable | Needed for | How to get it |
 |---|---|---|
 | `AGENT_TOKEN` | 6.4 (authenticated), 6.11, 6.12, 6.14, 6.15, 6.22–6.24, 6.26–6.28, 6.35 (the user-token half) | `az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv`; `test.sh` gets this itself if unset, and warns if the token lacks the agent user group claims |
-| `APP_ONLY_TOKEN` | 6.13 | Client-credentials token for `api://igm-pilot-agents` from a service principal **without** the `Agent` role (expects 403). Since the agents app requires assignment, Entra normally refuses to issue one (`AADSTS501051`) |
+| `APP_ONLY_TOKEN` | 6.13 | Client-credentials token for `api://igm-pilot-agents` from a service principal **without** the `Agent` role (expects 403) |
 | `SENTINEL_DRILL=1` | 6.21 | Sends 25 unauthenticated requests and waits up to 20 min for the brute-force alert. **Creates a real Sentinel alert/incident** |
 | `LIMITED_TOKEN` | 6.29 | Token of a second user in `igm-pilot-hr-agent-users` but in no document group (must not see restricted documents) |
-| `OUTSIDER_TOKEN` | 6.31 | Token of a user in neither agent user group (expects the no-access answer and `delegation_denied`). Such a user normally gets no token (`AADSTS50105`); assign one to the agents app by hand (Enterprise apps > Users and groups) |
-| `TASK_POLL_TIMEOUT` | 6.14, 6.26–6.29, 6.31, 8.6 | Seconds to poll a submitted question for its answer (default 360) |
+| `OUTSIDER_TOKEN` | 6.31 | Token of a user in no agent user group and no environment group (expects APIM's 403 on `POST /supervisor/a2a/tasks` and `GET /governance/agents`). The agents app does not require assignment, so any other tenant user gets one; no manual app assignment is needed |
+| `TASK_POLL_TIMEOUT` | 6.14, 6.26–6.29, 8.6 | Seconds to poll a submitted question for its answer (default 360) |
 | `FRONTEND_URL`, `FRONTDOOR_URL`, `APIM_URL`, `SUPERVISOR_URL`, `RESOURCE_GROUP`, `SERVICEBUS_NAMESPACE`, `SERVICEBUS_TOPIC`, `SEARCH_ENDPOINT`, `EMBEDDING_DEPLOYMENT`, `NAME_PREFIX`, `LOG_ANALYTICS_WORKSPACE`, `AGENT_GROUP_PREFIX` | overrides | Defaults match the current deployment |
 
-6.12 expects 200 if `AGENT_TOKEN` carries the `Agent` role (you are in `ingestion_user_ids`) and 403
-otherwise; both pass. 6.32–6.34 read the Entra app and role assignments with `az` (no token
-variable needed).
+6.12 expects 200 if `AGENT_TOKEN` carries the `Agent` role (you are under `ingestion:` in
+`people/app-roles.yaml`) and 403
+otherwise; both pass. 6.32–6.34 read the Entra app, the APIM gate and role assignments with `az`
+(no token variable needed). 6.46 runs the access review (`scripts/access_review.py`, read-only).
 
 The Log Analytics checks (6.15–6.27) look for data from the last 30 minutes and retry for up to
 5 minutes, because Log Analytics ingestion lags.
@@ -1337,14 +1367,14 @@ request into `main`.
 | An agent or MCP call through a facade gets 403 | The caller's client ID is not in that facade's allow-list (`infra/apim_outbound.tf`), or the token's audience doesn't match the backend | Add the caller to the facade in `apim_outbound.tf` and apply; call with a token for the backend's own audience |
 | Storage `KeyBasedAuthenticationNotPermitted`, or Storage Explorer / SAS fails | Shared key access is disabled on every storage account | Use Entra sign-in (`--auth-mode login`, Storage Explorer with Entra) and a data role |
 | Specialist error mentions a Search 404 | Index `hr-docs` not created | `make ingest_local` |
-| "… because you lack permission or access to the <assistant>", with a `delegation_denied` security event | Caller not in the specialist's user group, or a token issued before they were added | Add them to `agent_user_group_members` and `make access-apply`; sign in again (or `unset AGENT_TOKEN`) for a token with the new groups |
+| "… because you lack permission or access to the <assistant>", with a `delegation_denied` security event | Caller not in the specialist's user group, or a token issued before they were added | Add them to `people/agent-users/<agent>.yaml` in a pull request, merge, `make access-plan` and `make access-apply`; sign in again (or `unset AGENT_TOKEN`) for a token with the new groups |
 | HR answers miss restricted documents for a group member | Same stale-token issue, or documents ingested before the groups existed | New token; re-run `make ingest_local` |
 | App still runs old code after a rollout | Image not rebuilt, or pushed to the wrong name (zsh `:l`) | Check `lastUpdateTime` of `:latest`; rebuild with `"${1}:latest"`; roll out with a new suffix |
 | `/openai` 400 `Unsupported parameter: 'max_tokens'` | GPT-5-family models reject `max_tokens` and non-default `temperature` | Don't pass them (use `max_completion_tokens` only with enough headroom for reasoning tokens) |
 | `/openai` 403 for an agent (supervisor or specialist) | Missing `Agent` app role for its managed identity | Re-run `terraform apply` (assignment `agent_role`) |
-| `/openai` 403 with a user token (`AGENT_TOKEN`, `curl`) | Expected: only the `Agent` app role is admitted; users reach the LLM through the agents | For `make ingest_local`, add yourself to `ingestion_user_ids`, `make access-apply`, `az login` again |
-| Sign-in or `az account get-access-token --resource api://igm-pilot-agents` fails with `AADSTS50105` | The agents app requires assignment and the user is not assigned (no `User` or `Agent` role) | Add them to `agent_user_group_members` (or `ingestion_user_ids`) and `make access-apply` |
-| `make access-plan` stops: `members.tfvars not found` or `GITHUB_TOKEN not set` | Every member list is authoritative, so it refuses to plan without the file; the GitHub environments need an admin token | Copy `infra/env/members.tfvars.example` to `infra/env/<stage>/members.tfvars`; `export GITHUB_TOKEN=$(gh auth token)` |
+| `/openai` 403 with a user token (`AGENT_TOKEN`, `curl`) | Expected: only the `Agent` app role is admitted; users reach the LLM through the agents | For `make ingest_local`, add yourself under `ingestion:` in `people/app-roles.yaml`, merge, `make access-plan` and `make access-apply`, `az login` again |
+| The chatbot shows "You do not have access to the IGM assistant yet …"; APIM `/supervisor` or `/governance/*` returns 403 with that `detail` | APIM's platform access gate: the user is in no agent user group and no environment group, the token predates the membership, or the user is in more than 200 groups (no `groups` claim, refused) | Add them to `people/agent-users/<agent>.yaml` (or an environment group) in a pull request, merge, `make access-plan` and `make access-apply`; sign in again |
+| `make access-plan` stops: `people/ not found`, `differs from origin/main` or `GITHUB_TOKEN not set` | Every member list is authoritative, so it refuses to plan without the people files, or with people files not yet merged; the GitHub environments need an admin token | Copy `infra/env/people.example/` to `infra/env/<stage>/people/` and commit it; merge the pull request first (or `ALLOW_UNMERGED_PEOPLE=1`); `export GITHUB_TOKEN=$(gh auth token)` |
 | `terraform` by hand plans against the wrong state, or asks to init | `TF_DATA_DIR` not set: plain `infra/.terraform` belongs to no stage | `export TF_DATA_DIR=.terraform-dev` (or use the `make` targets) |
 | CD stops after the plan, no deploy | The push's plan has changes, and CD applies only in a manual run | Read the plan in the run summary, then run CD by hand with `apply` ticked |
 | Supervisor `/openai` 403 or MCP tool 404s | Images older than the secretless change: the old supervisor calls `/openai` with the user's token, the old MCP calls the removed APIM tool APIs | Rebuild and roll out all four images; sign in again |
@@ -1356,8 +1386,8 @@ request into `main`.
 | `X-Turn-Id` on the response differs from the one sent | It was malformed (allowed: `[A-Za-z0-9._:-]`, 1–64 characters), so APIM replaced it | Send a UUID |
 | 401 `Invalid audience` at the supervisor | Old image | Rebuild and roll out |
 | `az account get-access-token --resource api://igm-pilot-agents` fails with `AADSTS65001`/`AADSTS650057` | Azure CLI not pre-authorized on the agents app | `preauthorize_azure_cli = true` (default) and `terraform apply` |
-| `make deploy-frontend` permission error | You are not in `operator_ids`, or the data-plane role has not propagated yet | Add yourself and `make access-apply`; wait a few minutes, retry |
-| Key Vault key creation 403 on first apply | RBAC propagation, or the applying identity lacks Key Vault Crypto Officer (from `infra/access`) | Run the apply again; check `operator_ids` |
+| `make deploy-frontend` permission error | You are not in `people/operators.yaml`, or the data-plane role has not propagated yet | Add yourself and `make access-apply`; wait a few minutes, retry |
+| Key Vault key creation 403 on first apply | RBAC propagation, or the applying identity lacks Key Vault Crypto Officer (from `infra/access`) | Run the apply again; check `people/operators.yaml` |
 
 ---
 
@@ -1369,7 +1399,9 @@ request into `main`.
   facades add a gateway hop, billed per call on Consumption, to every outbound call. It has no per-caller
   rate limit without subscription keys, so `/openai` has no gateway rate limit (app-level per-user
   limit, deployment quota and token budget alert instead).
-- **Agent app assignment is per user**, not per group (group assignment needs Entra ID P1).
+- **No group assignment on Entra ID Free** (it needs Entra ID P1): the agents app does not require
+  assignment and APIM's platform access gate checks the groups instead; app roles and directory
+  roles are assigned per user.
 - **Every agent keeps one replica running** (`min_replicas = 1`) until they get a Service Bus
   (KEDA) scale rule ([Deploy to Azure](#4-keep-the-specialists-running)).
 - **Task state in memory without `TASK_STORE_ENDPOINT`** works with one supervisor replica only

@@ -1,0 +1,20 @@
+# App roles. Users only: on Entra ID Free an app role cannot be given to a
+# group (or a team).
+#
+# ingestion: the Agent role, to call APIM /openai with one's own token
+# (`make ingest_local`). Demo users are deliberately not listed.
+ingestion:
+  - id: 62f38d47-8715-47fa-8177-ecbf919d32b0
+    name: Zach Zhao
+
+# phoenix: the eval platform (Phoenix UI). admin = users, API keys, settings;
+# member = annotate, datasets, experiments; viewer = read only. Members and
+# admins can delete traces: keep both lists short.
+phoenix:
+  admin:
+    - id: 62f38d47-8715-47fa-8177-ecbf919d32b0
+      name: Zach Zhao
+    - id: 0b89af74-421b-4552-b1ba-6e16e334c81b
+      name: IGM Demo E (agent eval)
+  member: []
+  viewer: []

@@ -1,6 +1,8 @@
 <!--
   APIM inbound policy for agent endpoints.
-  - Validates the Entra ID access token (JWT). This is the only gate for the
+  - Validates the Entra ID access token (JWT), then the platform access gate
+    (fragment igm-platform-access: an app role, or membership of an agent user
+    or environment group; 403 otherwise). These are the only gates for the
     user-facing API: browsers cannot hold APIM subscription keys.
   - Extracts the user's Object ID (oid) from the validated JWT and
     injects it as the X-User-Id header (used for per-user rate limiting).
@@ -26,6 +28,8 @@
         <audience>{{agents-app-client-id}}</audience>
       </audiences>
     </validate-jwt>
+    <!-- Who may use the platform: the agents app does not require assignment. -->
+    <include-fragment fragment-id="${platform_access_fragment}" />
     <!-- No per-user limit here: rate-limit-by-key is not available in the
          Consumption SKU. The supervisor rate-limits on X-User-Id instead. -->
     <authentication-managed-identity resource="api://igm-pilot-agents" output-token-variable-name="gatewayToken" ignore-error="false" />

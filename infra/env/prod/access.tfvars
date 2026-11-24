@@ -1,5 +1,6 @@
 # Stage prod: settings of the access configuration (infra/access). Template:
-# replace the <...> placeholders. People: env/prod/members.tfvars (gitignored).
+# replace the <...> placeholders. People: env/prod/people/ (committed).
+stage           = "prod"
 subscription_id = "<prod-subscription-id>"
 tenant_id       = "fedaeb04-6197-41d7-90fd-5a1d62382e51" # DAINAAtos
 name_prefix     = "igmprd"

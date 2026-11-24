@@ -1,0 +1,8 @@
+# Operators of stage dev: owners of the Entra objects (apps, CI identities,
+# team groups), Key Vault Crypto Officer, and the data-plane roles for
+# `make ingest_local` and `make deploy-frontend`. At least one.
+# Users only: {id: <object ID>, name: <display name>}.
+#   az ad user show --id <upn> --query "{id: id, name: displayName}"
+operators:
+  - id: 62f38d47-8715-47fa-8177-ecbf919d32b0
+    name: Zach Zhao

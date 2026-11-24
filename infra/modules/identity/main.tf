@@ -74,10 +74,13 @@ resource "azuread_application_registration" "agents" {
 # cannot sign in to the SPA or get tokens for the APIs.
 resource "azuread_service_principal" "agents" {
   client_id = azuread_application_registration.agents.client_id
-  # Only assigned principals get a token for the agents API (chatbot, /supervisor,
-  # /openai): agent users and ingestion users (assigned by infra/access), and
-  # app identities holding an app role. Other users get AADSTS50105.
-  app_role_assignment_required = true
+  # Any user of the tenant can get a token for the agents API: assigning the
+  # app to a group needs Entra ID P1, and per-user assignment does not scale
+  # (nor reach members of nested team groups). APIM decides who may use the
+  # APIs instead (fragment igm-platform-access, root apim_platform_access.tf):
+  # a token with an app role (agents, tools, ingestion users), or a user in an
+  # agent user group or an environment group (groups claim, transitive).
+  app_role_assignment_required = false
   owners                       = var.entra_owner_ids
 }
 
@@ -140,10 +143,10 @@ moved {
   to   = azuread_app_role_assignment.agent_role
 }
 
-# The MCP server polls the kill switch with a token for the agents app, which
-# requires assignment. Entra refuses default access (no role) for a service
-# principal on an app that declares roles, so MCP gets this role instead: any
-# valid token reads the kill switch, and without Agent /openai answers 403.
+# The MCP server polls the kill switch with a token for the agents app. APIM's
+# platform access gate (root apim_platform_access.tf) admits an app token only
+# with an app role, so MCP gets this one: it reads the kill switch, and
+# without Agent /openai answers 403.
 resource "azuread_application_app_role" "kill_switch_reader" {
   application_id       = azuread_application_registration.agents.id
   role_id              = uuid()
@@ -629,6 +632,8 @@ output "access_targets" {
       frontend = azuread_application_registration.frontend.id
       mcp      = azuread_application_registration.mcp.id
     }
+    # Team groups created by infra/access are named <prefix>team-<name>.
+    group_name_prefix = var.group_name_prefix
     group_ids = {
       agent_users = { for k, g in azuread_group.agent_users : k => g.object_id }
       documents   = { for k, g in azuread_group.documents : k => g.object_id }

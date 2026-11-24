@@ -5,8 +5,9 @@ Steps:
      name to its Entra group object ID (DOCUMENT_GROUP_IDS).
   2. Embed each document (whole document, no chunking; embeddings via APIM →
      AI Foundry, authenticated with an Entra token for the agents API that
-     carries the Agent app role: yours via `az login` if you are listed in
-     the Terraform `ingestion_user_ids`, or the GitHub deploy identity's).
+     carries the Agent app role: yours via `az login` if you are listed under
+     `ingestion` in infra/env/<stage>/people/app-roles.yaml, or the GitHub
+     deploy identity's).
   3. Create/update the documents index (SEARCH_INDEX_NAME) from its own copy of
      the shared definition (igm_shared.doc_index).
   4. Upload documents with their security-trimming `group_ids`.
@@ -189,7 +190,8 @@ async def _get_apim_token() -> str:
 
     Locally this is your `az login` user token (the Azure CLI is pre-authorized
     for the agents API). APIM's /openai policy admits it only with the Agent app
-    role, which Terraform assigns to `ingestion_user_ids` (sign in again after
+    role, which infra/access assigns to the `ingestion` list of
+    people/app-roles.yaml (sign in again after
     the assignment so the token carries it); in CI, the deploy identity's.
     DefaultAzureCredential is synchronous, so it runs in a worker thread.
     """

@@ -144,6 +144,9 @@ output "access_targets" {
     search_service_id   = module.search.search_service_id
     # Entra-only ingestion: operators publish the eval report with az login.
     app_insights_id = module.core.app_insights_id
+    # The access review reads who used the chatbot when (turn_started records).
+    log_analytics_id             = module.core.log_analytics_id
+    log_analytics_workspace_guid = module.core.log_analytics_workspace_guid
     # Automatic containment: who may write the kill state and start the job.
     # The eval platform's app roles (null without Phoenix).
     phoenix = var.phoenix_enabled ? module.phoenix[0].access_targets : null
@@ -185,4 +188,9 @@ output "app_insights_connection_string" {
   description = "Eval runner summaries for the evals workbook (make eval-*)."
   value       = module.core.app_insights_connection_string
   sensitive   = true
+}
+
+output "log_analytics_workspace_guid" {
+  description = "Log Analytics workspace ID (GUID), for queries: make access-review."
+  value       = module.core.log_analytics_workspace_guid
 }

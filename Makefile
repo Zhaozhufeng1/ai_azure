@@ -12,13 +12,15 @@ AGENTS := supervisor specialist_hr specialist_research
 #   backend.hcl          where the platform state lives (committed)
 #   access.tfvars        access settings (committed)
 #   access-backend.hcl   where the access state lives (committed)
-#   members.tfvars       people: user object IDs (gitignored; access only)
+#   people/              who may do what: one YAML file per group (committed;
+#                        access only, applied after the pull request merges)
 # Two configurations per stage: the platform (infra/, tf-* targets, also run
 # by CI/CD) and access (infra/access, access-* targets, operators only).
 STAGE ?= dev
 STAGE_DIR := env/$(STAGE)
 STAGE_VARS = -var-file=$(STAGE_DIR)/stage.tfvars
-ACCESS_VARS = -var-file=../$(STAGE_DIR)/access.tfvars -var-file=../$(STAGE_DIR)/members.tfvars
+ACCESS_VARS = -var-file=../$(STAGE_DIR)/access.tfvars
+PEOPLE_DIR = infra/$(STAGE_DIR)/people
 # One Terraform data directory per stage, .terraform-<stage> (dev too), so a
 # stage can never plan against another stage's state. Relative to the
 # configuration: infra/.terraform-<stage> and infra/access/.terraform-<stage>.
@@ -304,7 +306,8 @@ eval-feedback-dataset: ## Dataset EVAL_DATASET of the turns users rated down in 
 
 .PHONY: eval-experiment
 # Asks the deployed agents (APIM /supervisor) as your az login user: you need
-# the chatbot's User role and, for the LLM judge, the Agent role (ingestion_user_ids).
+# to be in an agent user group (people/agent-users/) and, for the LLM judge,
+# the Agent role (people/app-roles.yaml, ingestion).
 eval-experiment: ## Run dataset EVAL_DATASET against the agents, judge it, check the gates (LABEL=release)
 	$(EVAL_ENV) \
 	python -m igm_eval experiment --dataset "$(EVAL_DATASET)" $(if $(LABEL),--label "$(LABEL)")
@@ -349,9 +352,22 @@ access-init: ## terraform init of infra/access for STAGE (env/<stage>/access-bac
 .PHONY: access-plan
 access-plan: ## Plan who may do what for STAGE, saved to infra/env/<stage>/<stage>-access.tfplan
 	@test -f infra/$(STAGE_DIR)/access.tfvars || { echo "infra/$(STAGE_DIR)/access.tfvars not found"; exit 1; }
-	@test -f infra/$(STAGE_DIR)/members.tfvars || { \
-		echo "infra/$(STAGE_DIR)/members.tfvars not found (copy env/members.tfvars.example)."; \
-		echo "Every member list is authoritative: without it the plan removes everyone."; exit 1; }
+	@test -f $(PEOPLE_DIR)/operators.yaml || { \
+		echo "$(PEOPLE_DIR)/ not found (copy infra/env/people.example/ and commit it)."; exit 1; }
+	@# Who may do what is what main says: the people files must be merged
+	@# first. ALLOW_UNMERGED_PEOPLE=1 skips this (an urgent removal, or a plan
+	@# of a branch to review it); say so in the pull request.
+	@if [ -z "$$ALLOW_UNMERGED_PEOPLE" ]; then \
+		git fetch -q origin main || { echo "git fetch origin main failed"; exit 1; }; \
+		if ! git diff --quiet origin/main -- $(PEOPLE_DIR) \
+			|| [ -n "$$(git ls-files --others --exclude-standard -- $(PEOPLE_DIR))" ]; then \
+			echo "$(PEOPLE_DIR) differs from origin/main:"; \
+			git diff --stat origin/main -- $(PEOPLE_DIR); \
+			git ls-files --others --exclude-standard -- $(PEOPLE_DIR); \
+			echo "Merge the pull request first (or ALLOW_UNMERGED_PEOPLE=1, see the Makefile)."; \
+			exit 1; \
+		fi; \
+	fi
 	@test -n "$$GITHUB_TOKEN" || { \
 		echo "GITHUB_TOKEN not set (the GitHub environments and variables):"; \
 		echo "  gh auth login && export GITHUB_TOKEN=\$$(gh auth token)"; exit 1; }
@@ -360,3 +376,9 @@ access-plan: ## Plan who may do what for STAGE, saved to infra/env/<stage>/<stag
 .PHONY: access-apply
 access-apply: ## Apply the plan saved by make access-plan (same STAGE)
 	terraform -chdir=infra/access apply ../$(STAGE_DIR)/$(STAGE)-access.tfplan
+
+.PHONY: access-review
+access-review: ## Report the platform groups: members, inactive users, guests, owners (read-only; az login)
+	python scripts/access_review.py \
+		--workspace "$$(terraform -chdir=infra output -raw log_analytics_workspace_guid 2>/dev/null || echo none)" \
+		--out infra/$(STAGE_DIR)/access-review

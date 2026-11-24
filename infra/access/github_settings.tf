@@ -22,7 +22,7 @@ locals {
 
   main_outputs = data.terraform_remote_state.main.outputs
 
-  github_env_vars = {
+  github_env_vars = merge({
     plan = merge(local.github_azure_vars, {
       AZURE_CLIENT_ID = azuread_service_principal.github["plan"].client_id
     })
@@ -38,12 +38,21 @@ locals {
       STORAGE_DOCS_ENDPOINT = local.main_outputs.storage_docs_primary_blob_endpoint
       DOCUMENT_GROUP_IDS    = local.main_outputs.document_group_ids
     })
-  }
+    }, var.github_environments.review == null ? {} : {
+    review = merge(local.github_azure_vars, {
+      AZURE_CLIENT_ID   = azuread_service_principal.github["review"].client_id
+      GROUP_NAME_PREFIX = local.group_name_prefix
+      # "none" until the platform state has the output (GitHub refuses an
+      # empty variable): the review then skips the activity check.
+      LAW_WORKSPACE_ID = try(local.t.log_analytics_workspace_guid, "none")
+    })
+  })
 
-  # Only main may use the apply and deploy environments: a workflow run from
-  # any other branch cannot get their Azure identities. The plan environment is
-  # open to every branch and PR (CI plans pushes to any branch but main, and PRs into main).
-  github_main_only = toset(["apply", "deploy"])
+  # Only main may use the apply, deploy and review environments: a workflow
+  # run from any other branch cannot get their Azure identities. The plan
+  # environment is open to every branch and PR (CI plans pushes to any branch
+  # but main, and PRs into main).
+  github_main_only = toset(concat(["apply", "deploy"], var.github_environments.review == null ? [] : ["review"]))
 
   github_env_var_list = merge([
     for env_key, vars in local.github_env_vars : {

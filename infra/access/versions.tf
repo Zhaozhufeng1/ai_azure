@@ -7,7 +7,7 @@
 # Privileged Role Administrator for the Microsoft Graph grants).
 #
 # Per stage: env/<stage>/access.tfvars (settings, committed),
-# env/<stage>/members.tfvars (people, gitignored) and
+# env/<stage>/people/ (who may do what, committed, one file per group) and
 # env/<stage>/access-backend.hcl (its own state). make access-plan STAGE=dev.
 terraform {
   required_version = ">= 1.7.0"

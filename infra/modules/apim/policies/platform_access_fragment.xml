@@ -1,0 +1,53 @@
+<!--
+  APIM policy fragment "igm-platform-access": who may use the platform's APIs
+  with a token for the agents app. Include it right after validate-jwt with
+  output-token-variable-name="jwt" (agent.xml, governance.xml,
+  governance_agents.xml).
+
+  Entra ID Free cannot assign a group to an app role, so the agents app does
+  not require assignment: anyone in the tenant can get a token for it. This
+  fragment is the gate instead. Admitted:
+    - a token holding an app role of the agents app other than "User": the
+      agents' and tools' managed identities (Agent, Gateway, KillSwitch.Read)
+      and people given the Agent role (ingestion, infra/access). App roles are
+      only ever assigned explicitly, by Terraform.
+    - a user whose groups claim contains a group of the named value
+      platform-user-groups (comma-separated object IDs): the agent user groups
+      and the environment groups. Nested groups count: the claim lists
+      transitive memberships, so members of a team group in an agent user
+      group are admitted.
+  Refused with 403 and a JSON "detail" (the chatbot shows it): everyone else,
+  including a user in more than 200 groups, whose token carries no groups
+  claim (overage: fail closed).
+-->
+<fragment>
+  <choose>
+    <when condition="@{
+      var claims = ((Jwt)context.Variables[&quot;jwt&quot;]).Claims;
+      if (claims.ContainsKey(&quot;roles&quot;)) {
+        foreach (string role in claims[&quot;roles&quot;]) {
+          if (role != &quot;User&quot;) { return false; }
+        }
+      }
+      if (!claims.ContainsKey(&quot;groups&quot;)) {
+        return true;
+      }
+      var allowed = &quot;{{platform-user-groups}}&quot;.Split(',');
+      foreach (string g in claims[&quot;groups&quot;]) {
+        if (Array.IndexOf(allowed, g) &gt;= 0) { return false; }
+      }
+      return true;
+    }">
+      <trace source="igm-platform-access" severity="information">
+        <message>@("platform_access_denied oid=" + ((Jwt)context.Variables["jwt"]).Claims.GetValueOrDefault("oid", ""))</message>
+      </trace>
+      <return-response>
+        <set-status code="403" reason="Forbidden" />
+        <set-header name="Content-Type" exists-action="override">
+          <value>application/json</value>
+        </set-header>
+        <set-body>{"detail": "You do not have access to the IGM assistant yet. Ask the owner of your team, or the platform team, to add you to an agent user group."}</set-body>
+      </return-response>
+    </when>
+  </choose>
+</fragment>

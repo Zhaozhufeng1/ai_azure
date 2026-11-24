@@ -7,7 +7,7 @@
 #
 # Not here: who may use what (group members, app role and data-plane
 # assignments for people). That is infra/access, applied by operators only,
-# with env/dev/access.tfvars and the gitignored env/dev/members.tfvars.
+# with env/dev/access.tfvars and env/dev/people/ (one file per group).
 
 # --- Where ---
 subscription_id     = "1129899c-6b1d-4702-8e91-d5aa8b9b91bc" # DAI NA SNDBX RDT
@@ -26,7 +26,7 @@ tags = {
 # --- Owners of the Entra groups and service principals ---
 # Operators, and the CI apply identity once infra/access has created it
 # (terraform output github_object_ids, key "apply"). Object IDs only; who may
-# *use* anything is in infra/access (members.tfvars).
+# *use* anything is in infra/access (env/dev/people/).
 entra_owner_ids = [
   "62f38d47-8715-47fa-8177-ecbf919d32b0", # zach (operator)
   "68e040be-d1f7-4fac-8f70-0326ee620b4b", # igmpilot-github-terraform (CI apply)
@@ -82,7 +82,7 @@ kill_switch_approvers = ["zach.zhao@atos.net"]
 # 1. make phoenix-image, then phoenix_enabled = true and apply (Phoenix, its
 #    PostgreSQL store, the evals workbook, its Front Door endpoint). Its
 #    database is never destroyed.
-# 2. make access-plan access-apply with phoenix_members (members.tfvars).
+# 2. make access-plan access-apply with phoenix in people/app-roles.yaml.
 # 3. make phoenix-ingest-key, then phoenix_export_enabled = true and apply:
 #    the agents export their workflow traces, the curator copies ratings.
 phoenix_enabled        = true
