@@ -17,18 +17,23 @@ On top of those traces, it provides:
 | Stakeholder view | Azure workbook **IGM agent evals** (scores over releases, online scores, ratings) |
 
 ```
- agents ──spans──▶ igm_shared.eval_tracing ──(redacted, workflow only)──▶ Phoenix ◀── igm-eval (datasets,
-   │                        │                                              ▲   ▲        experiments, judges)
-   │                        └──(no content attributes)──▶ App Insights     │   │
-   └─ ratings ─▶ feedback table ─▶ curator (step 6: trace ID, step 7) ─────┘   └── people (Entra sign-in)
+ agents ─spans─▶ igm_shared.eval_tracing ─(redacted, workflow only)─▶ Phoenix ◀─ igm-eval (datasets,
+   │                  │                                    OTLP /v1/traces ▲ ▲     experiments, judges)
+   │                  └─(no content attributes)─▶ App Insights             │ │
+   └─ ratings ─▶ feedback table ─▶ curator (step 6: trace ID, step 7) ─────┘ └─ people (Entra sign-in)
+
+ Phoenix playground, assistant, LLM evaluators ─▶ APIM /openai  gpt-6-luna-eval
+   (phoenix_llm_enabled; managed identity)          (falls back to gpt-5-mini-eval in APIM)
 ```
 
 How it is reached:
 
 ```
- people, igm-eval ──▶ Front Door + WAF (afd-<prefix>-phoenix) ──▶ ca-<prefix>-phoenix-edge ──▶ ca-<prefix>-phoenix
-                                                                   (nginx: X-Azure-FDID only)    (internal ingress)
- agents, curator ─────────────── inside the Container Apps environment ─────────────────────────────▲
+ people, igm-eval ─▶ Front Door + WAF ─▶ ca-<prefix>-phoenix-edge ─▶ ca-<prefix>-phoenix
+                     (afd-<prefix>-      (nginx: X-Azure-FDID only)  (internal ingress; sidecar
+                      phoenix)                                        entra-assertion; PostgreSQL
+                                                                      psql-<prefix>-phoenix)
+ agents, curator ──────────── inside the Container Apps environment ──────────▲
 ```
 
 ## Data rules
@@ -101,10 +106,11 @@ Rotate the key with `make phoenix-ingest-key` again (apps pick up the new
 version within 30 minutes), then revoke the old key in Phoenix (Settings → API
 keys).
 
-Upgrade Phoenix: change the pin in `phoenix/requirements.txt` and merge to
+Upgrade Phoenix: change the pin in `phoenix/requirements.txt` (`arize-phoenix[pg,azure]`,
+now 21.3.0, moved together with `pydantic-ai-slim`) and merge to
 `main`. CD deploys Phoenix only when `backend/eval/phoenix/` changed in the
 push (or when run by hand with `phoenix` ticked): it builds the image and rolls
-both containers to it. By hand: `make phoenix-image phoenix-rollout`. Phoenix
+Phoenix's two containers (`phoenix`, `entra-assertion`) and the edge app to it. By hand: `make phoenix-image phoenix-rollout`. Phoenix
 migrates the database forward, and there is no way back, so read the release
 notes first.
 
@@ -124,9 +130,11 @@ consent once on the `<prefix>-phoenix` app registration.
 
 ## Phoenix's model
 
-The playground, the assistant and LLM evaluators call Azure OpenAI through APIM
-`/openai`, keyless (Phoenix's managed identity). Two deployments are open to
-Phoenix, and no other:
+Only with `phoenix_llm_enabled = true` (default `false`; on in dev). The playground, the
+assistant and LLM evaluators then call Azure OpenAI through APIM `/openai`
+(`AZURE_OPENAI_ENDPOINT` = the APIM gateway), keyless (Phoenix's managed identity, which is
+kill switch agent `phoenix` in `kill-switch-agent-ids`). Without it the assistant is off and
+the playground has no provider. Two deployments are open to Phoenix, and no other:
 
 | Deployment | Model | Role |
 | --- | --- | --- |
@@ -156,12 +164,43 @@ Install it with `pip install -e backend/shared -e backend/eval` (`make install`
 does this). The `make eval-*` targets read the settings from terraform outputs;
 see `igm_eval/settings.py`.
 
+```
+ golden.jsonl ─▶ datasets.py ─(redacted)─▶ Phoenix dataset
+ experiment.py, per example:
+   agent.py ─▶ APIM /supervisor  POST /a2a/tasks (your token, X-Turn-Id eval-…), poll the task
+   phoenix_api.py ─▶ the turn's trace in Phoenix (route, retrieved context)
+   evaluators.py (code) + judge.py ─▶ APIM /openai  JUDGE_DEPLOYMENT (gpt-5-mini-eval)
+ summary.py: gates (exit 1), the experiment in Phoenix, records ─▶ App Insights (workbook)
+ online.py: recent root spans ─▶ judge.py ─▶ span annotations helpfulness, groundedness
+```
+
+Settings (environment, `igm_eval/settings.py`):
+
+| Variable | Default | `make eval-*` sets it from |
+|---|---|---|
+| `PHOENIX_URL`, `PHOENIX_API_KEY` | required | `phoenix_url`; the Key Vault secret `phoenix-ingest-key` |
+| `PHOENIX_PROJECT_NAME` | `igm-agents` | `phoenix_project_name` |
+| `APIM_BASE_URL` | required for experiments and judges | `apim_gateway_url` |
+| `AGENT_API_URL`, `AGENT_API_SCOPE` | `{APIM_BASE_URL}/supervisor`, `api://igm-pilot-agents/.default` | — |
+| `JUDGE_DEPLOYMENT`, `AOAI_API_VERSION` | `gpt-5-mini-eval`, `2024-06-01` | `aoai_eval_deployment` |
+| `APP_INSIGHTS_CONNECTION_STRING` | none (no workbook report, a warning) | `app_insights_connection_string` |
+
+The CLI (`igm-eval`, or `python -m igm_eval`; exit 0 ok, 1 a gate failed, 2 a usage or
+configuration error):
+
+```
+igm-eval dataset upload PATH --name NAME [--append]
+igm-eval dataset from-feedback --name NAME [--days 7] [--rating down|up] [--limit 500] [--append]
+igm-eval experiment --dataset NAME [--label L] [--gate NAME=MIN ...] [--no-judge] [--no-report]
+igm-eval annotate [--hours 24] [--limit 100] [--dry-run] [--no-report]
+```
+
 | Command | What it does |
 |---|---|
 | `make eval-dataset [EVAL_FILE=… EVAL_DATASET=… APPEND=1]` | Upload a golden JSONL file (`datasets/golden.jsonl` format: `id`, `question`, `expected_route`, `reference`, `must_mention`, `must_not_mention`, `tags`) |
 | `make eval-feedback-dataset EVAL_DATASET=thumbs-down [DAYS=7]` | Dataset of turns users rated down; add reference answers in the UI |
 | `make eval-experiment [EVAL_DATASET=golden LABEL=v1.4]` | Ask the deployed agents each question (through APIM, as you), read each turn's trace (route, retrieved context), evaluate, check gates; exit 1 if a gate fails |
-| `make eval-annotate [HOURS=24]` | LLM-judge recent completed turns and annotate them (skips turns already judged) |
+| `make eval-annotate [HOURS=24]` | LLM-judge recent completed turns and annotate them (skips turns already judged; `groundedness` only for turns with retrieved context) |
 
 Evaluators (`igm_eval/evaluators.py`), with their default gate (lowest acceptable
 mean score):
@@ -204,7 +243,9 @@ The client demo (chatbot, Phoenix UI and workbook, including the feedback loop) 
 ```
 backend/shared/igm_shared/eval_tracing.py   span marking, redacting exporter, App Insights stripping
 backend/audit_envelope/curator/phoenix_feedback.py   ratings → Phoenix annotations (curator step 7)
-backend/eval/igm_eval/                      the runner (datasets, experiments, judges, online evals, report)
+backend/eval/igm_eval/                      the runner: cli, settings, datasets, agent (APIM client),
+                                            experiment, evaluators, judge, online, phoenix_api,
+                                            summary (gates, workbook records), redaction, tokens
 backend/eval/datasets/golden.jsonl          starter golden set (sample HR documents)
 backend/eval/phoenix/                       Phoenix image + Entra assertion sidecar + edge (nginx, edge/)
 infra/modules/phoenix/                      Phoenix and edge apps, Front Door endpoint, PostgreSQL, Entra app, alert, workbook

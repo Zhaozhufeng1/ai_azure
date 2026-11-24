@@ -1,6 +1,5 @@
 variable "name_prefix" { type = string }
 variable "resource_group_id" { type = string }
-variable "subscription_id" { type = string }
 variable "contact_emails" { type = list(string) }
 variable "monthly_budget_amount" { type = number }
 

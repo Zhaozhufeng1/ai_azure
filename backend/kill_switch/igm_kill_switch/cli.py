@@ -90,7 +90,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("status")
     engage = sub.add_parser("engage")
     engage.add_argument("scope", choices=["global", "agent", "route", "model"])
-    engage.add_argument("target", help="'*' for global; agent_id; '<source>:<target>'; model")
+    engage.add_argument(
+        "target",
+        help="'*' for global; agent_id; '<source>:<target>' (an APIM facade: '*:<facade>'); model",
+    )
     engage.add_argument("--reason", required=True)
     engage.add_argument("--incident", default="", help="Incident / ServiceNow ticket number")
     engage.add_argument(

@@ -488,7 +488,8 @@ resource "azurerm_container_app" "phoenix" {
       # --- LLM features: Azure OpenAI through APIM, keyless ---
       # No AZURE_OPENAI_API_KEY: Phoenix then uses DefaultAzureCredential, the
       # managed identity (AZURE_CLIENT_ID above). Model name = deployment
-      # name; APIM allows only the eval deployment.
+      # name; APIM allows Phoenix only its two eval deployments (gpt-6-luna-eval,
+      # rerouted to gpt-5-mini-eval when killed or failing; aoai.xml).
       dynamic "env" {
         for_each = local.llm_enabled ? [var.llm_endpoint] : []
         content {

@@ -3,8 +3,9 @@
 The caller's Entra group object IDs are combined into an OData filter against
 the document `group_ids` field so that only authorized documents are returned.
 
-Calls AI Search directly with the MCP managed identity (no key, no APIM hop).
-Terraform gives that identity "Search Index Data Reader" on this index only.
+Calls AI Search through APIM /search (SEARCH_ENDPOINT, set by Terraform to the
+facade) with the MCP managed identity's token (no key). Terraform gives that
+identity "Search Index Data Reader" on this index only.
 """
 
 from __future__ import annotations

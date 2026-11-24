@@ -98,6 +98,50 @@
       "title": "AgentEntry",
       "type": "object"
     },
+    "FacadeEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "facade_id": {
+          "description": "APIM outbound facade: the API path (infra/apim_outbound.tf, outbound_apis).",
+          "title": "Facade Id",
+          "type": "string"
+        },
+        "backend": {
+          "title": "Backend",
+          "type": "string"
+        },
+        "callers": {
+          "description": "Who APIM admits on it (agents by agent_id; jobs and functions by name).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Callers",
+          "type": "array"
+        },
+        "enforced_at": {
+          "description": "apim.outbound: the facade policy checks route '*:<facade_id>'.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Enforced At",
+          "type": "array"
+        },
+        "continuity": {
+          "description": "What stops, and what keeps working, when it is killed.",
+          "title": "Continuity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "facade_id",
+        "backend",
+        "callers",
+        "enforced_at",
+        "continuity"
+      ],
+      "title": "FacadeEntry",
+      "type": "object"
+    },
     "ModelEntry": {
       "additionalProperties": false,
       "properties": {
@@ -264,6 +308,13 @@
         "$ref": "#/$defs/ToolEntry"
       },
       "title": "Tools",
+      "type": "array"
+    },
+    "facades": {
+      "items": {
+        "$ref": "#/$defs/FacadeEntry"
+      },
+      "title": "Facades",
       "type": "array"
     }
   },

@@ -229,6 +229,13 @@ async def handle_inbox_task(task: TaskMessage) -> dict:
         mcp_token=task.mcp_token,
         conversation_id=conversation_id,
     )
+    if content == GENERIC_FAILURE:
+        # No answer at all (routing failed, the general answer failed, or every
+        # specialist failed without a denial): the task fails, so the task
+        # store, the turn's outcome and the audit envelope say so instead of
+        # recording the apology as a completed answer. The user sees the same
+        # text (task_intake: status failed, error GENERIC_FAILURE).
+        return {"error": "no answer: routing or every specialist failed"}
     # Each specialist's own reply, for the conversation history (labelled and
     # stored separately by the inbox worker, never blended), and the labels of
     # the context the answer drew on (taint), and the memory items it used

@@ -1,6 +1,11 @@
 # Azure Build Scope — IGM Pilot 1
 
-> **Status:** Draft · **Owner:** TBD · **Last updated:** 2026-10-20
+> **Status:** Draft, mostly implemented · **Owner:** TBD · **Last updated:** 2026-11-24
+>
+> The scope below is the original plan (2026-10-20), kept as written. What was built, and
+> where it differs, is in [2a. As built](#2a-as-built-2026-11-24) and in the
+> **As built** notes under each deliverable. The code (`backend/`, `infra/`) is the source of
+> truth.
 
 This document scopes the Azure architecture and deliverables for a pilot that combines a
 multi‑agent system (A2A), an MCP tool server, an AI Search knowledge base with document‑level
@@ -69,6 +74,50 @@ access control, a React chatbot front end, and Terraform‑based infrastructure 
                    └────────────────┘
 ```
 
+### 2a. As built (2026-11-24)
+
+Differences from the diagram above: agents talk over **Service Bus**, not HTTP; only the
+supervisor is reachable from outside (through APIM); every LLM, MCP, Search, Table and
+Content Safety call goes through an APIM facade; Front Door with a WAF sits in front.
+
+```text
+  Browser: React/TS chatbot (MSAL)          served from st<prefix>web (static website)
+      │ HTTPS, user token for api://igm-pilot-agents
+      ▼
+  Front Door + WAF ──► APIM apim-<prefix> (Consumption)
+                         kill switch check · platform access gate (groups) · validate-jwt
+                         · facades (no gateway rate limit on Consumption)
+      │ /supervisor  POST /a2a/tasks → 202, then poll
+      ▼
+  Supervisor ca-<prefix>-supervisor ── Service Bus (A2A task messages) ──► hr, research
+      │                                 ca-<prefix>-hr, ca-<prefix>-research (internal)
+      │ each agent: own managed identity id-<prefix>-<agent>
+      │
+      ├── APIM /openai ──────► Azure OpenAI (gpt-6-luna, fallback gpt-5-mini; embeddings)
+      ├── APIM /mcp (OBO) ───► MCP server ca-<prefix>-mcp
+      │                          ├─ ai_search ─► APIM /search ─► AI Search index hr-docs
+      │                          │                (group_ids trimming)
+      │                          └─ web_search ─► APIM /foundry ─► Foundry agent + Bing grounding
+      ├── APIM /tables ──────► Table Storage: tasks, conversations, feedback
+      ├── APIM /search ──────► AI Search index user-lt-memory (long-term memory)
+      └── APIM /content-safety ► Azure AI Content Safety
+
+  HR docs (Blob, hr-docs) ─► blob events ─► queue doc-events ─► doc ingestion Function
+                                                     (backend/ingest_docs) ─► hr-docs index
+```
+
+Beyond the original scope, also built: the kill switch (`backend/kill_switch`,
+`infra/modules/kill_switch*`), the unified audit envelope and Sentinel rules
+(`infra/modules/audit_envelope`, `monitoring`), conversation history and memory
+([plan](conversation-history-and-memory.md)), Phoenix evals (`backend/eval`,
+`infra/modules/phoenix`), the agent registry `infra/agents.yaml` with
+`GET /governance/agents` and an Azure API Center catalog, and people access on Entra ID Free
+(`infra/env/dev/people/`, `infra/access`).
+
+Not done: registration in **Agent 365** (needs a license) and in Azure AI Foundry's agent
+catalog (the agents are catalogued in Azure API Center instead; the only Foundry agent is the
+web search agent behind the MCP tool); private networking for APIM.
+
 ---
 
 ## 3. Backend
@@ -84,9 +133,15 @@ access control, a React chatbot front end, and Terraform‑based infrastructure 
 - **Scaling:** KEDA‑based scale rules (HTTP concurrency); scale‑to‑zero for pilot cost control.
 
 **Deliverables**
-- [ ] Agent service code (containerized) for 3 agents.
-- [ ] A2A Agent Cards published and discoverable.
-- [ ] ACA apps with internal/external ingress as appropriate.
+- [x] Agent service code (containerized) for 3 agents: `supervisor`, `hr`, `research`
+  (`backend/agents/`).
+- [x] A2A Agent Cards published and discoverable: `/.well-known/agent-card.json`, description
+  and owner from `infra/agents.yaml`.
+- [x] ACA apps with internal/external ingress as appropriate: external for the supervisor only.
+
+**As built:** tasks travel as A2A messages over **Service Bus** (one subscription per
+specialist), not HTTP. Agents keep one replica (`min_replicas = 1`): work arrives on Service
+Bus, which the HTTP scale rule cannot see, so they do not scale to zero.
 
 ### 3.2 Identity & Agent Registration
 - **Entra ID identity per agent** (user-assigned managed identity + app registration).
@@ -94,10 +149,13 @@ access control, a React chatbot front end, and Terraform‑based infrastructure 
 - Register each agent in **Agent 365** and **Azure AI Foundry** (agent catalog/project).
 
 **Deliverables**
-- [ ] 3 Entra ID app registrations + user-assigned managed identities.
-- [ ] Federated credential configuration (OIDC issuer ↔ ACA workload).
-- [ ] Agent 365 registration records.
-- [ ] AI Foundry project + agent registrations.
+- [x] User-assigned managed identities per agent (`id-<prefix>-<agent>`), with one shared
+  agents app registration (`api://igm-pilot-agents`, app roles) instead of one per agent.
+- [x] Federated credential configuration: per agent on the agents app, for the OBO exchange to
+  the MCP server (agents that declare `calls: [mcp]` in `infra/agents.yaml`).
+- [ ] Agent 365 registration records. Not done (needs an Agent 365 license).
+- [ ] AI Foundry project + agent registrations. A Foundry project exists for the web search
+  agent only; the agents are catalogued in Azure API Center (`apic-<prefix>`).
 
 ### 3.3 APIM as the Governance Gateway
 - **All LLM and tool calls** are routed through **APIM** fronting AI Foundry.
@@ -106,9 +164,15 @@ access control, a React chatbot front end, and Terraform‑based infrastructure 
   model routing, token usage metering, fallback and backend credential injection.
 
 **Deliverables**
-- [ ] APIM instance + API definitions for AI Foundry models and agent endpoints.
-- [ ] Policy set: `validate-jwt`, `rate-limit`, `log-to-app-insights`, `set-backend`.
-- [ ] Diagnostic settings → Log Analytics / Application Insights.
+- [x] APIM instance + API definitions for AI Foundry models and agent endpoints.
+- [x] Policy set: `validate-jwt`, `set-backend` (managed identity to Azure OpenAI), the kill
+  switch and the platform access gate. Not `rate-limit`: on Consumption it counts per
+  subscription key and `rate-limit-by-key` is unavailable; the supervisor rate-limits per
+  user, and an alert watches the hourly LLM token budget.
+- [x] Diagnostic settings → Log Analytics / Application Insights.
+
+**As built:** agent-to-agent traffic goes over Service Bus, not through APIM; APIM is the
+Consumption tier (not VNet-integrated, no gateway log export).
 
 ### 3.4 MCP Server (ACA)
 - **MCP server** exposing two tools:
@@ -118,9 +182,11 @@ access control, a React chatbot front end, and Terraform‑based infrastructure 
 - Authenticates callers via Entra; passes **user/agent identity context** to enforce ACL.
 
 **Deliverables**
-- [ ] MCP server implementation (2 tools) + container image.
-- [ ] ACA deployment with managed identity.
-- [ ] Tool schemas/manifests registered for agent discovery.
+- [x] MCP server implementation (2 tools) + container image (`backend/mcp_server`;
+  web search is Grounding with Bing through a Foundry agent, behind an outbound check).
+- [x] ACA deployment with managed identity (`ca-<prefix>-mcp`, `id-<prefix>-mcp`).
+- [x] Tool schemas/manifests registered for agent discovery (MCP tool listing; `mcp` in
+  `infra/agents.yaml` as a `tool`).
 
 ### 3.5 AI Search Ingestion & Index
 - **Source:** sample HR documents in **Blob Storage**.
@@ -131,10 +197,14 @@ access control, a React chatbot front end, and Terraform‑based infrastructure 
 - **Output:** deployed **Azure AI Search index** with a secured query **endpoint**.
 
 **Deliverables**
-- [ ] Sample HR corpus + storage container.
-- [ ] Ingestion pipeline (skillset/indexer or custom job) with ACL field population.
-- [ ] Deployed index with hybrid (vector + keyword) search and security filters.
-- [ ] Query endpoint consumed by the MCP AI Search tool.
+- [x] Sample HR corpus + storage container (`backend/ingestion_local/sample_docs`, container
+  `hr-docs`).
+- [x] Ingestion pipeline with ACL field population: custom, event-driven
+  (`backend/ingest_docs`, an Azure Function on queue `doc-events`), plus
+  `backend/ingestion_local`.
+- [x] Deployed index with hybrid (vector + keyword) search and security filters (`hr-docs`,
+  `group_ids`).
+- [x] Query endpoint consumed by the MCP AI Search tool.
 
 ---
 
@@ -150,9 +220,10 @@ access control, a React chatbot front end, and Terraform‑based infrastructure 
   flow through to AI Search security trimming.
 
 **Deliverables**
-- [ ] React/TS SPA with MSAL OIDC login.
-- [ ] Token acquisition + attachment to API calls.
-- [ ] Minimal chat UX (send/receive, streaming, error states).
+- [x] React/TS SPA with MSAL OIDC login (`frontend/`).
+- [x] Token acquisition + attachment to API calls.
+- [x] Minimal chat UX (send/receive, error states). No streaming: `POST /a2a/tasks` returns
+  202 and the SPA polls for the result. Also: conversation history, memory opt-in, ratings.
 
 ---
 
@@ -171,9 +242,14 @@ Provision the full environment with **Terraform**:
 | Frontend | Static hosting (Static Web Apps / Storage static site) for the SPA |
 
 **Deliverables**
-- [ ] Terraform modules per domain + root composition.
-- [ ] Remote state backend (Storage + state locking).
-- [ ] Environment tfvars (pilot) and CI plan/apply pipeline.
+- [x] Terraform modules per domain + root composition (`infra/modules/`, `infra/main.tf`;
+  people and access in `infra/access`).
+- [x] Remote state backend (Storage + state locking: `stigmtfstate`, `infra/env/dev/backend.hcl`).
+- [x] Environment tfvars (pilot) and CI plan/apply pipeline (`infra/env/dev/stage.tfvars`;
+  `.github/workflows/ci.yml`, `cd.yml`, `deploy.yml`).
+
+**As built:** the SPA is a Storage static website (`st<prefix>web`) behind Front Door; the
+"AI" row is an Azure OpenAI account plus a Foundry project for web search.
 
 ---
 
@@ -187,11 +263,16 @@ Provision the full environment with **Terraform**:
 ---
 
 ## 7. Open Questions
-- [ ] Which **web search provider** for the MCP Web Search tool?
-- [ ] Target **AI Foundry models** (chat + embeddings) and regions?
-- [ ] ACL model: Entra **groups** vs. per‑document user lists vs. both?
-- [ ] A2A framework/runtime choice and language (Python vs. .NET vs. TS)?
-- [ ] Networking posture: public ingress vs. fully private (private endpoints)?
+- [x] Which **web search provider** for the MCP Web Search tool? Grounding with Bing.
+- [x] Target **AI Foundry models** (chat + embeddings) and regions? `gpt-6-luna`, fallback
+  `gpt-5-mini`, `text-embedding-3-small`, in `eastus` (`infra/env/dev/stage.tfvars`).
+- [x] ACL model: Entra **groups** vs. per‑document user lists vs. both? Groups (document
+  groups, `group_ids`).
+- [x] A2A framework/runtime choice and language (Python vs. .NET vs. TS)? Python (FastAPI),
+  A2A messages over Service Bus.
+- [ ] Networking posture: public ingress vs. fully private (private endpoints)? Private
+  endpoints for OpenAI, Search, Key Vault, docs storage and ACR; APIM and the supervisor's
+  ingress stay public.
 
 ---
 

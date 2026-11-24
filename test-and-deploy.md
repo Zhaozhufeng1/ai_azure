@@ -4,7 +4,8 @@ The order to follow for every change, from your laptop to dev. CI and CD
 check only part of it (see [What runs where](#what-runs-where)), so some steps
 are by hand.
 
-Branch: work on `dev_zz1`, merge into `main` by pull request. Only `main` can
+Branch: work on a branch of your own (one per change, e.g.
+`short-term-memory-off`), merge into `main` by pull request. Only `main` can
 deploy.
 
 ## 1. Before committing: local tests
@@ -21,13 +22,23 @@ working tree, uncommitted changes included, and do not touch Azure.
 ./scripts/test.sh phase7    # kill switch
 ```
 
+`test.sh` runs every backend test file (the same set as CI); for one quick
+pass over all of them: `cd backend && python -m pytest -q`.
+
+Activate the repo's `.venv` first (`source .venv/bin/activate`); `test.sh`
+does it itself. Do not run `phase8` here: its local checks (8.1–8.4) are
+covered by the line above and Phase 1, and 8.6 sends a real question through
+APIM whenever `az` is signed in.
+
 | Changed | Phases | Also |
 | --- | --- | --- |
-| `backend/` code | 1, 2, 3, 4, 7 | |
+| `backend/` code | 1, 2, 3, 4, 7 | the pytest line above |
 | a `Dockerfile`, a `requirements.txt`, `backend/shared/` or `backend/kill_switch/` packaging | 1, 2, 3, 4, 7 | [Image check](#image-check) |
 | `frontend/` | 1, 5 | |
-| `backend/kill_switch/` or APIM policies | 3, 7 | |
-| `infra/` | | the Terraform checks below |
+| `backend/kill_switch/` or APIM policies | 2, 3, 7 | 2.12 checks the platform access fragment, 3.13 the outbound facade policy, 7.1 the kill switch policies |
+| `infra/agents.yaml`, `infra/env/*/people/` | 1, 2 | 2.11 (agent registry), 2.12 (people files) |
+| `backend/eval/`, `backend/audit_envelope/` | 1 | the pytest line above |
+| `infra/` | 1 | the Terraform checks below |
 
 For infra changes:
 
@@ -44,13 +55,19 @@ the image while the tests still pass. Build the images when the change can
 affect them (see the table above). With Docker running:
 
 ```bash
-for f in agents/supervisor agents/specialist_research agents/specialist_hr mcp_server; do
+for f in agents/supervisor agents/specialist_research agents/specialist_hr mcp_server \
+    memory_job kill_switch; do
   docker build -f "backend/$f/Dockerfile" -t "check/${f##*/}" backend/
 done
 docker build -t check/curator backend/audit_envelope/curator/
+docker build -t check/phoenix backend/eval/phoenix/
 ```
 
-Or let CI build them (step 2). Nothing is pushed either way.
+`make images` builds the same images (and the frontend's nginx image) with
+registry tags, for `linux/amd64`.
+
+Or let CI build them (step 2; CI does not build the kill-switch job image).
+Nothing is pushed either way.
 
 ## 2. Commit and push
 
@@ -66,11 +83,13 @@ gh run watch
 
 The push runs CI (`ci.yml`) on the commit as pushed: ruff, pytest over
 `backend/`, vitest and the frontend build, `terraform fmt` and `validate`, and a
-Terraform plan against dev. Fix any failure before going on.
+Terraform plan against dev (when the repository variable `TF_PLAN_ENABLED` is
+`true`, as `infra/env/dev/access.tfvars` sets it). Fix any failure before going
+on.
 
-**Images in CI (off by default).** CI's `images` job builds the five backend
-images (supervisor, research, hr, mcp, curator) with `docker build`, without
-pushing. It is skipped unless one of these is true:
+**Images in CI (off by default).** CI's `images` job builds seven images
+(supervisor, research, hr, mcp, curator, memory-builder, phoenix) with
+`docker build`, without pushing; not the kill-switch job image. It is skipped unless one of these is true:
 
 - **For one run:** start CI by hand with **images** ticked (Actions > CI > Run
   workflow, your branch), or:
@@ -86,18 +105,14 @@ pushing. It is skipped unless one of these is true:
   `infra/env/dev/access.tfvars`, then `make access-plan` and
   `make access-apply`. CD then builds them in its checks too, before the deploy.
 
-Each build takes a few minutes; the five run in parallel with the other jobs.
+Each build takes a few minutes; they run in parallel with the other jobs.
 
 ## 3. Infra changes only: read the plan
 
 Open the CI run's summary and read the plan. It should contain your change and
-nothing else.
-
-> **Known noise:** until the image fix is on `main` (see
-> [Known gaps](#known-gaps)), every plan also shows the four apps
-> (`supervisor`, `hr`, `research`, `mcp`) switching to `:latest` and their
-> diagnostic settings being replaced. That is not your change, and it must not
-> be applied.
+nothing else. Image changes never show: Terraform ignores the image of the
+agent apps, the MCP app and the jobs (`lifecycle { ignore_changes }`), which
+`deploy.yml` rolls to the commit's tag.
 
 ## 4. Pull request and merge
 
@@ -105,22 +120,25 @@ Fetch first, so `--fill` lists only the commits `main` does not have:
 
 ```bash
 git fetch origin
-gh pr create --base main --head dev_zz1 --fill
-gh pr checks                 # CI on the test merge of dev_zz1 into main
-gh pr merge --merge          # keeps dev_zz1 in step with main
-git fetch origin
-git merge origin/main        # on dev_zz1: fast-forward to main's merge commit
+gh pr create --base main --fill
+gh pr checks                 # CI on the test merge of your branch into main
+gh pr merge --merge
+git switch main
+git pull --ff-only           # then branch again for the next change
 ```
 
-Use `--merge`, not `--squash` or `--rebase`: `dev_zz1` is reused, and the other
-two rewrite its commits on `main`, which then needs a reset and force push.
+Use `--merge`, not `--squash` or `--rebase`: the other two rewrite the
+branch's commits on `main`, so a branch you keep using would then need a reset
+and force push.
 
 ## 5. CD deploys
 
 The merge is a push to `main` and starts CD (`cd.yml`):
 
 ```
-checks (ci.yml) ─▶ plan ─▶ apply ─▶ deploy (agents and SPA, no reindex)
+checks (ci.yml) ─▶ plan ─▶ apply ─▶ deploy (agents and jobs, doc ingestion Function, SPA;
+                                            Phoenix only when backend/eval/phoenix changed;
+                                            no reindex)
 ```
 
 In that run, `Checks / Terraform plan (dev)` is always skipped (CD makes its
@@ -137,41 +155,26 @@ because CD never applies on a push.
   gh run watch
   ```
 
-  Not before the image fix is on `main`: until then the plan also switches the
-  agents to `:latest`. Meanwhile, apply locally with a plan limited to your
-  change and the deployed image tags pinned:
-
-  ```bash
-  TAG=$(az containerapp show -g rg-igm-architecture-design -n ca-igmpilot-supervisor \
-    --query "properties.template.containers[0].image" -o tsv | sed 's/.*://')
-  R=crigmpilot.azurecr.io
-  TF_DATA_DIR=.terraform-dev terraform -chdir=infra plan \
-    -var-file=env/dev/stage.tfvars \
-    -var "supervisor_image=$R/agents/supervisor:$TAG" \
-    -var "hr_image=$R/agents/hr:$TAG" \
-    -var "research_image=$R/agents/research:$TAG" \
-    -var "mcp_image=$R/mcp-server:$TAG" \
-    -target='<the resources of your change>' \
-    -out=change.tfplan
-  TF_DATA_DIR=.terraform-dev terraform -chdir=infra apply change.tfplan
-  ```
-
-  Plan from a checkout of the merged commit, not from a working tree with
-  uncommitted infra changes: Terraform plans files, not commits. Then deploy
-  with CD by hand (Actions > CD > Run workflow, branch `main`,
+  An operator can instead apply locally (`make tf-init`, `make tf-plan`,
+  `make tf-apply`), from a checkout of the merged commit, not from a working
+  tree with uncommitted infra changes: Terraform plans files, not commits.
+  Then deploy with CD by hand (Actions > CD > Run workflow, branch `main`,
   **skip_terraform** ticked), or only the parts you need:
 
   ```bash
   gh workflow run deploy.yml --ref main -f environment=dev \
-    -f agents=true -f frontend=true -f ingest=false
+    -f agents=true -f functions=true -f frontend=true -f ingest=false
   ```
 
 To reindex the HR documents (CD never does):
 
 ```bash
 gh workflow run deploy.yml --ref main -f environment=dev \
-  -f agents=false -f frontend=false -f ingest=true
+  -f agents=false -f functions=false -f frontend=false -f ingest=true
 ```
+
+(`functions` defaults to `true`: leave it out and the run also republishes
+the doc ingestion Function.)
 
 ## 6. After the deploy: test against Azure
 
@@ -209,8 +212,9 @@ Every facade should show only 200 or 204. A 401 is a token the facade rejected
 | 2–4 Backend tests | `test.sh` | pytest over `backend/` | as CI |
 | 5 Frontend tests | `test.sh` | vitest, build | as CI |
 | 7 Kill switch | `test.sh` | pytest over `backend/` | as CI |
-| 8 Audit envelope, unit | `test.sh` | pytest over `backend/` | as CI |
-| Image builds (5 images, no push) | `docker build` | only with `CI_IMAGE_CHECK`, or in a run started by hand with **images** ticked | only with `CI_IMAGE_CHECK` |
+| 8 Audit envelope, unit | pytest (`test.sh phase8` also sends a real turn) | pytest over `backend/` | as CI |
+| Tests not in `test.sh` (Azure credential, Phoenix tracing and feedback, eval runner) | pytest | pytest over `backend/` | as CI |
+| Image builds (7 images, no push) | `docker build`, `make images` | only with `CI_IMAGE_CHECK`, or in a run started by hand with **images** ticked | only with `CI_IMAGE_CHECK` |
 | 6, 8 Against Azure | `test.sh`, by hand | no | no |
 | Terraform fmt, validate | by hand | yes | yes |
 | Terraform plan | by hand | yes | yes (its own) |
@@ -222,13 +226,6 @@ it is committed.
 
 ## Known gaps
 
-- **Image tags in Terraform.** The image variables default to `:latest`, while
-  `deploy.yml` deploys commit-tagged images, so every plan shows the Container
-  Apps changing and CD's plan is never empty: after a merge, **Deploy apps** is
-  always skipped. Fix: `lifecycle { ignore_changes =
-  [template[0].container[0].image] }` on the agent and MCP apps in
-  `infra/modules/container_apps` (images are `deploy.yml`'s job). Tested: with
-  it, the plan of `main` is empty. Until it is merged, deploy by hand (step 5).
 - **Images are not checked by default.** With `CI_IMAGE_CHECK` off, a broken
   image first shows as a failed **Deploy apps** after the merge (the running
   revision keeps serving). Run the image check for changes that can affect

@@ -247,7 +247,8 @@ def _odata_string(value: str) -> str:
 
 def _raise_for_status(resp: httpx.Response, what: str) -> None:
     """429 and 5xx are transient (retry); any other error is a fault, also retried
-    (Event Grid dead-letters it eventually) but logged as such."""
+    (after maxDequeueCount attempts the queue moves the message to its poison
+    queue) but logged as such."""
     if resp.status_code < 400:
         return
     detail = f"{what}: HTTP {resp.status_code} {resp.text[:300]}"

@@ -14,7 +14,8 @@ Two layers of access control:
     even if this check had a bug, and list_secrets never lists the vault: it
     reports the policy's secrets the caller may read.
 
-Calls Key Vault directly with the MCP managed identity (no key, no APIM hop).
+Calls Key Vault through APIM /keyvault (KEY_VAULT_URL, set by Terraform to the
+facade) with the MCP managed identity's token (no key).
 """
 
 from __future__ import annotations

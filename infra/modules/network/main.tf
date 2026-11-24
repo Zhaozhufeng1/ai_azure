@@ -7,7 +7,6 @@ variable "search_service_id" { type = string }
 variable "key_vault_id" { type = string }
 variable "storage_docs_id" { type = string }
 variable "acr_id" { type = string }
-variable "log_analytics_id" { type = string }
 
 # Virtual Network for private endpoints.
 resource "azurerm_virtual_network" "main" {
@@ -261,4 +260,3 @@ output "vnet_id" { value = azurerm_virtual_network.main.id }
 output "subnet_private_endpoints_id" { value = azurerm_subnet.private_endpoints.id }
 output "subnet_container_apps_id" { value = azurerm_subnet.container_apps.id }
 # Apps calling an app in the environment come from these (Phoenix's ingress allows them).
-output "subnet_container_apps_cidrs" { value = azurerm_subnet.container_apps.address_prefixes }

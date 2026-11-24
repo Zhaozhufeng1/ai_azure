@@ -20,6 +20,7 @@ Other demos: [kill switch](kill-switch-demo-runbook.md),
 ## Contents
 
 - [Demo storyline](#demo-storyline)
+- [Architecture](#architecture)
 - [The one constraint: curator lag](#the-one-constraint-curator-lag)
 - [Finding a turn ID: `IgmRecentTurns`](#finding-a-turn-id-igmrecentturns)
 - [Roles and screens](#roles-and-screens)
@@ -66,6 +67,43 @@ Key points to make:
   `TruncatedColumns`. A turn that never finished is stored as `incomplete`.
 - **Privacy.** Prompts and answers appear only in redacted form.
 
+## Architecture
+
+One turn, from the browser to its stored record, and where each act looks (dev names; the full
+data flow is in the [README](../../backend/audit_envelope/README.md#data-flow)):
+
+```
+ Chatbot (SPA)   X-Turn-Id (new UUID per message), X-Conversation-Id (per chat)    Act 1
+   │ POST /supervisor/a2a/tasks; then polls GET /a2a/tasks/{id} (not part of the turn)
+   ▼
+ Front Door + WAF ──► APIM apim-igmpilot (agent.xml): kill switch, validate-jwt, access gate;
+   │                  keeps X-Turn-Id if ^[A-Za-z0-9._:-]{1,64}$, else a new GUID
+   ▼
+ Supervisor POST /a2a/tasks: turn_started + "Task from …" (prompt_redacted), Content Safety
+   │ (blocked → 400, outcome blocked_input), queue → 202 with X-Turn-Id
+   │ Service Bus supervisor-inbox (traceparent + turn IDs in the message)
+   ▼
+ Supervisor inbox worker ─ route ─ Service Bus agent-tasks ─► specialist-hr, specialist-research
+   │  └─► APIM /openai (llm.chat, llm.embed)    └─► APIM /mcp ─► mcp-server (tool_* spans)
+   │  └─► APIM /content-safety, /tables, /keyvault, …
+   │ turn_completed {outcome, duration_ms}
+   ▼
+ Log Analytics log-igmpilot, source tables (30 days)
+   AppRequests · AppDependencies · AppTraces · AppExceptions      exact: OperationId = trace ID
+   ContainerAppConsoleLogs_CL                                     exact: [turn=<id> trace=<id>]
+   ContainerAppSystemLogs_CL · AzureDiagnostics · AzureMetrics    by time window
+   │
+   ├─ IgmRecentTurns(caller_oid)    find a turn ID by its prompt                     Act 2
+   ├─ IgmTurnTimeline(turn_id)      one turn, every row, in order                    Act 2
+   └─ IgmTurnEnvelopes(start, end)  the envelope, assembled now                      Act 3
+        │ every 10 min: job caj-igmpilot-turn-curator (id-igmpilot-turn-curator)     Act 7
+        │ turns that ended 2 h 15 min – 15 min ago, not yet stored; trims to 30 KB
+        ▼ DCE dce-igmpilot-audit ─► DCR dcr-igmpilot-turn-envelope
+ IgmTurnEnvelope_CL (90 days interactive, 365 total)
+   ├─ IgmTurnEnvelope               latest record per turn                           Acts 4, 6
+   └─ Sentinel hunting query "IGM: conversation turns with security events, …"       Act 5
+```
+
 ## The one constraint: curator lag
 
 The curator is a **batch** job. It runs every 10 minutes and stores turns that ended between
@@ -105,7 +143,8 @@ IgmRecentTurns("<object ID of the chatbot account>")
 ```
 
 Columns: `StartedAt`, `TurnId`, `ConversationId`, `CallerOid`, `Outcome` (empty while the turn
-is running), `EndedAt`, `DurationMs`, `Prompt` (redacted), `TraceId`. Definition:
+is running), `EndedAt`, `DurationMs`, `Prompt` (redacted), `TraceId`, `PhoenixTraceUrl` (the
+turn's workflow in Phoenix; empty without Phoenix). Definition:
 [`turn_recent.kql`](../../infra/modules/audit_envelope/kql/turn_recent.kql).
 
 Notes:
@@ -150,8 +189,9 @@ far better than `az -o table`.
 - The operator account has:
   - **Log Analytics Reader** on `log-igmpilot`, for the KQL;
   - **Microsoft Sentinel Reader** on the workspace, for the hunting query.
-- The chatbot account is in an agent user group (so it can sign in and use both specialists),
-  and you know its **object ID** (for *Find my turns*).
+- The chatbot account is in **both** agent user groups, `hr.yaml` and `research.yaml` in
+  `infra/env/dev/people/agent-users/` (so it is admitted and the supervisor delegates to both
+  specialists for it), and you know its **object ID** (for *Find my turns*).
 - For Act 7: `pip install -r backend/audit_envelope/curator/requirements.txt`.
 - Current images are rolled out (`make acr-build rollout deploy-frontend`). The SPA must send
   `X-Turn-Id`/`X-Conversation-Id`, and all four services must carry the turn hooks. If they
@@ -501,8 +541,9 @@ ContainerAppConsoleLogs_CL
 ```
 
 **Expected:** `Window <start> .. <end>: N new envelope(s), M trimmed`,
-`Uploaded N envelope(s) to IgmTurnEnvelope_CL` and
-`Rated turns: N envelope(s) attached, M missing, P still pending`.
+`Uploaded N envelope(s) to IgmTurnEnvelope_CL`,
+`Rated turns: N envelope(s) attached, M missing, P still pending` and, with Phoenix on (dev),
+`Rated turns: N rating(s) copied to Phoenix, M without a trace, P pending, F failed`.
 
 A dry run shows what the next run would store, and uploads nothing:
 
@@ -517,8 +558,9 @@ Key points:
 - **Single definition.** The curator runs the same workspace function (`IgmTurnEnvelopes`)
   that we ran by hand in Act 3.
 - **Least privilege.** The job's own managed identity has read access to the workspace,
-  publish access to one data collection rule, and write access to the feedback store's
-  `feedback` table and container, and nothing else.
+  publish access to one data collection rule, write access to the feedback store's
+  `feedback` table and container, read access to the one Key Vault secret holding the Phoenix
+  API key (to copy ratings to Phoenix, when Phoenix is on), and pull access to its image.
 
 > **Note: rated answers keep their envelope.** When a user rates an answer 👍 / 👎, the
 > supervisor's feedback store keeps the rating with the user, the redacted question and answer
@@ -564,7 +606,8 @@ Key points:
 | *Find my turns* shows the turn but `Prompt` is empty | The `Task from …` log has not been ingested yet, or was logged without `prompt_redacted`. Pick the turn by `StartedAt` instead |
 | Can't tell which row is the live turn | Use DevTools: the `X-Turn-Id` request header of `POST …/a2a/tasks` is the turn ID |
 | The chatbot shows `Request failed: 503` | A kill is engaged. `make kill-switch-status`, find out why, and release it only if it is left over from a demo |
-| The chatbot shows `Request failed: 401` or asks to sign in again | Sign in again. If it persists, check that the account is in an agent user group |
+| The chatbot shows `Request failed: 401` or asks to sign in again | Sign in again |
+| The chatbot shows "You do not have access to the IGM assistant yet …" (403) | The account is in no agent user group or environment group (APIM's platform access gate), or was added after its token was issued. Add it in `infra/env/dev/people/agent-users/` (`make access-plan`, `make access-apply`), then sign in again |
 | `IgmTurnTimeline` returns nothing | Ingestion is still running (1–3 min): run it again. After 5 min, check the turn records: `AppTraces \| where Properties.event_category == "turn" and Properties.turn_id == "<id>"` |
 | The timeline or `Spans` shows only the supervisor | A specialist runs a stale image without the turn hooks. Show a seed turn instead, and after the demo run `make acr-build rollout` |
 | Seed turns not in `IgmTurnEnvelope` after 25 min | Check the curator executions (Pre-flight). If they failed, see the README [troubleshooting](../../backend/audit_envelope/README.md#troubleshooting). In the meantime, show the seed turn with `IgmTurnEnvelopes(ago(2h), now()) \| where TurnId == "<id>"`: it is the same record, without `CuratedAt` |
@@ -580,9 +623,10 @@ Key points:
 
 Use this when the chatbot is unavailable, or to make seed turns from a script. The `turn` helper
 sends its own readable `X-Turn-Id` (for example `demo-1117-1330-live`), so you don't need *Find
-my turns*: use those IDs directly in the queries. The calling account needs an assignment on the
-agents app `api://igm-pilot-agents` (through an agent user group), and `python3` and `curl` on
-the PATH.
+my turns*: use those IDs directly in the queries. The calling account must be in an agent user
+group (`infra/env/dev/people/agent-users/`) or an environment group, which APIM's platform
+access gate admits (otherwise **403** "You do not have access …"), and needs `python3` and
+`curl` on the PATH.
 
 Paste this setup once:
 
@@ -665,5 +709,6 @@ of the IDs from *Find my turns*. To list them all: `IgmTurnEnvelope | where Turn
 | Symptom | Do |
 | --- | --- |
 | `turn` returns 401 | The token lasts about an hour. Run the `export TOKEN=...` line again; keep `RUN` and `CONV` unchanged |
+| `turn` returns 403 "You do not have access …" | The account is in no agent user group or environment group. See [Prerequisites](#prerequisites) |
 | `turn` returns 503 with `X-IGM-Kill-Switch: engaged` | A kill is engaged. `make kill-switch-status`, find out why, and release it only if it is left over from a demo |
 | `X-Turn-Id` comes back different from the one sent | The ID failed APIM's pattern (`^[A-Za-z0-9._:-]{1,64}$`) and was replaced. Use the returned one, and shorten `$RUN` |

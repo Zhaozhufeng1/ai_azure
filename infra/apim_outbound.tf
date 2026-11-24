@@ -40,8 +40,13 @@ locals {
       display  = "Content Safety (outbound)"
       backend  = trimsuffix(module.core.content_safety_endpoint, "/")
       audience = local.azure_audiences.cognitive
-      # Memory job: moderates the facts it distils.
-      callers = concat(values(local.agent_client_ids), [local.mcp_client_id, local.memory_job_client_id])
+      # Agents: only those whose calls in agents.yaml list content_safety (the
+      # same set that gets Cognitive Services User). MCP: tool inputs. Memory
+      # job: moderates the facts it distils.
+      callers = concat(
+        [for name, id in local.agent_client_ids : id if contains(local.agent_calls[name], "content_safety")],
+        [local.mcp_client_id, local.memory_job_client_id],
+      )
     }
     keyvault = {
       display  = "Key Vault (outbound)"

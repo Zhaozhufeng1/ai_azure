@@ -20,6 +20,7 @@ Other demos: [kill switch](kill-switch-demo-runbook.md),
 ## Contents
 
 - [Demo storyline](#demo-storyline)
+- [Architecture](#architecture)
 - [The one constraint: rating lag](#the-one-constraint-rating-lag)
 - [Roles and screens](#roles-and-screens)
 - [Prerequisites](#prerequisites)
@@ -66,6 +67,34 @@ Key points to make:
 - **Only workflow traces, always redacted, kept.** Phoenix holds the agents' steps only, no
   infrastructure logs. Sensitive values are masked before they leave the service. Nothing
   expires.
+
+## Architecture
+
+What feeds Phoenix, and from where each act reads (dev names):
+
+```
+ Chatbot ── POST /a2a/tasks ──► APIM /supervisor ──► supervisor ── Service Bus ──► hr, research
+    │                                                  │ the agents' workflow spans, redacted
+    │                                                  ▼ OTLP, inside the environment     Act 1
+    │                                        ┌──────────────────────────────────────────────┐
+    │                                        │ Phoenix ca-igmpilot-phoenix, project         │
+    │                                        │ igm-agents; store psql-igmpilot-phoenix      │
+    │                                        │ traces · sessions · annotations · datasets · │
+    │                                        │ experiments                                  │
+    │                                        └──────────────────────────────────────────────┘
+    │ PUT /conversations/{id}/turns/{turn}/feedback    ▲ user_feedback          ▲ datasets,
+    ▼                                                  │ annotation    Act 2    │ experiments,
+ supervisor feedback store (stigmpilotstate,           │                        │ annotations
+ table + container feedback) ──► curator job caj-igmpilot-turn-curator          │ Acts 3-6
+                                 (every 10 min, turns ≥ 15 min old)             │
+                                                                                │
+ Operator: make eval-feedback-dataset | eval-experiment | eval-annotate ────────┘
+   (python -m igm_eval; asks the agents through APIM /supervisor; the LLM judge on
+    gpt-5-mini-eval through APIM /openai) ──► App Insights ──► workbook IGM agent evals  Act 7
+
+ People: Front Door + WAF ──► ca-igmpilot-phoenix-edge ──► Phoenix (Entra sign-in,
+         app registration igmpilot-phoenix: Phoenix.Viewer / Member / Admin)          Act 8
+```
 
 ## The one constraint: rating lag
 
@@ -122,8 +151,8 @@ happy to show. Otherwise, open traces from their direct links instead of the lis
   - **Presenter:** `Phoenix.Member` or `Phoenix.Admin` (`member:` or `admin:` under `phoenix:`
     in `infra/env/dev/people/app-roles.yaml`; pull request, merge, then
     `make access-plan && make access-apply`), to edit dataset examples. `Phoenix.Viewer` is enough to only show.
-  - **Demo account** (the chatbot): in an agent user group that may use both specialists,
-    and **not** in `hr-admins` (the `acl-comp-bands` test case expects the salary bands to be
+  - **Demo account** (the chatbot): in both agent user groups (`hr.yaml` and `research.yaml`
+    in `infra/env/dev/people/agent-users/`), and **not** in `hr-admins` (the `acl-comp-bands` test case expects the salary bands to be
     withheld; the trimming itself is the
     [access-trimming demo](KB-access-trimming-demo-runbook.md)).
   - **Operator**, for the seed steps: in an agent user group or an environment group (APIM's
@@ -217,7 +246,8 @@ export PHOENIX_URL=$(terraform -chdir=infra output -raw phoenix_url)
 curl -sSf "$PHOENIX_URL/healthz"; echo
 ```
 
-**Expected:** no kills, and `ok` from Phoenix (from the venue network).
+**Expected:** no kills, and HTTP 200 from Phoenix's `/healthz` (`curl -f` succeeds; run it
+from the venue network).
 
 In the browser windows:
 
@@ -261,7 +291,7 @@ Walk down the step tree:
 | --- | --- |
 | `supervisor` (agent) | "The coordinating agent received the question." |
 | `route` | "It decided which specialists to ask: here HR and research. Its output shows the decision." |
-| `delegate.hr` → `hr` → `hr.answer` | "The HR specialist took over." |
+| `fan_out` → `delegate.hr` → `hr` → `hr.answer` | "The HR specialist took over." |
 | `ai_search` (tool) | "It searched the HR documents. These are the passages it found, the evidence the answer is built on." |
 | `llm.chat` (LLM) | "Each model call, with what it was sent, what it returned and the token count, so cost per answer is visible too." |
 | `research` | "The research specialist answered the web half in parallel." |

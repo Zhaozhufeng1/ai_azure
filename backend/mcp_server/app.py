@@ -4,8 +4,10 @@ Deployed as its own ACA app. Authenticates callers via Entra and enforces
 document-level ACL on AI Search and blob storage using the caller's Entra group claims.
 
 Outbound tool calls (AI Search, Key Vault, Storage, the web search Foundry
-agent) go directly to each service with the MCP managed identity: no keys, and
-narrowly scoped role assignments (Terraform identity and web_search modules).
+agent) go through the APIM facades (/search, /keyvault, /blob, /foundry;
+infra/apim_outbound.tf) with the MCP managed identity's token, forwarded
+unchanged: no keys, and narrowly scoped role assignments on each service
+(Terraform identity and web_search modules).
 
 Includes OpenTelemetry instrumentation for tracing and monitoring,
 content safety moderation, and rate limiting.

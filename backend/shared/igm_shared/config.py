@@ -182,8 +182,10 @@ class Settings(BaseModel):
     memory_index_name: str = Field(default_factory=lambda: _env("MEMORY_INDEX_NAME"))
     memory_candidates: int = Field(default_factory=lambda: int(_env("MEMORY_CANDIDATES", "20")))
     memory_items: int = Field(default_factory=lambda: int(_env("MEMORY_ITEMS", "5")))
+    # Same default as Terraform's context_long_memory_tokens: in practice the
+    # MEMORY_ITEMS cap (5 items of at most 300 characters) binds first.
     context_long_memory_tokens: int = Field(
-        default_factory=lambda: int(_env("CONTEXT_LONG_MEMORY_TOKENS", "800"))
+        default_factory=lambda: int(_env("CONTEXT_LONG_MEMORY_TOKENS", "30000"))
     )
     memory_half_life_days: float = Field(
         default_factory=lambda: float(_env("MEMORY_HALF_LIFE_DAYS", "30"))

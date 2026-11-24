@@ -32,7 +32,7 @@ import httpx
 
 from .enforcer import read_state_file
 from .manifest import Manifest
-from .state import Kill, KillState, KillStateError
+from .state import WILDCARD, Kill, KillState, KillStateError, split_route
 
 ARM = "https://management.azure.com"
 ARM_API_VERSION = "2022-08-01"
@@ -260,6 +260,12 @@ def apim_probes(kill: Kill, gateway_url: str, manifest: Manifest) -> list[Probe]
     if kill.scope == "model":
         entry = next(m for m in manifest.models if m.model_id == kill.target)
         return [model(kill.target)] if "apim.aoai" in entry.enforced_at else []
+    if kill.scope == "route":
+        # '*:<facade>' (and '*:mcp', the MCP facade): the facade policy checks
+        # the route before the token, so an anonymous request gets the 503.
+        source, target = split_route(kill.target)
+        if source == WILDCARD and (target in manifest.facade_ids or target == "mcp"):
+            return [Probe(f"facade /{target}", "GET", f"{gw}/{target}/")]
     return []
 
 

@@ -12,28 +12,120 @@ API, so the browser calls the API on the **same origin** (no CORS; the APIM API 
 so a cross-origin call would be blocked) and never holds an APIM subscription key (the API is
 `subscription_required = false`; the Entra token is the gate).
 
+## Architecture
+
+Three views, from the outside in: where the SPA is hosted and what it talks to, the React
+component tree, and the order of calls for one question.
+
+### 1. Hosting and edge
+
+Terraform: `infra/modules/core` (storage account and static website), `infra/modules/waf`
+(Front Door profile, endpoint, routes and WAF policy), `infra/modules/apim` (the `supervisor`
+API and `policies/agent.xml`), `infra/modules/identity` (the app registrations).
+
 ```
-                    login.microsoftonline.com (MSAL redirect sign-in, token for agent_access)
-                          ▲
+                 login.microsoftonline.com  (MSAL redirect sign-in; token for
+                          ▲                  api://igm-pilot-agents/agent_access)
                           │
-Browser (SPA) ──▶ Front Door afd-igmpilot (WAF policy, HTTP -> HTTPS)
-                          ├─ /*            ──▶ Storage static website stigmpilotweb ($web):
-                          │                    index.html, assets (the built SPA)
-                          └─ /supervisor/* ──▶ APIM apim-igmpilot, API `supervisor`:
-                                               kill switch -> validate-jwt -> gateway token,
-                                               X-User-Id, X-Turn-Id / X-Conversation-Id
-                                                 │
-                                                 ▼
-                                               supervisor agent:
-                                                 POST /a2a/tasks      -> 202 + task ID
-                                                 GET  /a2a/tasks/{id} <- polled until done
-                                               ══ Service Bus ══▶ supervisor inbox worker
-                                               ══ Service Bus ══▶ HR / research specialists
-                                                                  ──▶ APIM /mcp ──▶ MCP tools
+ Browser (SPA) ───────────┴──▶ Front Door afd-igmpilot, endpoint afd-igmpilot
+                               WAF policy wafigmpilot (Standard, Prevention, custom rules only:
+                               scanner paths/agents, path traversal, SQLi, XSS, unused methods,
+                               per-IP rate limits: 600/min on /supervisor/*, 2000/min overall)
+                               HTTP -> HTTPS redirect; HTTPS only to both origins; no caching
+          ┌────────────────────────┴──────────────────────────┐
+          │ route afd-igmpilot-web-route: /*                  │ route afd-igmpilot-default-route:
+          ▼                                                   ▼ /supervisor/*
+ Storage static website stigmpilotweb ($web)     APIM apim-igmpilot, API `supervisor`
+ index.html (also the 404 document), assets      (subscription_required = false; agent.xml):
+ (the built SPA, uploaded by make deploy-frontend  1. kill switch fragment (global / supervisor)
+  or deploy.yml)                                    2. validate-jwt (aud agents app)
+                                                    3. platform access gate igm-platform-access
+                                                    4. X-Gateway-Authorization (APIM's identity),
+                                                       X-User-Id (oid), X-Turn-Id /
+                                                       X-Conversation-Id checked
+                                                              │
+                                                              ▼
+                                                 Container App ca-igmpilot-supervisor
+                                                   POST /a2a/tasks           -> 202 + task ID
+                                                   GET  /a2a/tasks/{id}      <- polled
+                                                   /conversations[...]       history, ratings
+                                                   /memory/settings          memory opt-in
+                                                 ══ Service Bus (supervisor-inbox) ══▶
+                                                   supervisor inbox worker
+                                                 ══ Service Bus (agent-tasks) ══▶
+                                                   HR / research specialists
+                                                   ──▶ APIM /mcp ──▶ MCP tools
 ```
 
 The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks to Front Door
-(same origin) and to Entra for sign-in.
+(same origin) and to Entra for sign-in. Front Door's WAF blocks with `403` (custom block
+response) before APIM sees the request.
+
+### 2. Components
+
+Everything the SPA renders is in `src/App.tsx`; there is no router and no state library.
+
+```
+index.html  <div id="root">  ── loads src/main.tsx
+└─ main.tsx: React.StrictMode
+   └─ MsalProvider instance={msalInstance}          ◀── authConfig.ts: PublicClientApplication,
+      └─ App (App.tsx)                                  loginRequest, apiBaseUrl
+         │  useMsal()     instance, accounts[0] (name / UPN in the header)
+         │  useChatApi()  api.ts: getToken, sendMessage (+ pollTask), listConversations,
+         │                getConversation, deleteConversation, clearConversations,
+         │                rateAnswer, getMemorySetting, setMemorySetting, accountKey
+         │
+         ├─ header.header
+         │  ├─ ☰ sidebar toggle, "IGM Pilot"
+         │  ├─ AuthenticatedTemplate:   user name, "+ New Chat", "Sign out" (logoutRedirect)
+         │  └─ UnauthenticatedTemplate: "Sign in" (loginRedirect(loginRequest))
+         └─ div.layout
+            ├─ AuthenticatedTemplate (when the sidebar is shown)
+            │  └─ aside.sidebar
+            │     ├─ "History" / "Older conversations", "Clear" (recent window only)
+            │     ├─ conversation list (select = open, × = delete)
+            │     └─ footer: "Older conversations (30–90 days)" / "← Back to recent",
+            │        "Forget everything", memory checkbox (hidden when unreadable), note
+            └─ div.chat-column
+               ├─ AuthenticatedTemplate: main.chat
+               │  ├─ welcome screen + 4 suggestion chips      (no messages yet)
+               │  ├─ bubbles: user = plain text; assistant = ReactMarkdown
+               │  │   + "Memories used (n)" details + 👍 / 👎 (answers with a turnId)
+               │  └─ typing indicator                          (while busy)
+               ├─ UnauthenticatedTemplate: main.chat "Please sign in ..."
+               └─ AuthenticatedTemplate: form.composer (input + Send; disabled while busy)
+```
+
+State lives in `App` (`useState`): the sidebar list and window, the active conversation ID, the
+messages, the input, `busy`, the memory setting (`null` = unknown, then hidden) and the last
+rating error. When `accountKey` (the signed-in account) changes, `App` clears the chat, reloads
+the recent window and reads the memory setting.
+
+### 3. Sign-in, question, poll
+
+```
+ User        App / useChatApi        MSAL (sessionStorage)    Entra        Front Door -> APIM
+  │                 │                        │                  │           -> supervisor
+  │ Sign in ───────▶│ loginRedirect(scopes) ─┼─────────────────▶│                │
+  │◀──────────── redirect back to window.location.origin, account cached        │
+  │                 │ useEffect(accountKey): removeLegacyHistory, then           │
+  │                 │ GET /supervisor/conversations?window=recent ─────────────▶│ 200 list
+  │                 │ GET /supervisor/memory/settings ─────────────────────────▶│ {enabled}
+  │ question ──────▶│ acquireTokenSilent ───▶│ cached or refreshed token        │
+  │                 │ POST /supervisor/a2a/tasks                                │
+  │                 │   Authorization, X-Conversation-Id, X-Turn-Id ───────────▶│ queued on
+  │                 │◀──────────── 202 {task_id, status: submitted}, Retry-After │ Service Bus
+  │                 │                X-Turn-Id (the turn the answer is saved under)
+  │                 │ loop (Retry-After, then x1.5, at most 5 s; give up at 6 min):
+  │                 │   acquireTokenSilent; GET /supervisor/a2a/tasks/{id} ────▶│
+  │                 │◀──────────── 200 {status: working | completed | failed}    │
+  │◀── answer ──────│ completed: Markdown bubble (+ memories, thumbs)           │
+  │                 │ GET /supervisor/conversations?window=recent ─────────────▶│ refreshed
+  │ 👍 / 👎 ───────▶│ PUT /supervisor/conversations/{id}/turns/{turnId}/feedback ▶│ {rating}
+```
+
+Each request gets its token with `acquireTokenSilent` just before it is sent; the access token
+itself is not stored by the app.
 
 ## Stack
 
@@ -54,7 +146,7 @@ The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks 
 | `src/main.tsx` | Entry point: renders `<App />` inside `<MsalProvider instance={msalInstance}>` (React `StrictMode`), imports `styles.css` |
 | `src/authConfig.ts` | MSAL configuration: `msalInstance` (`PublicClientApplication`), `loginRequest` (scopes), `apiScope`, `apiBaseUrl` |
 | `src/api.ts` | `useChatApi()` hook: token acquisition, `POST {apiBaseUrl}/a2a/tasks` with the turn headers (`X-Turn-Id`, `X-Conversation-Id`), polling `GET {apiBaseUrl}/a2a/tasks/{id}` for the answer and the memories it used, error mapping, conversation history from `{apiBaseUrl}/conversations` (list, open, delete, clear), the memory setting (`{apiBaseUrl}/memory/settings`); `Message`, `Answer`, `ConversationSummary` and `Conversation` types |
-| `src/App.tsx` | The whole UI: header (sign in/out, New Chat, sidebar toggle), history sidebar, chat bubbles (Markdown for assistant), welcome screen with suggestion chips, typing indicator, composer |
+| `src/App.tsx` | The whole UI (see [Components](#2-components)): header (sidebar toggle, user name, sign in/out, New Chat), history sidebar (windows, Clear, Forget everything, memory setting), chat bubbles (Markdown for assistant, "Memories used", 👍 / 👎), welcome screen with suggestion chips, typing indicator, composer |
 | `src/styles.css` | All styling (layout, header, sidebar, bubbles, Markdown, code blocks, suggestion chips, typing indicator) |
 | `src/vite-env.d.ts` | Types for the four `VITE_*` variables on `import.meta.env` |
 | `src/__tests__/` | Vitest tests (see [Testing](#testing)); `setup.ts` loads jest-dom matchers and stubs `scrollIntoView` (missing in jsdom) |
@@ -68,7 +160,13 @@ The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks 
 ## Features
 
 - **Sign in / sign out** with `loginRedirect` / `logoutRedirect`. Signed-out users see only a
-  "Please sign in" screen; everything else is wrapped in `AuthenticatedTemplate`.
+  "Please sign in" screen; everything else is wrapped in `AuthenticatedTemplate`. Signed in, the
+  header shows the account's display name (else its sign-in name, with the sign-in name as the
+  tooltip). Sign out clears the sidebar and the chat before redirecting.
+- **Sidebar toggle** (☰) shows or hides the history sidebar; the composer spans the chat column
+  only, not the sidebar.
+- **New Chat** clears the chat and the active conversation; the next message starts a new
+  conversation ID.
 - **Chat**: the composer is disabled while a request is in flight (from the POST until the polled
   task is finished); a typing indicator shows; the view scrolls to the newest message.
 - **Markdown answers**: assistant messages render through `react-markdown`; inline code gets
@@ -92,8 +190,9 @@ The more specific `/supervisor/*` route wins over `/*`. The SPA only ever talks 
   new message and the conversation ID.
 - **Memory of older conversations** (opt-in, **off by default**): the checkbox "Use memories of
   older conversations (10–90 days)" in the sidebar reads and sets `GET`/`PUT
-  {apiBaseUrl}/memory/settings`. On, the supervisor distils facts from conversations once they
-  are 10 days old and may use them as background. Turning it off asks first and **deletes** the
+  {apiBaseUrl}/memory/settings`. On, the scheduled memory job (`backend/memory_job`) distils
+  facts from the user's conversations that are 10–90 days old, and the supervisor may use them
+  as background. Turning it off asks first and **deletes** the
   user's memories. An answer that drew on memories shows **"Memories used (n)"**, a disclosure
   listing them (from the task result, and on reopened conversations from the stored turn).
   **Forget everything** and deleting a conversation also delete the memories built from it.
@@ -219,8 +318,9 @@ tasks/{id}`, `Retry-After: 2` and an `X-Turn-Id` header:
 ```
 
 The body's `task_id` is generated by the supervisor. The request's `turn_id` is informational
-(the server uses the `X-Turn-Id` header); a legacy `task_id` in the request is ignored. A `200` whose status is already `completed` or
-`failed` is accepted too and handled like a finished poll.
+(the server uses the `X-Turn-Id` header); a legacy `task_id` in the request is ignored. A `200`
+whose status is already `completed` or `failed` is accepted too and handled like a finished
+poll.
 
 **2. Poll** `GET {VITE_API_BASE_URL}/a2a/tasks/{task_id}` (with `Authorization` only) until the
 status is `completed` or `failed`:
@@ -240,8 +340,11 @@ SPA's 6-minute limit is shorter, so the SPA normally gives up first. Polls are o
 user's task ID answers `404 Task not found`, like an unknown one. Polls are not rate-limited by the
 supervisor.
 
-Only the current prompt is sent: the supervisor does not see earlier messages, so each answer is
-independent of the conversation so far.
+Only the current prompt and the conversation ID are sent; the SPA never sends earlier
+messages. The supervisor reads the conversation's earlier turns from its own history store (the
+last `CONTEXT_CURRENT_TURNS`, default 10) as context, so follow-up questions work. Summaries of
+the user's *other* recent conversations are off by default (`CONTEXT_SHORT_MEMORY_TOKENS=0`), and
+long-term memory is used only when the user turned it on.
 
 **Deploy the SPA together with the backend.** A build from before the asynchronous API expects
 the answer in the POST response: against the current supervisor it shows an empty answer for
@@ -263,8 +366,9 @@ turn ID with a new GUID and blanks the conversation ID. The supervisor returns t
 no turn headers. The turn lasts until the answer is stored, not until the POST returns (see the
 [audit envelope](../backend/audit_envelope/README.md#how-a-turn-is-identified)). The SPA reads
 the `X-Turn-Id` of the `202` (else keeps its own) as the answer's turn: the history saves the
-answer under it, and the answer is rated by it. It does not show it; to find a turn for support, take `X-Turn-Id` from the POST in
-the browser's developer tools (Network tab) and query `IgmTurnTimeline("<id>")` in Log Analytics.
+answer under it, and the answer is rated by it. It does not show it; to find a turn for
+support, take `X-Turn-Id` from the POST in the browser's developer tools (Network tab) and query
+`IgmTurnTimeline("<id>")` in Log Analytics.
 
 Behind those calls (all server side, for orientation): APIM checks the kill switch, validates the
 token and adds `X-Gateway-Authorization` and `X-User-Id`. On the POST the supervisor checks the
@@ -295,6 +399,7 @@ SPA's own requests do not trigger) would show as `[object Object]`.
 | 401 | APIM `validate-jwt` (missing, expired or wrong-audience token), or the supervisor's own checks | APIM: `{"error": "Unauthorized", "requestId": "..."}`; supervisor: `{"detail": "..."}` | `Request failed: 401`, or the supervisor's `detail` |
 | 403 | APIM platform access gate (`igm-platform-access`): the user is in no agent user group and no environment group | `{"detail": "You do not have access to the IGM assistant yet. Ask the owner of your team, or the platform team, to add you to an agent user group."}` | That message |
 | 403 | Other APIM policy | `{"error": "Forbidden", ...}` | `Request failed: 403` |
+| 403 | Front Door WAF (`wafigmpilot`): a custom rule matched, or the client IP passed a rate limit (600 requests/min to `/supervisor/*`, 2000/min to the endpoint) | WAF block page, not JSON | `Request failed: 403` |
 | 404 | `/supervisor` not routed (wrong origin, see [Troubleshooting](#troubleshooting)) | static-site `index.html` or APIM error | `Request failed: 404` |
 | 404 | Supervisor poll: no such task, or the task belongs to another user | `{"detail": "Task not found"}` | `Task not found` |
 | 429 | Supervisor per-user rate limit on the POST (`Retry-After: 60`) | `{"detail": "Rate limit exceeded. Please try again later."}` | That message |
@@ -309,14 +414,12 @@ shows its `content` as an error:
 | Failed task `content` | Cause |
 | --- | --- |
 | "This assistant is temporarily unavailable. Please try again later." | The inbox worker refused the queued task because of the kill switch (a route kill such as `*:supervisor`, checked when the worker picks it up), or the handler hit a `KillSwitchEngaged`. A global or agent `supervisor` kill shows the 503 rows instead: APIM blocks the polls, and the worker cannot store this text |
-| "I encountered an issue while processing your request. Please try again later." | The supervisor's handler failed, the task expired in the queue (`TASK_MAX_AGE_SECONDS`, default 240 s), or its sealed token could not be opened or verified |
+| "I encountered an issue while processing your request. Please try again later." | No answer at all: routing failed (for example both chat models killed) or every specialist failed, timed out or was killed; or the supervisor's handler failed, the task expired in the queue (`TASK_MAX_AGE_SECONDS`, default 240 s), or its sealed token could not be opened or verified |
 | "The request took too long to complete. Please try again." | Still `submitted` or `working` after `TASK_RESULT_TIMEOUT_SECONDS` (default 600 s); the SPA's own 6-minute limit throws the same text |
 
 Some **completed** answers still mean something went wrong. The SPA shows them as normal
 answers:
 
-- No specialist answered: "I encountered an issue while processing your request. Please try
-  again later."
 - No specialist answered and the delegation policy refused at least one: "I encountered an
   issue while processing your request because you lack permission or access to the HR
   assistant. Contact your administrator if you need access." (or the research assistant, or
@@ -326,7 +429,7 @@ answers:
 - The answer failed Content Safety: replaced with "I'm unable to provide a response to that
   query at this time...".
 - Kills of a specialist, a tool or a model (rather than the supervisor): the supervisor answers
-  with what is left, or with the "I encountered an issue" text (see
+  with what is left; with nothing left the task fails (the error above; see
   [What a kill looks like to the user](../backend/kill_switch/README.md#what-a-kill-looks-like-to-the-user)).
 
 `acquireTokenSilent` errors (for example `InteractionRequiredAuthError` after the session expires)
@@ -424,8 +527,12 @@ Prerequisites:
 `/supervisor` route, so sign-in works and every chat request fails. Front Door also applies the
 WAF policy (`wafigmpilot`, Standard SKU, Prevention mode) to all paths and redirects HTTP to
 HTTPS; it forwards to both origins over HTTPS only. Managed WAF rule sets need the Premium SKU,
-so none are configured (`infra/modules/waf`). Front Door access and WAF logs go to Log Analytics
-(`ds-igmpilot-frontdoor`).
+so the policy has custom rules only (`infra/modules/waf`): scanner paths and agents, path
+traversal, SQL injection and XSS patterns, methods other than GET, HEAD, POST, PUT, PATCH,
+DELETE and OPTIONS, and per-client-IP rate limits (`supervisor_rate_limit_per_minute` 600 on
+`/supervisor/*`, `chatbot_rate_limit_per_minute` 2000 on the endpoint); a block is a `403`.
+The policy also covers Phoenix's Front Door endpoint when Phoenix is deployed. Front Door access
+and WAF logs go to Log Analytics (`ds-igmpilot-frontdoor`).
 
 Caching is not enabled on the Front Door routes, so uploaded files are served immediately;
 hard-refresh the browser if it still shows the old version.
@@ -433,15 +540,16 @@ hard-refresh the browser if it still shows the old version.
 ### GitHub Actions
 
 The `frontend` job of `.github/workflows/deploy.yml` (manual `workflow_dispatch`, or called by
-`cd.yml` after a push to `main`) does the same without `.env.local`: Node 20, `npm install && npm run build` with `VITE_AAD_TENANT_ID` /
-`VITE_AAD_CLIENT_ID` from the GitHub environment variables (`VITE_API_SCOPE` and
+`cd.yml` after a push to `main`) does the same without `.env.local`: Node 20,
+`npm install && npm run build` with `VITE_AAD_TENANT_ID` / `VITE_AAD_CLIENT_ID` from the GitHub
+environment variables (`VITE_API_SCOPE` and
 `VITE_API_BASE_URL` are fixed in the workflow), then `az storage blob upload-batch` to
 `st${NAME_PREFIX}web` / `$web`. It signs in with the OIDC deploy identity from
 `infra/access/github.tf`, which the access configuration grants Storage Blob Data Contributor on
 the storage account (`deploy:frontend_blob`). The same workflow builds and rolls out the images
-(`build-and-deploy`), so the SPA and the supervisor change together (see [API](#api)); the two
-jobs run in parallel. The `frontend` job of `ci.yml` (pushes to any branch but `main`, pull requests into
-`main`, and the CD gate) runs `npm ci`, `npm test` and the build.
+(`build-and-deploy`), so the SPA and the supervisor change together (see [API](#api)); the jobs
+run in parallel. The `frontend` job of `ci.yml` (pushes to any branch but `main`, pull requests
+into `main`, and the CD gate) runs `npm ci`, `npm test` and the build.
 
 ## Testing
 
@@ -455,14 +563,15 @@ npx vitest run                 # or: npm test
 
 | File | Tests | Covers |
 | --- | --- | --- |
-| `src/__tests__/App.test.tsx` | 35 | 5.1 renders (header, welcome screen, suggestion chips, sign-in/new-chat buttons); 5.2 chat input (field, send button enable/disable, chips fill the input); 5.3 send message (user message shown, API error shown, input disabled while busy); 5.6 Markdown (bold, inline code, code blocks, lists); sidebar history (7): loads the recent window, refreshes after an answer, opens a conversation from the server, older conversations, Clear deletes only the recent window, Forget everything asks first, history errors leave the chat usable; memory (5): the opt-in setting off by default and turned on, asks before turning it off, hidden when unreadable, "Memories used" shown, no disclosure without memories; answer ratings (5): rate up and clear with a second click, switch up to down, put back with a message when it cannot be saved, a reopened conversation shows its rating and rates by its turn, no thumbs on an error |
+| `src/__tests__/App.test.tsx` | 35 | 5.1 renders (6: header, welcome screen, suggestion chips, sign-in/new-chat buttons, the signed-in user's name in the header, the composer in the chat column, not under the sidebar); 5.2 chat input (5: field, send button enable/disable, chips fill the input); 5.3 send message (3: user message shown, API error shown, input disabled while busy); 5.6 Markdown (4: bold, inline code, code blocks, lists); 5.7 sidebar history (7): loads the recent window, refreshes after an answer, opens a conversation from the server, older conversations, Clear deletes only the recent window, Forget everything asks first, history errors leave the chat usable; 5.8 memory (5): the opt-in setting off by default and turned on, asks before turning it off, hidden when unreadable, "Memories used" shown, no disclosure without memories; 5.9 answer ratings (5): rate up and clear with a second click, switch up to down, put back with a message when it cannot be saved, a reopened conversation shows its rating and rates by its turn, no thumbs on an error |
 | `src/__tests__/api.test.ts` | 22 | 5.4 server-side history (10, `fetch` stubbed): account key, list recent and older with the bearer token, open as chat messages, 404 as not found, delete one, Clear (`scope=recent`) and Forget everything (`scope=all`), server error message, turn order, old per-tab history removed. `sendMessage` submit and poll (4, `fetch` stubbed, fake timers): polls until `completed` and returns the answer (POST URL and method, poll URL, bearer token on the poll), a `failed` task becomes an error with its message, a rejected submission (Content Safety 400) shows `detail.message`, gives up after the polling timeout ("took too long"). Memory (4): read the setting with the bearer token, turn it on with a PUT, a failed change is an error, stored turns keep their memories. Ratings (4): the answer's turn ID is the server's `X-Turn-Id` (else the one sent), rate with a PUT to the turn (URL-encoded, JSON body, bearer token), clear with `null`, a 404 becomes "can no longer be rated"; opening a conversation keeps each turn's `turnId` and `rating` |
 | `src/__tests__/authConfig.test.ts` | 3 | 5.5 exports (`apiScope`, `loginRequest`, `msalInstance`), `msalInstance` is a `PublicClientApplication`, `apiBaseUrl` defaults to `/supervisor` |
 
-30 tests in total (counted from the test files). Not covered: the `X-Turn-Id` /
-`X-Conversation-Id` headers, the backoff delays themselves, and a non-2xx poll, since
-`App.test.tsx` mocks `useChatApi` and the polling tests check only the outcome. Phase 8 check 8.6
-sends the same headers with curl against APIM.
+60 tests in total (counted from the test files); the numbers (5.1–5.9) are the rows of
+[`test-plan.md`](../test-plan.md#phase-5-frontend-tests). Not covered: the values of the
+`X-Turn-Id` / `X-Conversation-Id` request headers (only read back, not asserted), the backoff
+delays themselves, and a non-2xx poll, since `App.test.tsx` mocks `useChatApi` and the polling
+tests check only the outcome. Phase 8 check 8.6 sends the same headers with curl against APIM.
 
 In `scripts/test.sh` the frontend is covered by:
 
@@ -470,7 +579,7 @@ In `scripts/test.sh` the frontend is covered by:
 | --- | --- |
 | 1.4 TypeScript compilation | `cd frontend && npx tsc --noEmit` |
 | 1.5 Vite build | `npm --prefix frontend run build` |
-| 5.1–5.6 Frontend tests | `cd frontend && npx vitest run` (30 tests) |
+| 5.1–5.9 Frontend tests | `cd frontend && npx vitest run` (60 tests) |
 | 6.1 Frontend loads | `GET` the static website URL, expects 200 |
 | 6.2 Frontend via Front Door | `GET` the Front Door URL, expects 200 |
 
@@ -499,6 +608,7 @@ production uses the static website.
 | --- | --- | --- |
 | `AADSTS50011` redirect URI mismatch on sign-in | Page origin not registered | Add it to `frontend_redirect_uris` in `infra/env/<stage>/stage.tfvars`, then `make tf-plan` and `make tf-apply` |
 | The chatbot shows "You do not have access to the IGM assistant yet ..." (APIM 403) | APIM's platform access gate: the user is in no agent user group and no environment group (or in more than 200 groups, so the token has no `groups` claim), or signed in before being added | Add the user (`- id: <object ID>`, `name: <display name>`) to `infra/env/<stage>/people/agent-users/<agent>.yaml` in a pull request, merge, then `make access-plan` and `make access-apply` (the access configuration, `infra/access`; operators only), then sign in again |
+| `Request failed: 403` and no JSON `detail` | Front Door's WAF blocked the request: a custom rule (scanner path or user agent, path traversal in the URL, an SQL injection or XSS pattern in the query string; the prompt in the POST body is not inspected) or the per-IP rate limit; or another APIM policy | The Front Door WAF log in Log Analytics (diagnostic setting `ds-igmpilot-frontdoor`, category `FrontDoorWebApplicationFirewallLog`) names the rule; after a rate-limit block, wait a minute |
 | `AADSTS65001` consent error | Frontend app not pre-authorized for `agent_access` (the scope needs admin consent otherwise) | Check `azuread_application_pre_authorized.frontend_obo` was applied |
 | Every chat request fails with `Request failed: 404` | Opened the static website URL, or `npm run preview`, which have no `/supervisor` route | Use the Front Door URL (or `npm run dev` locally) |
 | `Request failed: 401` | Token missing, expired, or for the wrong audience; or a stale build with old `VITE_*` values | Sign out and in; check `VITE_API_SCOPE` and rebuild |
@@ -510,7 +620,7 @@ production uses the static website.
 | `Task not found` | The poll is for a task the signed-in user does not own (another user's ID, or the account changed mid-request), or the record does not exist: locally, without `TASK_STORE_ENDPOINT`, records live in the supervisor process and are lost on restart | Ask again; in Azure check that `TASK_STORE_ENDPOINT` is set (records are not deleted, so an old task of the same user is still found) |
 | "I encountered an issue while processing your request. Please try again later." as an **error** (not an answer) | The POST could not queue the task (503: Service Bus, OBO, Key Vault or task store), a poll could not read the task store (503), or the queued task failed | Supervisor logs: "Task not accepted: ...", "Task ... status unavailable", or the task's failure |
 | "This assistant is temporarily unavailable. Please try again later." | The kill switch stopped the queued task in the supervisor's inbox worker | As for the 503 kill switch rows: `make kill-switch-status` |
-| Answer is "I encountered an issue while processing your request" | No specialist answered (server side): a specialist or MCP error, a timeout, or a kill switch on a specialist, tool or model (on 2026-11-01 the MCP server failing closed caused exactly this) | Check the supervisor and specialist logs (Log Analytics `AppTraces`, "Specialist ... failed", `kill_switch_blocked`), or the turn's `IgmTurnTimeline` |
+| Error "I encountered an issue while processing your request" right after a normal wait | No answer came (server side): routing failed, or every specialist failed: a specialist or MCP error, a timeout, or a kill switch on a specialist, tool or model (on 2026-11-01 the MCP server failing closed caused exactly this) | Check the supervisor and specialist logs (Log Analytics `AppTraces`, "Routing failed", "Specialist ... failed", `kill_switch_blocked`), or the turn's `IgmTurnTimeline` (outcome `error`) |
 | History disappeared | It is on the server, per user: 30 days in the sidebar, 90 in "Older conversations" | Older than 90 days (purged), or deleted. "History is unavailable" in the sidebar: the supervisor's `/conversations` returned an error (check its logs and the `conversations` table role) |
 | `Request failed: 503` on every message | A kill switch is engaged at APIM (global or agent `supervisor`): response header `X-IGM-Kill-Switch: engaged` | Intended containment; operators check `make kill-switch-status` and release it when approved |
 | "This assistant is temporarily disabled. Please try again later." | The supervisor refused the request (kill switch), often because it cannot read the kill switch state and fails closed | See [Troubleshooting](../backend/kill_switch/README.md#troubleshooting) in the kill switch README |

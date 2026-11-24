@@ -460,7 +460,7 @@ variable "phoenix_postgres_sku" {
 
 variable "phoenix_llm_enabled" {
   type        = bool
-  description = "Phoenix's prompt playground, assistant and LLM evaluators on aoai_eval_deployment through APIM /openai, as Phoenix's managed identity (no key). The assistant's web, shell and GitHub tools stay off."
+  description = "Phoenix's prompt playground, assistant and LLM evaluators on aoai_phoenix_deployment (gpt-6-luna-eval), falling back in APIM to aoai_eval_deployment (gpt-5-mini-eval), through APIM /openai, as Phoenix's managed identity (no key). The assistant's web, shell and GitHub tools stay off."
   default     = false
 }
 

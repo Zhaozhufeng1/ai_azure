@@ -159,6 +159,11 @@ class TestVerification:
         assert names("agent", "hr") == []
         assert names("route", "*:web_search") == []
         assert names("model", "gpt-4.1-mini") == []
+        # Outbound facades: checked in APIM before the token, so probed anonymously.
+        assert names("route", "*:keyvault") == ["facade /keyvault"]
+        assert names("route", "*:mcp") == ["facade /mcp"]
+        probe = apim_probes(Kill(scope="route", target="*:search"), GW, manifest)[0]
+        assert (probe.method, probe.url) == ("GET", f"{GW}/search/")
 
     def test_run_probes_detects_kill_switch_503(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:

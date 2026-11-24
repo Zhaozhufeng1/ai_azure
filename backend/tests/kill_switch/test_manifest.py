@@ -114,6 +114,10 @@ def test_fallback_must_be_another_model_of_the_same_kind(manifest: Manifest, fal
         ("route", "supervisor:research"),
         ("route", "supervisor:general"),
         ("route", "supervisor:*"),
+        ("route", "*:keyvault"),
+        ("route", "*:content-safety"),
+        ("route", "*:foundry"),
+        ("route", "*:mcp"),
     ],
 )
 def test_known_targets_accepted(manifest: Manifest, scope: str, target: str) -> None:
@@ -128,6 +132,10 @@ def test_known_targets_accepted(manifest: Manifest, scope: str, target: str) -> 
         ("route", "hr:sharepoint", "Unknown route target"),
         ("route", "bot:ai_search", "Unknown route source"),
         ("route", "*:*", "global"),
+        ("route", "*:cosmos", "Unknown route target"),
+        # APIM checks '*:<facade>' only: a source-specific kill would match nothing.
+        ("route", "supervisor:keyvault", "every caller"),
+        ("route", "mcp:search", "every caller"),
     ],
 )
 def test_unknown_targets_rejected(
@@ -158,3 +166,57 @@ def test_unknown_fields_rejected(manifest: Manifest) -> None:
     data["agents"][0]["sensitivity"] = "High"
     with pytest.raises(ValueError):
         Manifest.model_validate(data)
+
+
+def test_facades_match_apim_outbound(manifest: Manifest) -> None:
+    """Every APIM outbound facade (infra/apim_outbound.tf) can be killed: a facade
+    entry, or the agent it fronts (/mcp is the mcp agent)."""
+    import re
+    from pathlib import Path
+
+    tf = (Path(__file__).resolve().parents[3] / "infra" / "apim_outbound.tf").read_text()
+    block = tf[tf.index("outbound_apis = {") : tf.index("outbound_methods")]
+    apis = set(re.findall(r"^    ([a-z][a-z-]*) = \{", block, re.MULTILINE))
+    assert apis, "no outbound_apis found"
+    assert manifest.facade_ids == apis - manifest.agent_ids
+    assert apis - manifest.facade_ids <= manifest.agent_ids
+    for facade in manifest.facades:
+        assert facade.enforced_at == ["apim.outbound"], facade.facade_id
+
+
+def test_passthrough_policy_checks_the_facade_route() -> None:
+    """The route the CLI accepts is the one the facade policy sets."""
+    from pathlib import Path
+
+    xml = (
+        Path(__file__).resolve().parents[3]
+        / "infra"
+        / "modules"
+        / "apim"
+        / "policies"
+        / "passthrough.xml"
+    ).read_text()
+    assert '<set-variable name="ksRoute" value="*:${route}" />' in xml
+
+
+def test_facade_may_not_shadow_an_agent(manifest: Manifest) -> None:
+    data = manifest.model_dump()
+    data["facades"].append(
+        {
+            "facade_id": "hr",
+            "backend": "x",
+            "callers": [],
+            "enforced_at": ["apim.outbound"],
+            "continuity": "x",
+        }
+    )
+    with pytest.raises(ValueError, match="shadows"):
+        Manifest.model_validate(data)
+
+
+def test_facade_callers_enforce_agent_kills_at_apim(manifest: Manifest) -> None:
+    """An agent that calls a facade is also stopped there (the fragment after the JWT)."""
+    callers = {c for f in manifest.facades for c in f.callers} & manifest.agent_ids
+    for agent in manifest.agents:
+        if agent.agent_id in callers:
+            assert "apim.outbound" in agent.enforced_at, agent.agent_id

@@ -50,12 +50,18 @@
 #                 agent_calls), nothing by default:
 #                   openai          the LLM through APIM /openai (the Agent
 #                                   app role on the agents app)
-#                   mcp             the MCP tools on the user's behalf (a
-#                                   federated credential on the agents app,
-#                                   for the OBO exchange; at most 20 per app)
+#                   mcp             exchanges the user's token for an MCP
+#                                   token (OBO) before delegating: a
+#                                   federated credential on the agents app
+#                                   (at most 20 per app). The specialists
+#                                   call MCP with the sealed token the
+#                                   supervisor put on the message: no OBO,
+#                                   so they don't list it
 #                   content_safety  Azure AI Content Safety (Cognitive
 #                                   Services User), to moderate prompts and
-#                                   answers
+#                                   answers. Only the supervisor moderates
+#                                   (intake, each reply, the answer, the
+#                                   summaries); the specialists don't
 #                 Every agent also reads the kill switch (KillSwitch.Read):
 #                 not optional, the agents fail closed without it.
 #
@@ -91,7 +97,9 @@ hr:
     group: hr
     accepts: [hr]
     egress: internal
-  calls: [openai, mcp, content_safety]
+  # The LLM only: MCP through the supervisor's sealed token, moderation by
+  # the supervisor.
+  calls: [openai]
   route: internal company, HR policy, benefits or employee document questions.
   user_group:
     display_name: igm-pilot-hr-agent-users
@@ -108,7 +116,9 @@ research:
     group: research
     accepts: [research]
     egress: external
-  calls: [openai, mcp, content_safety]
+  # The LLM only: MCP through the supervisor's sealed token, moderation by
+  # the supervisor.
+  calls: [openai]
   route: >-
     complex questions: multi-step reasoning, comparisons or analysis, recent or
     changing information (news, prices, current events), or anything that

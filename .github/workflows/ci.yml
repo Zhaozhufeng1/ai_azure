@@ -5,7 +5,7 @@ name: CI
 # main:
 #   backend    ruff lint + format check, pytest
 #   frontend   vitest, type-check + build
-#   images     docker build of every backend image (no push); off by default:
+#   images     docker build of the backend images (no push); off by default:
 #              runs when repository variable CI_IMAGE_CHECK is "true", or in
 #              a run started by hand with "images" ticked
 #   terraform  fmt, validate
@@ -124,11 +124,12 @@ jobs:
       - name: Type-check and build
         run: npm run build
 
-  # Builds every backend image the way deploy.yml and the Makefile do, without
+  # Builds the backend images the way deploy.yml and the Makefile do, without
   # pushing (no registry or Azure sign-in). The tests run in one environment
   # with every package installed; an image installs only what its Dockerfile
   # says, so a missing package or file shows up here, before the merge, not as
-  # a failed deploy on main. The curator is built by no workflow, only by make.
+  # a failed deploy on main. All eight images: the four apps, the curator, the
+  # memory and kill-switch jobs, and Phoenix.
   # Off by default (several minutes per run): on with repository variable
   # CI_IMAGE_CHECK = "true", or for one run with the "images" input.
   images:
@@ -158,6 +159,11 @@ jobs:
             context: backend/audit_envelope/curator
           - name: memory-builder
             dockerfile: backend/memory_job/Dockerfile
+            context: backend
+          # The kill-switch job (automatic containment, run by the Sentinel
+          # playbook): same CLI as the operators', own Dockerfile.
+          - name: kill-switch
+            dockerfile: backend/kill_switch/Dockerfile
             context: backend
           # The eval platform's Phoenix server (own folder, pinned Phoenix).
           - name: phoenix

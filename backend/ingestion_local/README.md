@@ -21,6 +21,21 @@ their only contract is the documents index definition, `igm_shared.doc_index`
 
 ## What `ingest_local.py` does
 
+Where it sits:
+
+```
+operator (az login) / deploy.yml "ingest" job
+   |  python ingest_local.py --all
+   +--> AI Search service (direct)  documents index hr-docs  <-- MCP ai_search (via APIM /search)
+   +--> APIM /openai                embeddings (Agent app role; APIM kill switch)
+   +--> Blob Storage (direct)       hr-docs container        <-- MCP storage_docs (via APIM /blob)
+                                         |
+                                         +-- BlobCreated --> doc-ingest Function (if
+                                             doc_ingest_events_enabled): indexes it again
+```
+
+Steps:
+
 ```
 1. create_index           igm_shared.doc_index ──► AI Search    PUT /indexes/hr-docs
                                                                 (direct: Entra token or api-key)
@@ -89,8 +104,9 @@ Search authentication: `api-key: SEARCH_API_KEY` if set (the search service stil
 auth), otherwise an Entra token from `DefaultAzureCredential` (`az login` locally) for
 `https://search.azure.com/.default`. Ingestion talks to AI Search and Blob Storage **directly**
 (the services' own endpoints), not through APIM; only embeddings go through APIM (`/openai`). The
-APIM outbound facades `/search` and `/blob` exist for the MCP server and admit only the MCP
-managed identity, so ingestion cannot use them.
+APIM outbound facades `/search` and `/blob` admit only listed platform managed identities (MCP,
+and on `/search` the supervisor and memory job, the doc-ingest Function on both;
+`infra/apim_outbound.tf`), never a user, so ingestion cannot use them.
 
 ## CLI
 
@@ -248,6 +264,9 @@ python ingest_local.py --all
 - `mergeOrUpload` makes re-runs idempotent: a document with the same `id` is updated, blobs are
   overwritten. Removing an entry from the manifest does **not** delete it from the index or the
   container.
+- With `doc_ingest_events_enabled`, the blob upload also triggers the event-driven Function
+  ([`../ingest_docs`](../ingest_docs/README.md)), which embeds and upserts the same documents
+  again under the same `id` (from the `document_id` metadata) and `source_blob`: harmless.
 - Ingestion calls no telemetry setup and runs outside any conversation turn, so it emits no
   turn IDs or Application Insights data of its own.
 - The GitHub deploy workflow's `ingest` job (`.github/workflows/deploy.yml`) runs
