@@ -33,6 +33,14 @@ def _reset_globals() -> Any:
 
     _rl_mod._bucket = None  # noqa: PLW0602
 
+    # Reset the process-wide credential and the OBO caches
+    import igm_shared.azure_auth as _azure_auth_mod
+    import igm_shared.obo as _obo_mod
+
+    _azure_auth_mod.reset()
+    _obo_mod._token_cache.clear()
+    _obo_mod._inflight.clear()
+
     # Reset JWKS cache
     import igm_shared.auth as _auth_mod
 

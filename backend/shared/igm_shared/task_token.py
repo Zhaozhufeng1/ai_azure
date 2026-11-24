@@ -18,7 +18,6 @@ a tenant configured, plain tokens are rejected and sealing failures raise.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import os
@@ -27,12 +26,12 @@ from typing import Any
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .azure_auth import azure_token
 from .config import get_settings
 
 _VAULT_SCOPE = "https://vault.azure.net/.default"
 _KV_API_VERSION = "7.4"
 _ALG = "RSA-OAEP-256+A256GCM"
-_credential: Any = None
 
 
 class TaskTokenError(Exception):
@@ -58,14 +57,8 @@ def _key_ids() -> dict[str, str]:
 
 
 async def _vault_headers() -> dict[str, str]:
-    global _credential
-    if _credential is None:
-        # Sync credential (the aio variant needs aiohttp); reused for its token cache.
-        from azure.identity import DefaultAzureCredential
-
-        _credential = DefaultAzureCredential()
-    token = await asyncio.to_thread(_credential.get_token, _VAULT_SCOPE)
-    return {"Authorization": f"Bearer {token.token}"}
+    # The process-wide credential and its token cache (azure_auth).
+    return {"Authorization": f"Bearer {await azure_token(_VAULT_SCOPE)}"}
 
 
 async def _key_operation(key_id: str, operation: str, value: bytes) -> bytes:

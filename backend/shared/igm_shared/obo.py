@@ -17,6 +17,15 @@ Client authentication for the exchange:
 
 In Azure a failed exchange raises OboError. It never falls back to forwarding
 the user's original token.
+
+At scale (many users, many concurrent tasks), the exchange is what reaches
+Entra's token endpoint, which throttles. So:
+  - exchanged tokens are cached per (user token, scope) until a minute before
+    they expire; the cache keeps the most recently used entries (LRU), so a
+    full cache drops the oldest users, never everyone at once
+  - concurrent requests for the same user token and scope share one exchange
+  - a throttled (429) or temporarily failing (5xx, network) exchange is retried
+    a few times, after the Retry-After Entra sends, else a short backoff
 """
 
 from __future__ import annotations
@@ -24,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from collections import OrderedDict
 from typing import Any
 
 import httpx
@@ -34,10 +44,17 @@ from .config import get_settings
 _FIC_SCOPE = "api://AzureADTokenExchange/.default"
 # Refresh exchanged tokens this many seconds before they expire.
 _EXPIRY_SKEW = 60
-_MAX_CACHE_ENTRIES = 1000
+# One entry per active user (and scope): about 3 KB each.
+_MAX_CACHE_ENTRIES = 10_000
+# Retries of a throttled or failing exchange, and the longest wait honored.
+_RETRIES = 3
+_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+_MAX_RETRY_WAIT = 10.0
 
-# (sha256(user_token), scope) -> (access_token, expires_at)
-_token_cache: dict[tuple[str, str], tuple[str, float]] = {}
+# (sha256(user_token), scope) -> (access_token, expires_at), least recently used first.
+_token_cache: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
+# Exchanges in progress, so concurrent callers for the same key wait for one.
+_inflight: dict[tuple[str, str], asyncio.Task[str]] = {}
 
 
 class OboError(Exception):
@@ -61,19 +78,29 @@ async def _client_assertion() -> str:
 
 def _cache_get(key: tuple[str, str]) -> str | None:
     cached = _token_cache.get(key)
-    if cached and cached[1] > time.time():
-        return cached[0]
-    return None
+    if cached is None:
+        return None
+    if cached[1] <= time.time():
+        del _token_cache[key]
+        return None
+    _token_cache.move_to_end(key)
+    return cached[0]
 
 
 def _cache_put(key: tuple[str, str], token: str, expires_in: int) -> None:
-    if len(_token_cache) >= _MAX_CACHE_ENTRIES:
-        now = time.time()
-        for k in [k for k, (_, exp) in _token_cache.items() if exp <= now]:
-            del _token_cache[k]
-        if len(_token_cache) >= _MAX_CACHE_ENTRIES:
-            _token_cache.clear()
     _token_cache[key] = (token, time.time() + expires_in - _EXPIRY_SKEW)
+    _token_cache.move_to_end(key)
+    while len(_token_cache) > _MAX_CACHE_ENTRIES:
+        _token_cache.popitem(last=False)
+
+
+def _retry_wait(resp: Any, attempt: int) -> float:
+    """Seconds to wait before retry `attempt` (1-based): Retry-After, else backoff."""
+    try:
+        after = float(resp.headers.get("Retry-After", ""))
+    except (AttributeError, TypeError, ValueError):
+        after = 0.5 * 2 ** (attempt - 1)
+    return max(0.0, min(after, _MAX_RETRY_WAIT))
 
 
 async def exchange_token(user_token: str, target_scope: str) -> str | None:
@@ -93,6 +120,25 @@ async def exchange_token(user_token: str, target_scope: str) -> str | None:
     if cached:
         return cached
 
+    # One exchange per key at a time: concurrent callers await the same task.
+    # shield(): a caller that is cancelled does not cancel it for the others.
+    task = _inflight.get(key)
+    if task is None:
+        task = asyncio.ensure_future(_exchange_and_cache(key, user_token, target_scope))
+        _inflight[key] = task
+        task.add_done_callback(lambda _t, k=key: _inflight.pop(k, None))
+    return await asyncio.shield(task)
+
+
+async def _exchange_and_cache(key: tuple[str, str], user_token: str, target_scope: str) -> str:
+    token, expires_in = await _exchange(user_token, target_scope)
+    _cache_put(key, token, expires_in)
+    return token
+
+
+async def _exchange(user_token: str, target_scope: str) -> tuple[str, int]:
+    """One OBO exchange (with retries): the token and its lifetime in seconds."""
+    s = get_settings()
     data: dict[str, Any] = {
         "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
         "client_id": s.agents_app_client_id,
@@ -110,8 +156,19 @@ async def exchange_token(user_token: str, target_scope: str) -> str | None:
         data["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 
     url = f"https://login.microsoftonline.com/{s.tenant_id}/oauth2/v2.0/token"
-    async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.post(url, data=data)
+    resp: Any = None
+    for attempt in range(1, _RETRIES + 2):
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.post(url, data=data)
+        except httpx.TransportError as exc:
+            if attempt > _RETRIES:
+                raise OboError(f"OBO exchange for {target_scope} failed: {exc}") from exc
+            await asyncio.sleep(_retry_wait(None, attempt))
+            continue
+        if resp.status_code not in _RETRY_STATUSES or attempt > _RETRIES:
+            break
+        await asyncio.sleep(_retry_wait(resp, attempt))
     if resp.status_code != 200:
         try:
             detail = resp.json().get("error_description") or resp.json().get("error")
@@ -120,9 +177,7 @@ async def exchange_token(user_token: str, target_scope: str) -> str | None:
         raise OboError(f"OBO exchange for {target_scope} failed ({resp.status_code}): {detail}")
 
     result = resp.json()
-    token = result["access_token"]
-    _cache_put(key, token, int(result.get("expires_in", 3600)))
-    return token
+    return result["access_token"], int(result.get("expires_in", 3600))
 
 
 def get_obo_scope_for_agent(agent_name: str) -> str | None:

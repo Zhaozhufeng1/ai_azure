@@ -33,13 +33,20 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+# Graph JSON batching: up to 20 requests per POST /$batch.
+BATCH_SIZE = 20
+# Retries of a throttled request (429) or batch, and the longest wait honored.
+RETRIES = 3
+MAX_RETRY_WAIT = 30.0
 LOG_ANALYTICS = "https://api.loganalytics.io"
 # Log Analytics keeps 30 days (modules/core retention_in_days).
 MAX_DAYS = 30
@@ -259,44 +266,133 @@ def snapshot(review: Review) -> dict[str, Any]:
 # --- Azure (az rest) ---
 
 
+Rest = Callable[..., Any]
+
+
 def _az_rest(*args: str) -> Any:
-    result = subprocess.run(
-        ["az", "rest", "--only-show-errors", "--output", "json", *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"az rest {' '.join(args[:4])}: {result.stderr.strip()}")
-    return json.loads(result.stdout or "null")
+    """az rest, retried when Graph throttles (az does not expose Retry-After)."""
+    for attempt in range(1, RETRIES + 2):
+        result = subprocess.run(
+            ["az", "rest", "--only-show-errors", "--output", "json", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            return json.loads(result.stdout or "null")
+        throttled = "429" in result.stderr or "Too Many Requests" in result.stderr
+        if not throttled or attempt > RETRIES:
+            raise RuntimeError(f"az rest {' '.join(args[:4])}: {result.stderr.strip()}")
+        time.sleep(min(2.0**attempt, MAX_RETRY_WAIT))
+    raise AssertionError("unreachable")
 
 
-def graph_all(url: str) -> list[dict[str, Any]]:
+def graph_all(url: str, rest: Rest = _az_rest) -> list[dict[str, Any]]:
+    """Every page of a Graph collection."""
     items: list[dict[str, Any]] = []
     next_url: str | None = url
     while next_url:
-        page = _az_rest("--method", "get", "--url", next_url)
+        page = rest("--method", "get", "--url", next_url)
         items += page.get("value", [])
         next_url = page.get("@odata.nextLink")
     return items
+
+
+def _retry_after(response: dict[str, Any]) -> float:
+    headers = {k.lower(): v for k, v in (response.get("headers") or {}).items()}
+    try:
+        return float(headers.get("retry-after", 5))
+    except (TypeError, ValueError):
+        return 5.0
+
+
+def graph_batch(
+    urls: dict[str, str],
+    rest: Rest = _az_rest,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, list[dict[str, Any]]]:
+    """GET many Graph collections with JSON batching: key -> every item.
+
+    `urls` maps a key to a URL relative to /v1.0 ("/groups/<id>/owners?..."). Up
+    to 20 requests go in one POST /$batch instead of one call each. A request
+    Graph throttles inside a batch (429) is sent again in a later batch, after
+    the longest Retry-After it gave; further pages (@odata.nextLink) are
+    fetched one by one.
+    """
+    results: dict[str, list[dict[str, Any]]] = {}
+    pending = dict(urls)
+    for attempt in range(1, RETRIES + 2):
+        throttled: dict[str, str] = {}
+        wait = 0.0
+        keys = list(pending)
+        for start in range(0, len(keys), BATCH_SIZE):
+            chunk = keys[start : start + BATCH_SIZE]
+            body = {
+                "requests": [
+                    {"id": str(i), "method": "GET", "url": pending[key]}
+                    for i, key in enumerate(chunk)
+                ]
+            }
+            reply = rest(
+                "--method",
+                "post",
+                "--url",
+                f"{GRAPH}/$batch",
+                "--headers",
+                "Content-Type=application/json",
+                "--body",
+                json.dumps(body),
+            )
+            for response in reply.get("responses", []):
+                key = chunk[int(response["id"])]
+                status = int(response.get("status", 0))
+                if status == 429:
+                    throttled[key] = pending[key]
+                    wait = max(wait, _retry_after(response))
+                    continue
+                payload = response.get("body") or {}
+                if status != 200:
+                    error = payload.get("error", {}).get("message", status)
+                    raise RuntimeError(f"Graph GET {pending[key]}: {error}")
+                items = list(payload.get("value", []))
+                if payload.get("@odata.nextLink"):
+                    items += graph_all(payload["@odata.nextLink"], rest)
+                results[key] = items
+        if not throttled:
+            return results
+        if attempt > RETRIES:
+            raise RuntimeError(f"Graph throttled {len(throttled)} requests after {RETRIES} retries")
+        sleep(min(wait, MAX_RETRY_WAIT))
+        pending = throttled
+    return results
 
 
 def _kind(obj: dict[str, Any]) -> str:
     return str(obj.get("@odata.type", "")).removeprefix("#microsoft.graph.")
 
 
-def fetch_groups(prefix: str) -> list[Group]:
+def fetch_groups(prefix: str, rest: Rest = _az_rest) -> list[Group]:
     flt = urllib.parse.quote(f"startswith(displayName,'{prefix}')")
-    raw = graph_all(f"{GRAPH}/groups?$filter={flt}&$select=id,displayName,description&$top=999")
+    raw = graph_all(
+        f"{GRAPH}/groups?$filter={flt}&$select=id,displayName,description&$top=999", rest
+    )
+    # Owners, members and transitive members of every group: three requests per
+    # group, sent 20 at a time ($batch), not one call each.
+    urls: dict[str, str] = {}
+    for g in raw:
+        gid = g["id"]
+        urls[f"{gid}/owners"] = f"/groups/{gid}/owners?$select=id,displayName&$top=999"
+        urls[f"{gid}/members"] = f"/groups/{gid}/members?$select=id,displayName&$top=999"
+        urls[f"{gid}/transitive"] = (
+            f"/groups/{gid}/transitiveMembers?$select=id,displayName,userType,accountEnabled&$top=999"
+        )
+    found = graph_batch(urls, rest)
     groups = []
     for g in raw:
         gid = g["id"]
-        owners = graph_all(f"{GRAPH}/groups/{gid}/owners?$select=id,displayName&$top=999")
-        members = graph_all(f"{GRAPH}/groups/{gid}/members?$select=id,displayName&$top=999")
-        transitive = graph_all(
-            f"{GRAPH}/groups/{gid}/transitiveMembers"
-            "?$select=id,displayName,userType,accountEnabled&$top=999"
-        )
+        owners = found[f"{gid}/owners"]
+        members = found[f"{gid}/members"]
+        transitive = found[f"{gid}/transitive"]
         groups.append(
             Group(
                 id=gid,

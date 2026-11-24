@@ -10,32 +10,24 @@ which applies KEY_VAULT_SECRET_POLICY); kept as a shared helper for direct reads
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
 import httpx
 
+from .azure_auth import azure_token
 from .config import get_settings
 
 logger = logging.getLogger(__name__)
 
 _VAULT_SCOPE = "https://vault.azure.net/.default"
-_credential: Any = None
 
 
 async def _vault_token() -> str | None:
     """Key Vault access token, or None if no credential is available."""
-    global _credential
     try:
-        if _credential is None:
-            # Sync credential (the aio variant needs aiohttp); reused for its
-            # token cache. Picks up AZURE_CLIENT_ID for a user-assigned identity.
-            from azure.identity import DefaultAzureCredential
-
-            _credential = DefaultAzureCredential()
-        token = await asyncio.to_thread(_credential.get_token, _VAULT_SCOPE)
-        return token.token
+        # The process-wide credential and its token cache (azure_auth).
+        return await azure_token(_VAULT_SCOPE)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not get a Key Vault token: %s", exc)
         return None

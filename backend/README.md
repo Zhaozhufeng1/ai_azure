@@ -522,9 +522,14 @@ tool for that agent only, before any HTTP call. The MCP server cannot tell which
 `exchange_token(user_token, target_scope)` performs the Entra on-behalf-of exchange as the agents
 app (`AGENTS_APP_CLIENT_ID`). Client authentication: `AZURE_CLIENT_SECRET` if set (local dev),
 otherwise a managed identity client assertion (scope `api://AzureADTokenExchange/.default`,
-federated identity credential). Results are cached per (sha256 of user token, scope) until 60 s
-before expiry, up to 1000 entries. Returns `None` only without a tenant; otherwise raises
-`OboError`. `get_obo_scope_for_agent(name)` returns `MCP_API_SCOPE` for `"mcp"`, else `None`.
+federated identity credential). Built for many users at once, since this is what reaches Entra's
+token endpoint, which throttles: results are cached per (sha256 of user token, scope) until 60 s
+before expiry, up to 10,000 entries, least recently used dropped first (a full cache never
+empties at once); concurrent calls for the same token and scope share one exchange (a task
+awaited through `asyncio.shield`, so one cancelled caller does not cancel it for the others);
+a 429, 5xx or network error is retried up to 3 times after Entra's `Retry-After` (capped at
+10 s), else a 0.5 / 1 / 2 s backoff; a 4xx such as `invalid_grant` is not retried. Returns
+`None` only without a tenant; otherwise raises `OboError`. `get_obo_scope_for_agent(name)` returns `MCP_API_SCOPE` for `"mcp"`, else `None`.
 
 ### `task_token`
 
@@ -773,17 +778,24 @@ MCP `key_vault` tool has its own client, which applies `KEY_VAULT_SECRET_POLICY`
 
 ### `azure_auth`
 
-`azure_token(scope)` returns an access token for the app's own identity: `DefaultAzureCredential`
-(the user-assigned managed identity via `AZURE_CLIENT_ID` in Container Apps, `az login` locally),
-created once (the sync credential, reused for its token cache; the aio variant would need
-`aiohttp`) and called in a worker thread (`asyncio.to_thread`). Used by
+One credential per process: `credential()` is the process-wide `DefaultAzureCredential` (the
+user-assigned managed identity via `AZURE_CLIENT_ID` in Container Apps, `az login` locally),
+created once under a lock (the sync credential; the aio variant would need `aiohttp` and keep
+its own cache). It caches each scope's token until shortly before expiry, so the whole process
+asks the managed identity endpoint once per scope per hour, however many modules and requests
+use it. `azure_token(scope)` returns a token from it in a worker thread (`asyncio.to_thread`);
+`async_credential()` is an async view of it for the Azure SDK aio clients (Service Bus, the
+`web_search` tool's AI Agents client), whose `close()` leaves the shared credential open.
+`reset()` forgets it (tests). Used by
 `AoaiClient(managed_identity=True)` (scope `{API_AUDIENCE}/.default`), the MCP `ai_search`
 (`https://search.azure.com/.default`), `key_vault` (`https://vault.azure.net/.default`) and
 `storage_docs` (`https://storage.azure.com/.default`) tools, the task store
 (`https://storage.azure.com/.default`) and the kill switch enforcer (`KILL_SWITCH_TOKEN_SCOPE`).
 The APIM facades forward these tokens unchanged. Azure checks the identity's role assignments on
-each call; nothing here holds a key. (`task_token`, `content_safety`, `key_vault` and the Service Bus client build
-their own `DefaultAzureCredential`; `web_search` uses `azure.identity.aio`.)
+each call; nothing here holds a key. `task_token`, `content_safety`, `key_vault`, `doc_index`,
+the telemetry exporters and the Service Bus client use the same credential (before, each built
+its own, and `web_search` a new one per search); `tests/test_azure_auth.py` fails if a module
+creates its own. The OBO exchange (`obo`) is separate: it signs in as the agents app.
 
 ### `turn_context`
 

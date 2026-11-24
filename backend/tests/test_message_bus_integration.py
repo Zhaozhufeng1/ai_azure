@@ -559,12 +559,12 @@ class TestServiceBusCredential:
         sync_cred.get_token.return_value = AccessToken("sb-token", 0)
 
         with (
-            patch("igm_shared.message_bus.DefaultAzureCredential", return_value=sync_cred),
+            patch("igm_shared.azure_auth._credential", sync_cred),
             patch("igm_shared.message_bus.ServiceBusClient") as client_cls,
         ):
             _get_servicebus_client()
-
-        credential = client_cls.call_args.kwargs["credential"]
-        token = await credential.get_token("https://servicebus.azure.net/.default")
+            # The adapter resolves the process-wide credential on each call.
+            credential = client_cls.call_args.kwargs["credential"]
+            token = await credential.get_token("https://servicebus.azure.net/.default")
         assert token.token == "sb-token"
         sync_cred.get_token.assert_called_once_with("https://servicebus.azure.net/.default")

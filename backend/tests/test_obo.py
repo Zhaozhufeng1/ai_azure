@@ -189,3 +189,157 @@ class TestGetOboScopeForAgent:
     @pytest.mark.parametrize("agent", ["supervisor", "hr", "research"])
     def test_peer_agents_need_no_exchange(self, agent: str) -> None:
         assert get_obo_scope_for_agent(agent) is None
+
+
+def _patch_posts(*responses: Any) -> tuple[Any, AsyncMock]:
+    """httpx.AsyncClient whose post returns (or raises) each of `responses` in turn."""
+    post = AsyncMock(side_effect=list(responses))
+    patcher = patch("httpx.AsyncClient")
+    client = patcher.start()
+    instance = AsyncMock()
+    client.return_value.__aenter__.return_value = instance
+    instance.post = post
+    return patcher, post
+
+
+def _throttled(retry_after: str | None = "2") -> MagicMock:
+    resp = _response(429, {"error": "temporarily_unavailable"})
+    resp.headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    return resp
+
+
+class TestExchangeTokenAtScale:
+    """Entra's token endpoint throttles: share, keep and retry exchanges."""
+
+    @pytest.fixture(autouse=True)
+    def _assertion(self) -> Any:
+        with patch.object(obo, "_client_assertion", AsyncMock(return_value="mi-assertion")):
+            yield
+
+    @pytest.mark.asyncio
+    async def test_concurrent_callers_share_one_exchange(self) -> None:
+        import asyncio
+
+        release = asyncio.Event()
+
+        async def slow_post(*_: Any, **__: Any) -> MagicMock:
+            await release.wait()
+            return _response()
+
+        patcher = patch("httpx.AsyncClient")
+        client = patcher.start()
+        instance = AsyncMock()
+        client.return_value.__aenter__.return_value = instance
+        instance.post = AsyncMock(side_effect=slow_post)
+        try:
+            calls = [asyncio.create_task(exchange_token("user-token", MCP_SCOPE)) for _ in range(5)]
+            await asyncio.sleep(0)
+            release.set()
+            tokens = await asyncio.gather(*calls)
+        finally:
+            patcher.stop()
+
+        assert tokens == ["mcp-token"] * 5
+        assert instance.post.await_count == 1
+        assert obo._inflight == {}
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_caller_does_not_cancel_the_others(self) -> None:
+        import asyncio
+
+        release = asyncio.Event()
+
+        async def slow_post(*_: Any, **__: Any) -> MagicMock:
+            await release.wait()
+            return _response()
+
+        patcher = patch("httpx.AsyncClient")
+        client = patcher.start()
+        instance = AsyncMock()
+        client.return_value.__aenter__.return_value = instance
+        instance.post = AsyncMock(side_effect=slow_post)
+        try:
+            first = asyncio.create_task(exchange_token("user-token", MCP_SCOPE))
+            second = asyncio.create_task(exchange_token("user-token", MCP_SCOPE))
+            await asyncio.sleep(0)
+            first.cancel()
+            release.set()
+            assert await second == "mcp-token"
+        finally:
+            patcher.stop()
+
+    @pytest.mark.asyncio
+    async def test_retries_a_throttled_exchange_after_retry_after(self) -> None:
+        patcher, post = _patch_posts(_throttled("2"), _response())
+        sleep = AsyncMock()
+        try:
+            with patch.object(obo.asyncio, "sleep", sleep):
+                assert await exchange_token("user-token", MCP_SCOPE) == "mcp-token"
+        finally:
+            patcher.stop()
+        assert post.await_count == 2
+        sleep.assert_awaited_once_with(2.0)
+
+    @pytest.mark.asyncio
+    async def test_retry_wait_is_capped_and_backs_off_without_retry_after(self) -> None:
+        patcher, _ = _patch_posts(_throttled("120"), _throttled(None), _response())
+        sleep = AsyncMock()
+        try:
+            with patch.object(obo.asyncio, "sleep", sleep):
+                await exchange_token("user-token", MCP_SCOPE)
+        finally:
+            patcher.stop()
+        assert [c.args[0] for c in sleep.await_args_list] == [10.0, 1.0]
+
+    @pytest.mark.asyncio
+    async def test_gives_up_after_the_retries(self) -> None:
+        patcher, post = _patch_posts(*[_throttled("1") for _ in range(4)])
+        try:
+            with patch.object(obo.asyncio, "sleep", AsyncMock()):
+                with pytest.raises(OboError, match="429"):
+                    await exchange_token("user-token", MCP_SCOPE)
+        finally:
+            patcher.stop()
+        assert post.await_count == 4  # the first try and 3 retries
+
+    @pytest.mark.asyncio
+    async def test_retries_network_errors(self) -> None:
+        import httpx
+
+        patcher, post = _patch_posts(httpx.ConnectError("reset"), _response())
+        try:
+            with patch.object(obo.asyncio, "sleep", AsyncMock()):
+                assert await exchange_token("user-token", MCP_SCOPE) == "mcp-token"
+        finally:
+            patcher.stop()
+        assert post.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_does_not_retry_a_rejected_exchange(self) -> None:
+        patcher, post = _patch_posts(_response(400, {"error": "invalid_grant"}))
+        try:
+            with pytest.raises(OboError, match="400"):
+                await exchange_token("user-token", MCP_SCOPE)
+        finally:
+            patcher.stop()
+        assert post.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_full_cache_drops_the_least_recently_used(self) -> None:
+        with patch.object(obo, "_MAX_CACHE_ENTRIES", 2):
+            patcher, post = _patch_posts(
+                _response(body={"access_token": "a"}),
+                _response(body={"access_token": "b"}),
+                _response(body={"access_token": "c"}),
+                _response(body={"access_token": "b2"}),
+            )
+            try:
+                await exchange_token("user-a", MCP_SCOPE)
+                await exchange_token("user-b", MCP_SCOPE)
+                assert await exchange_token("user-a", MCP_SCOPE) == "a"  # a is now recent
+                await exchange_token("user-c", MCP_SCOPE)  # evicts b, not everyone
+                assert await exchange_token("user-a", MCP_SCOPE) == "a"
+                assert await exchange_token("user-b", MCP_SCOPE) == "b2"
+            finally:
+                patcher.stop()
+        assert post.await_count == 4

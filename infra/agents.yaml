@@ -14,6 +14,8 @@
 #     (modules/kill_switch)
 #   - the agent catalog in Azure API Center (modules/api_center, when
 #     api_center_enabled)
+#   - each agent's permissions on other services (calls below): its Entra app
+#     role and federated credential, and its Azure roles (modules/identity)
 # backend/tests/test_agent_registry.py checks this file and that the backend's
 # local-dev defaults match it.
 #
@@ -43,6 +45,19 @@
 #   route_fallback (specialist, at most one) the router picks it over the
 #                 supervisor's own general answer when unsure
 #   user_group    (specialist) the Entra group of the people who may use it
+#   calls         (supervisor, specialist) what the agent's managed identity
+#                 may call; Terraform grants exactly these (modules/identity,
+#                 agent_calls), nothing by default:
+#                   openai          the LLM through APIM /openai (the Agent
+#                                   app role on the agents app)
+#                   mcp             the MCP tools on the user's behalf (a
+#                                   federated credential on the agents app,
+#                                   for the OBO exchange; at most 20 per app)
+#                   content_safety  Azure AI Content Safety (Cognitive
+#                                   Services User), to moderate prompts and
+#                                   answers
+#                 Every agent also reads the kill switch (KillSwitch.Read):
+#                 not optional, the agents fail closed without it.
 #
 # Adding a specialist also needs: its image variable (infra/variables.tf and
 # local.agent_images in infra/main.tf), its code in
@@ -57,6 +72,7 @@ supervisor:
   owner: IGM pilot team
   # Its own answers to simple general questions: general only.
   label_as: general
+  calls: [openai, mcp, content_safety]
   labels:
     default: general
     max: general
@@ -75,6 +91,7 @@ hr:
     group: hr
     accepts: [hr]
     egress: internal
+  calls: [openai, mcp, content_safety]
   route: internal company, HR policy, benefits or employee document questions.
   user_group:
     display_name: igm-pilot-hr-agent-users
@@ -91,6 +108,7 @@ research:
     group: research
     accepts: [research]
     egress: external
+  calls: [openai, mcp, content_safety]
   route: >-
     complex questions: multi-step reasoning, comparisons or analysis, recent or
     changing information (news, prices, current events), or anything that

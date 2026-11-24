@@ -184,8 +184,6 @@ class TestModerateTextWithEndpoint:
         """Without a key, a managed identity token for Cognitive Services is used."""
         import os
 
-        import igm_shared.content_safety as cs
-
         os.environ["CONTENT_SAFETY_KEY"] = ""
         from igm_shared.config import get_settings
 
@@ -196,7 +194,7 @@ class TestModerateTextWithEndpoint:
         mock_post = _make_mock_post()
 
         with (
-            patch.object(cs, "_credential", credential),
+            patch("igm_shared.azure_auth._credential", credential),
             patch("httpx.AsyncClient") as mock_client,
         ):
             mock_instance = AsyncMock()

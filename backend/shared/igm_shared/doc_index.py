@@ -83,9 +83,10 @@ def search_headers() -> dict[str, str]:
     if key:
         headers["api-key"] = key
     else:
-        from azure.identity import DefaultAzureCredential
+        # The process-wide credential and its token cache (azure_auth).
+        from .azure_auth import credential
 
-        token = DefaultAzureCredential().get_token(SEARCH_SCOPE)
+        token = credential().get_token(SEARCH_SCOPE)
         headers["Authorization"] = f"Bearer {token.token}"
     return headers
 
