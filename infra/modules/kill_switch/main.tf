@@ -6,7 +6,7 @@
 #   named value kill-switch-agent-ids  "<client id>=<agent_id>;..." so the
 #                                      fragment can tell which agent's managed
 #                                      identity called /openai
-#   policy fragment igm-kill-switch    the inline check, included by the agent
+#   policy fragment stss-kill-switch    the inline check, included by the agent
 #                                      (supervisor), aoai and outbound facade
 #                                      (passthrough) policies
 #   API governance                     GET /governance/kill-switch: the state
@@ -84,8 +84,8 @@ resource "azurerm_api_management_named_value" "agent_ids" {
 
 resource "azurerm_api_management_policy_fragment" "kill_switch" {
   api_management_id = var.apim_id
-  name              = "igm-kill-switch"
-  description       = "IGM kill switch: Agent / Route / Model / Global check (503 when killed)."
+  name              = "stss-kill-switch"
+  description       = "STSS kill switch: Agent / Route / Model / Global check (503 when killed)."
   format            = "xml"
   value             = file("${path.module}/policies/kill_switch_fragment.xml")
 
@@ -103,7 +103,7 @@ resource "azurerm_api_management_api" "governance" {
   resource_group_name = var.resource_group_name
   api_management_name = var.apim_name
   revision            = "1"
-  display_name        = "IGM Governance"
+  display_name        = "STSS Governance"
   path                = "governance"
   protocols           = ["https"]
   # Token-only like the other APIs (validate-jwt in governance.xml).
@@ -167,14 +167,14 @@ resource "azurerm_api_management_api_release" "governance" {
 }
 
 # --- Detection: Sentinel rules on the kill switch events ---
-# Events come from igm_kill_switch (kill_switch_state_changed,
-# kill_switch_blocked) through igm_shared.telemetry.security_event(), and from
-# the fragment's trace (source igm-kill-switch) in APIM's AppTraces.
+# Events come from stss_kill_switch (kill_switch_state_changed,
+# kill_switch_blocked) through stss_shared.telemetry.security_event(), and from
+# the fragment's trace (source stss-kill-switch) in APIM's AppTraces.
 
 locals {
   kql_kill_switch_events = <<-KQL
     AppTraces
-    | where AppRoleName startswith "igm-pilot."
+    | where AppRoleName startswith "stss-pilot."
     | where tostring(Properties.event_category) == "security"
     | extend EventType = tostring(Properties.event_type),
              Reason = tostring(Properties.reason),
@@ -187,7 +187,7 @@ locals {
 
   kill_switch_rules = {
     engaged = {
-      display_name = "IGM: Kill switch engaged"
+      display_name = "STSS: Kill switch engaged"
       description  = "A new kill switch state with engaged kills is being enforced. One alert per state version; confirm it matches an approved containment action."
       severity     = "High"
       frequency    = "PT5M"
@@ -201,7 +201,7 @@ locals {
       KQL
     }
     fail_closed = {
-      display_name = "IGM: Kill switch failing closed (state unavailable)"
+      display_name = "STSS: Kill switch failing closed (state unavailable)"
       description  = "A service cannot read the kill switch state and refuses all work. Check APIM /governance/kill-switch and KILL_SWITCH_TOKEN_SCOPE (managed identity token)."
       severity     = "Medium"
       frequency    = "PT5M"
@@ -214,7 +214,7 @@ locals {
       KQL
     }
     blocked_traffic = {
-      display_name = "IGM: Calls blocked by the kill switch"
+      display_name = "STSS: Calls blocked by the kill switch"
       description  = "Evidence that a killed scope is still being requested (and refused). Sustained traffic to a killed agent can indicate automation that needs to be stopped at the source."
       severity     = "Low"
       frequency    = "PT15M"
@@ -252,7 +252,7 @@ resource "azurerm_sentinel_alert_rule_scheduled" "kill_switch" {
 resource "azurerm_log_analytics_saved_search" "kill_switch" {
   name                       = "${var.name_prefix}-kill-switch-activity"
   log_analytics_workspace_id = var.sentinel_workspace_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "Kill switch activity"
   query                      = <<-KQL
     union

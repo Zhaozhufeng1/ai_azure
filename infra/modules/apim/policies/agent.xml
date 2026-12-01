@@ -1,7 +1,7 @@
 <!--
   APIM inbound policy for agent endpoints.
   - Validates the Entra ID access token (JWT), then the platform access gate
-    (fragment igm-platform-access: an app role, or membership of an agent user
+    (fragment stss-platform-access: an app role, or membership of an agent user
     or environment group; 403 otherwise). These are the only gates for the
     user-facing API: browsers cannot hold APIM subscription keys.
   - Extracts the user's Object ID (oid) from the validated JWT and
@@ -23,7 +23,7 @@
     <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
       <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
       <audiences>
-        <audience>api://igm-pilot-agents</audience>
+        <audience>api://stss-pilot-agents</audience>
         <!-- Entra v2 tokens carry the client ID as aud. -->
         <audience>{{agents-app-client-id}}</audience>
       </audiences>
@@ -32,7 +32,7 @@
     <include-fragment fragment-id="${platform_access_fragment}" />
     <!-- No per-user limit here: rate-limit-by-key is not available in the
          Consumption SKU. The supervisor rate-limits on X-User-Id instead. -->
-    <authentication-managed-identity resource="api://igm-pilot-agents" output-token-variable-name="gatewayToken" ignore-error="false" />
+    <authentication-managed-identity resource="api://stss-pilot-agents" output-token-variable-name="gatewayToken" ignore-error="false" />
     <!-- override: a client-supplied X-Gateway-Authorization is always replaced. -->
     <set-header name="X-Gateway-Authorization" exists-action="override">
       <value>@("Bearer " + (string)context.Variables["gatewayToken"])</value>
@@ -41,7 +41,7 @@
       <value>@(((Jwt)context.Variables["jwt"]).Claims.GetValueOrDefault("oid", "anonymous"))</value>
     </set-header>
     <!-- Conversation turn IDs for the Unified Audit Envelope (backend/audit_envelope/).
-         Same rule as igm_shared.turn_context.valid_id: a malformed X-Turn-Id is
+         Same rule as stss_shared.turn_context.valid_id: a malformed X-Turn-Id is
          replaced with a new one, a malformed X-Conversation-Id is blanked. A
          client's `baggage` is dropped: the supervisor sets the turn's baggage. -->
     <set-header name="X-Turn-Id" exists-action="override">

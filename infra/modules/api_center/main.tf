@@ -94,7 +94,7 @@ locals {
       api_name    = "agent-${name}"
       title       = a.display_name
       summary     = a.description
-      description = "IGM agent \"${name}\" (${a.kind}), owned by ${a.owner}. Defined in infra/agents.yaml; live kill switch status at GET /governance/agents."
+      description = "STSS agent \"${name}\" (${a.kind}), owned by ${a.owner}. Defined in infra/agents.yaml; live kill switch status at GET /governance/agents."
       custom = merge(
         { "agent-kind" = a.kind, "owner" = a.owner },
         can(a.labels) ? {

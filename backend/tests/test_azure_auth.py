@@ -1,10 +1,10 @@
-"""One credential per process (igm_shared.azure_auth): one token cache for every module."""
+"""One credential per process (stss_shared.azure_auth): one token cache for every module."""
 
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import igm_shared.azure_auth as azure_auth
+import stss_shared.azure_auth as azure_auth
 import pytest
 from azure.core.credentials import AccessToken
 
@@ -20,8 +20,8 @@ def test_one_credential_for_the_process() -> None:
 @pytest.mark.asyncio
 async def test_modules_share_its_token_cache() -> None:
     """Content Safety, Key Vault, the task tokens and Service Bus all use it."""
-    from igm_shared import key_vault, task_token
-    from igm_shared.content_safety import _auth_headers
+    from stss_shared import key_vault, task_token
+    from stss_shared.content_safety import _auth_headers
 
     shared = MagicMock()
     shared.get_token.return_value = AccessToken("shared-token", 0)
@@ -56,4 +56,4 @@ def test_no_module_creates_its_own_credential() -> None:
         for p in services
         if p.name != "azure_auth.py" and "DefaultAzureCredential(" in p.read_text()
     ]
-    assert offenders == [], "use igm_shared.azure_auth instead"
+    assert offenders == [], "use stss_shared.azure_auth instead"

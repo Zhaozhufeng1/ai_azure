@@ -19,10 +19,10 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from igm_shared import context, labels
-from igm_shared import conversation_store as store
-from igm_shared.content_safety import ModerationResult, ModerationSeverity
-from igm_shared.labels import Labels
+from stss_shared import context, labels
+from stss_shared import conversation_store as store
+from stss_shared.content_safety import ModerationResult, ModerationSeverity
+from stss_shared.labels import Labels
 
 DAY = 86_400
 ALICE = "11111111-1111-1111-1111-111111111111"
@@ -52,7 +52,7 @@ def _env(clean_env: None) -> Any:  # noqa: ARG001
         ' "finance": {"default": "confidential", "max": "restricted", "group": "finance",'
         ' "accepts": ["finance"], "egress": "internal"}}'
     )
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
     labels.reset_cache()
@@ -262,7 +262,7 @@ class TestContext:
 
     def test_turn_count_setting(self) -> None:
         os.environ["CONTEXT_CURRENT_TURNS"] = "2"
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
         now = time.time()
@@ -285,7 +285,7 @@ class TestContext:
 
     def test_zero_turns_means_no_current_conversation(self) -> None:
         os.environ["CONTEXT_CURRENT_TURNS"] = "0"
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
         _turn("c1", "t0", "Q0", [_reply("research", "A0", [])], when=time.time())
@@ -555,7 +555,7 @@ class TestSummaries:
         _turn("c1", "t1", "Q", [_reply("research", "Earlier answer.", [])], when=now)
         _summaries(ALICE, "c1", ["research"], now)  # written while on
         os.environ["CONTEXT_SHORT_MEMORY_TOKENS"] = "0"
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
         _turn("c2", "t2", "Q", [_reply("research", "Other answer.", [])], when=now)
@@ -572,7 +572,7 @@ class TestSummaries:
 
     def test_off_keeps_the_current_conversation(self) -> None:
         os.environ["CONTEXT_SHORT_MEMORY_TOKENS"] = "0"
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
         _turn("c1", "t1", "Q1", [_reply("research", "A1", [])], when=time.time())
@@ -586,8 +586,8 @@ class TestSummaries:
 
 class TestRecordedLabels:
     def test_question_taint_and_prompt_labels(self) -> None:
-        from igm_shared import task_intake
-        from igm_shared.message_bus import TaskMessage
+        from stss_shared import task_intake
+        from stss_shared.message_bus import TaskMessage
 
         task = TaskMessage(
             task_id="t",
@@ -627,7 +627,7 @@ class TestRecordedLabels:
         assert prompt.labels == Labels(labels.USER, (HR_ADMINS,), "restricted")
 
     def test_garbled_labels_are_restricted(self) -> None:
-        from igm_shared import task_intake
+        from stss_shared import task_intake
 
         assert task_intake._labels_from("oops", "hr").sensitivity == "restricted"
         assert task_intake._labels_from(None, "hr").sensitivity == "general"
@@ -695,7 +695,7 @@ class TestOutboundFetch:
     def _settings(self, secret: str) -> None:
         os.environ["KEY_VAULT_URL"] = "https://kv.example"
         os.environ["OUTBOUND_TERMS_SECRET"] = secret
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
 
@@ -742,7 +742,7 @@ class TestWebSearchBlocked:
 
         os.environ["FOUNDRY_PROJECT_ENDPOINT"] = "https://foundry.example"
         os.environ["BING_CONNECTION_ID"] = "conn"
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
         with (
@@ -760,7 +760,7 @@ class TestWebSearchBlocked:
 
     def test_research_agent_tells_the_user(self) -> None:
         from agents.specialist_research import app as research
-        from igm_shared.message_bus import TaskMessage
+        from stss_shared.message_bus import TaskMessage
         from mcp_server.tools import outbound_check
 
         mcp = MagicMock()

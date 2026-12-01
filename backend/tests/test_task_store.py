@@ -7,22 +7,22 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from igm_shared import task_store
-from igm_shared.task_store import TaskRecord
+from stss_shared import task_store
+from stss_shared.task_store import TaskRecord
 
 
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Table Storage configured; HTTP calls captured."""
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     monkeypatch.setenv("TASK_STORE_ENDPOINT", "https://apim.example.net/tables/")
     monkeypatch.setenv("TASK_STORE_TABLE", "supervisortasks")
     get_settings.cache_clear()
     client = AsyncMock()
     with (
-        patch("igm_shared.task_store.httpx.AsyncClient") as cls,
-        patch("igm_shared.task_store.azure_token", AsyncMock(return_value="storage-token")),
+        patch("stss_shared.task_store.httpx.AsyncClient") as cls,
+        patch("stss_shared.task_store.azure_token", AsyncMock(return_value="storage-token")),
     ):
         cls.return_value.__aenter__.return_value = client
         yield client

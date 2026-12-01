@@ -45,7 +45,7 @@
     <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
       <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
       <audiences>
-        <audience>api://igm-pilot-agents</audience>
+        <audience>api://stss-pilot-agents</audience>
         <!-- Entra v2 tokens carry the client ID as aud. -->
         <audience>{{agents-app-client-id}}</audience>
       </audiences>

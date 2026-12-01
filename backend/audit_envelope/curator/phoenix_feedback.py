@@ -1,7 +1,7 @@
 """Rated turns: copy each rating to the eval platform (Arize Phoenix).
 
 The step after feedback_traces.py in a curator run (curator.py). Each change
-of a rating marks its row phoenix_status "pending" (igm_shared/feedback_store).
+of a rating marks its row phoenix_status "pending" (stss_shared/feedback_store).
 Once the turn's envelope is attached (trace_status "complete", trace_id set),
 this step, on every run:
 
@@ -39,11 +39,11 @@ from typing import Any
 
 from feedback_traces import COMPLETE, MISSING, PENDING, TRACE_WAIT
 
-logger = logging.getLogger("igm.turn_curator.phoenix")
+logger = logging.getLogger("stss.turn_curator.phoenix")
 
 SYNCED = "synced"
 ANNOTATION = "user_feedback"
-API_KEY_PLACEHOLDER = "not-set"  # igm_shared.eval_tracing.API_KEY_PLACEHOLDER
+API_KEY_PLACEHOLDER = "not-set"  # stss_shared.eval_tracing.API_KEY_PLACEHOLDER
 SCORES = {"up": 1.0, "down": 0.0}
 
 

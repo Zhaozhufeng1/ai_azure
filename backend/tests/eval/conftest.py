@@ -1,6 +1,6 @@
-"""Fixtures for the eval runner tests (backend/eval/igm_eval).
+"""Fixtures for the eval runner tests (backend/eval/stss_eval).
 
-igm_eval is importable without installing it; Phoenix's client is imported
+stss_eval is importable without installing it; Phoenix's client is imported
 lazily by the runner and never needed here (fakes stand in for it).
 """
 

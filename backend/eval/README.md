@@ -13,11 +13,11 @@ On top of those traces, it provides:
 | User thumbs up/down on each turn | Phoenix trace annotation `user_feedback` (curator step 7, `phoenix_feedback.py`) |
 | Release regression gates | `make eval-experiment` (golden dataset → agents → evaluators) |
 | LLM-judged production turns | `make eval-annotate` (span annotations `helpfulness`, `groundedness`) |
-| Turn → trace deep links | `PhoenixTraceUrl` in `IgmRecentTurns`, `IgmTurnTimeline`, `IgmTurnEnvelope`; `phoenix_trace_url` on each rating row |
-| Stakeholder view | Azure workbook **IGM agent evals** (scores over releases, online scores, ratings) |
+| Turn → trace deep links | `PhoenixTraceUrl` in `StssRecentTurns`, `StssTurnTimeline`, `StssTurnEnvelope`; `phoenix_trace_url` on each rating row |
+| Stakeholder view | Azure workbook **STSS agent evals** (scores over releases, online scores, ratings) |
 
 ```
- agents ─spans─▶ igm_shared.eval_tracing ─(redacted, workflow only)─▶ Phoenix ◀─ igm-eval (datasets,
+ agents ─spans─▶ stss_shared.eval_tracing ─(redacted, workflow only)─▶ Phoenix ◀─ stss-eval (datasets,
    │                  │                                    OTLP /v1/traces ▲ ▲     experiments, judges)
    │                  └─(no content attributes)─▶ App Insights             │ │
    └─ ratings ─▶ feedback table ─▶ curator (step 6: trace ID, step 7) ─────┘ └─ people (Entra sign-in)
@@ -29,7 +29,7 @@ On top of those traces, it provides:
 How it is reached:
 
 ```
- people, igm-eval ─▶ Front Door + WAF ─▶ ca-<prefix>-phoenix-edge ─▶ ca-<prefix>-phoenix
+ people, stss-eval ─▶ Front Door + WAF ─▶ ca-<prefix>-phoenix-edge ─▶ ca-<prefix>-phoenix
                      (afd-<prefix>-      (nginx: X-Azure-FDID only)  (internal ingress; sidecar
                       phoenix)                                        entra-assertion; PostgreSQL
                                                                       psql-<prefix>-phoenix)
@@ -38,7 +38,7 @@ How it is reached:
 
 ## Data rules
 
-- **Redacted, always.** Every text goes through `igm_shared.redaction.redact()`,
+- **Redacted, always.** Every text goes through `stss_shared.redaction.redact()`,
   in two layers:
   - at the source (`eval_tracing.set_input/set_output/...`);
   - again in the exporter (`PhoenixSpanExporter`), which covers every string
@@ -144,8 +144,8 @@ the playground has no provider. Two deployments are open to Phoenix, and no othe
 **Fallback, in APIM** (Phoenix has none of its own): a call to `gpt-6-luna-eval`
 goes to `gpt-5-mini-eval` instead when `gpt-6-luna-eval` is killed (`engage model
 gpt-6-luna-eval`), or answers 429 or 5xx (one retry). Not when `gpt-5-mini-eval`
-is killed too. The response then has `X-IGM-Model-Fallback: gpt-5-mini-eval`,
-and App Insights a trace record (`igm-model-fallback`).
+is killed too. The response then has `X-STSS-Model-Fallback: gpt-5-mini-eval`,
+and App Insights a trace record (`stss-model-fallback`).
 
 **Default, per person:** Phoenix keeps the model choice in the browser, not on
 the server, so each person picks it once:
@@ -158,11 +158,11 @@ the server, so each person picks it once:
 
 GPT-5 and GPT-6 models reject a non-default `temperature`: leave it unset.
 
-## The runner: `igm-eval`
+## The runner: `stss-eval`
 
 Install it with `pip install -e backend/shared -e backend/eval` (`make install`
 does this). The `make eval-*` targets read the settings from terraform outputs;
-see `igm_eval/settings.py`.
+see `stss_eval/settings.py`.
 
 ```
  golden.jsonl ─▶ datasets.py ─(redacted)─▶ Phoenix dataset
@@ -174,25 +174,25 @@ see `igm_eval/settings.py`.
  online.py: recent root spans ─▶ judge.py ─▶ span annotations helpfulness, groundedness
 ```
 
-Settings (environment, `igm_eval/settings.py`):
+Settings (environment, `stss_eval/settings.py`):
 
 | Variable | Default | `make eval-*` sets it from |
 |---|---|---|
 | `PHOENIX_URL`, `PHOENIX_API_KEY` | required | `phoenix_url`; the Key Vault secret `phoenix-ingest-key` |
-| `PHOENIX_PROJECT_NAME` | `igm-agents` | `phoenix_project_name` |
+| `PHOENIX_PROJECT_NAME` | `stss-agents` | `phoenix_project_name` |
 | `APIM_BASE_URL` | required for experiments and judges | `apim_gateway_url` |
-| `AGENT_API_URL`, `AGENT_API_SCOPE` | `{APIM_BASE_URL}/supervisor`, `api://igm-pilot-agents/.default` | — |
+| `AGENT_API_URL`, `AGENT_API_SCOPE` | `{APIM_BASE_URL}/supervisor`, `api://stss-pilot-agents/.default` | — |
 | `JUDGE_DEPLOYMENT`, `AOAI_API_VERSION` | `gpt-5-mini-eval`, `2024-06-01` | `aoai_eval_deployment` |
 | `APP_INSIGHTS_CONNECTION_STRING` | none (no workbook report, a warning) | `app_insights_connection_string` |
 
-The CLI (`igm-eval`, or `python -m igm_eval`; exit 0 ok, 1 a gate failed, 2 a usage or
+The CLI (`stss-eval`, or `python -m stss_eval`; exit 0 ok, 1 a gate failed, 2 a usage or
 configuration error):
 
 ```
-igm-eval dataset upload PATH --name NAME [--append]
-igm-eval dataset from-feedback --name NAME [--days 7] [--rating down|up] [--limit 500] [--append]
-igm-eval experiment --dataset NAME [--label L] [--gate NAME=MIN ...] [--no-judge] [--no-report]
-igm-eval annotate [--hours 24] [--limit 100] [--dry-run] [--no-report]
+stss-eval dataset upload PATH --name NAME [--append]
+stss-eval dataset from-feedback --name NAME [--days 7] [--rating down|up] [--limit 500] [--append]
+stss-eval experiment --dataset NAME [--label L] [--gate NAME=MIN ...] [--no-judge] [--no-report]
+stss-eval annotate [--hours 24] [--limit 100] [--dry-run] [--no-report]
 ```
 
 | Command | What it does |
@@ -202,7 +202,7 @@ igm-eval annotate [--hours 24] [--limit 100] [--dry-run] [--no-report]
 | `make eval-experiment [EVAL_DATASET=golden LABEL=v1.4]` | Ask the deployed agents each question (through APIM, as you), read each turn's trace (route, retrieved context), evaluate, check gates; exit 1 if a gate fails |
 | `make eval-annotate [HOURS=24]` | LLM-judge recent completed turns and annotate them (skips turns already judged; `groundedness` only for turns with retrieved context) |
 
-Evaluators (`igm_eval/evaluators.py`), with their default gate (lowest acceptable
+Evaluators (`stss_eval/evaluators.py`), with their default gate (lowest acceptable
 mean score):
 
 | Evaluator | Kind | Gate |
@@ -241,9 +241,9 @@ The client demo (chatbot, Phoenix UI and workbook, including the feedback loop) 
 ## Files
 
 ```
-backend/shared/igm_shared/eval_tracing.py   span marking, redacting exporter, App Insights stripping
+backend/shared/stss_shared/eval_tracing.py   span marking, redacting exporter, App Insights stripping
 backend/audit_envelope/curator/phoenix_feedback.py   ratings → Phoenix annotations (curator step 7)
-backend/eval/igm_eval/                      the runner: cli, settings, datasets, agent (APIM client),
+backend/eval/stss_eval/                      the runner: cli, settings, datasets, agent (APIM client),
                                             experiment, evaluators, judge, online, phoenix_api,
                                             summary (gates, workbook records), redaction, tokens
 backend/eval/datasets/golden.jsonl          starter golden set (sample HR documents)

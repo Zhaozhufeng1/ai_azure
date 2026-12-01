@@ -1,10 +1,10 @@
-# IGM Pilot 1 — developer convenience targets
+# STSS Pilot 1 — developer convenience targets
 # Usage: make <target>
 
 SHELL := /bin/bash
-REGISTRY ?= crigmpilot.azurecr.io
+REGISTRY ?= crstsspilot.azurecr.io
 TAG ?= latest
-FRONTEND_STORAGE ?= stigmpilotweb
+FRONTEND_STORAGE ?= ststsspilotweb
 BACKEND := backend
 AGENTS := supervisor specialist_hr specialist_research
 # Terraform stage (make tf-plan STAGE=staging), all in infra/env/$(STAGE)/:
@@ -101,13 +101,13 @@ ingest_local: ## Create the documents index + load HR sample docs (settings from
 	python ingest_local.py --all
 
 .PHONY: doc-index
-# The definition is igm_shared.doc_index, shared by both ingestion paths
+# The definition is stss_shared.doc_index, shared by both ingestion paths
 # (backend/ingestion_local, backend/ingest_docs), so neither is needed here.
 doc-index: ## Create/update documents indexes (DOC_INDEX="a [b ...]", required; as your az login)
 	@test -n "$(strip $(DOC_INDEX))" || { echo 'DOC_INDEX not set (no default): make doc-index DOC_INDEX=<name>'; exit 2; }
 	cd $(BACKEND)/shared && \
 	SEARCH_ENDPOINT="$${SEARCH_ENDPOINT:-$$($(TF_OUT) search_endpoint 2>/dev/null)}" \
-	python -m igm_shared.doc_index $(DOC_INDEX)
+	python -m stss_shared.doc_index $(DOC_INDEX)
 
 # ---------------------------------------------------------------------------
 # Long-term memory job (backend/memory_job): a scheduled Container Apps job
@@ -140,9 +140,9 @@ SERVICES := \
 	hr:agents/specialist_hr/Dockerfile:agents/hr:hr \
 	research:agents/specialist_research/Dockerfile:agents/research:research \
 	mcp:mcp_server/Dockerfile:mcp-server:mcp
-ACR_NAME ?= crigmpilot
-RESOURCE_GROUP ?= rg-igm-architecture-design
-NAME_PREFIX ?= igmpilot
+ACR_NAME ?= crstsspilot
+RESOURCE_GROUP ?= rg-stss-architecture-design
+NAME_PREFIX ?= stsspilot
 # Turn-envelope curator (audit envelope): a scheduled Container Apps job, built
 # from its own folder (not backend/). Repository matches curator_image in
 # infra/modules/audit_envelope.
@@ -171,7 +171,7 @@ images: ## Build the service images and the curator, memory and kill-switch job 
 		-t "$(REGISTRY)/$(MEMORY_JOB_REPO):$(TAG)" $(BACKEND)
 	docker build --platform linux/amd64 -f "$(BACKEND)/$(KILL_SWITCH_JOB_DOCKERFILE)" \
 		-t "$(REGISTRY)/$(KILL_SWITCH_JOB_REPO):$(TAG)" $(BACKEND)
-	docker build -t igmpilot-frontend:$(TAG) frontend
+	docker build -t stsspilot-frontend:$(TAG) frontend
 
 .PHONY: push
 push: ## Push the locally built service, curator, memory and kill-switch job images to the registry
@@ -290,7 +290,7 @@ phoenix-ingest-key: ## Mint the agents' Phoenix system API key and store it in K
 	key="$$(curl -sSf -X POST "$$url/v1/system/api_keys" \
 		-H "Authorization: Bearer $$admin" \
 		-H "Content-Type: application/json" \
-		-d '{"data": {"name": "igm-agents-ingest", "description": "Agents and curator: make phoenix-ingest-key"}}' \
+		-d '{"data": {"name": "stss-agents-ingest", "description": "Agents and curator: make phoenix-ingest-key"}}' \
 		| python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["key"])')"; \
 	az keyvault secret set --vault-name "$$vault" -n phoenix-ingest-key \
 		--value "$$key" --content-type "Phoenix system API key" -o none; \
@@ -299,12 +299,12 @@ phoenix-ingest-key: ## Mint the agents' Phoenix system API key and store it in K
 .PHONY: eval-dataset
 eval-dataset: ## Upload EVAL_FILE (default the golden set) as Phoenix dataset EVAL_DATASET (APPEND=1 adds a version)
 	$(EVAL_ENV) \
-	python -m igm_eval dataset upload "$(EVAL_FILE)" --name "$(EVAL_DATASET)" $(if $(APPEND),--append)
+	python -m stss_eval dataset upload "$(EVAL_FILE)" --name "$(EVAL_DATASET)" $(if $(APPEND),--append)
 
 .PHONY: eval-feedback-dataset
 eval-feedback-dataset: ## Dataset EVAL_DATASET of the turns users rated down in the last DAYS (default 7)
 	$(EVAL_ENV) \
-	python -m igm_eval dataset from-feedback --name "$(EVAL_DATASET)" --days "$(or $(DAYS),7)" $(if $(APPEND),--append)
+	python -m stss_eval dataset from-feedback --name "$(EVAL_DATASET)" --days "$(or $(DAYS),7)" $(if $(APPEND),--append)
 
 .PHONY: eval-experiment
 # Asks the deployed agents (APIM /supervisor) as your az login user: you need
@@ -312,19 +312,19 @@ eval-feedback-dataset: ## Dataset EVAL_DATASET of the turns users rated down in 
 # the Agent role (people/app-roles.yaml, ingestion).
 eval-experiment: ## Run dataset EVAL_DATASET against the agents, judge it, check the gates (LABEL=release)
 	$(EVAL_ENV) \
-	python -m igm_eval experiment --dataset "$(EVAL_DATASET)" $(if $(LABEL),--label "$(LABEL)")
+	python -m stss_eval experiment --dataset "$(EVAL_DATASET)" $(if $(LABEL),--label "$(LABEL)")
 
 .PHONY: eval-annotate
 eval-annotate: ## LLM-judge the production turns of the last HOURS (default 24) and annotate them in Phoenix
 	$(EVAL_ENV) \
-	python -m igm_eval annotate --hours "$(or $(HOURS),24)"
+	python -m stss_eval annotate --hours "$(or $(HOURS),24)"
 
 # ---------------------------------------------------------------------------
 # Infra
 # ---------------------------------------------------------------------------
 .PHONY: kill-switch-status
 kill-switch-status: ## Show engaged kills (APIM named value; needs az login)
-	cd $(BACKEND)/kill_switch && python -m igm_kill_switch status
+	cd $(BACKEND)/kill_switch && python -m stss_kill_switch status
 
 .PHONY: tf-init
 tf-init: ## terraform init for STAGE against its remote state (env/<stage>/backend.hcl)

@@ -1,4 +1,4 @@
-# Team groups: igm-pilot-team-<key>. Their owners add and remove members
+# Team groups: stss-pilot-team-<key>. Their owners add and remove members
 # themselves (Azure portal or https://myaccount.microsoft.com/groups), with no
 # pull request. Put a team into a platform group by listing {team: <key>} in
 # that group's file, e.g. agent-users/hr.yaml. Owners: users {id, name}; the

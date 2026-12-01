@@ -15,7 +15,7 @@ import os
 from unittest.mock import patch
 
 import pytest
-from igm_shared.telemetry import add_span_attributes, get_tracer, setup_telemetry
+from stss_shared.telemetry import add_span_attributes, get_tracer, setup_telemetry
 from opentelemetry import trace
 
 
@@ -35,8 +35,8 @@ class TestSetupTelemetry:
     def test_sets_tracer_provider(self) -> None:
         """After setup, a tracer provider should be registered."""
         with (
-            patch("igm_shared.telemetry.FastAPIInstrumentor") as mock_fastapi,
-            patch("igm_shared.telemetry.HTTPXClientInstrumentor") as mock_httpx,
+            patch("stss_shared.telemetry.FastAPIInstrumentor") as mock_fastapi,
+            patch("stss_shared.telemetry.HTTPXClientInstrumentor") as mock_httpx,
         ):
             setup_telemetry(service_name="test-service")
 
@@ -56,17 +56,17 @@ class TestSetupTelemetry:
         ot._TRACER_PROVIDER_SET_ONCE._done = False
 
         with (
-            patch("igm_shared.telemetry.FastAPIInstrumentor"),
-            patch("igm_shared.telemetry.HTTPXClientInstrumentor"),
-            patch("igm_shared.telemetry.AzureMonitorTraceExporter"),
-            patch("igm_shared.telemetry.BatchSpanProcessor"),
+            patch("stss_shared.telemetry.FastAPIInstrumentor"),
+            patch("stss_shared.telemetry.HTTPXClientInstrumentor"),
+            patch("stss_shared.telemetry.AzureMonitorTraceExporter"),
+            patch("stss_shared.telemetry.BatchSpanProcessor"),
         ):
             setup_telemetry(service_name="supervisor", agent_type="supervisor")
 
         provider = trace.get_tracer_provider()
         resource = provider.resource
         assert resource.attributes["service.name"] == "supervisor"
-        assert resource.attributes["service.namespace"] == "igm-pilot"
+        assert resource.attributes["service.namespace"] == "stss-pilot"
         assert resource.attributes["agent.type"] == "supervisor"
 
     def test_with_connection_string(self) -> None:
@@ -74,18 +74,18 @@ class TestSetupTelemetry:
         cs = "InstrumentationKey=abc-123;IngestionEndpoint=https://example.com/"
         cred = object()
         with (
-            patch("igm_shared.telemetry.FastAPIInstrumentor"),
-            patch("igm_shared.telemetry.HTTPXClientInstrumentor"),
-            patch("igm_shared.telemetry.AzureMonitorTraceExporter") as trace_exporter,
-            patch("igm_shared.telemetry.AzureMonitorLogExporter") as log_exporter,
-            patch("igm_shared.telemetry.AzureMonitorMetricExporter") as metric_exporter,
-            patch("igm_shared.telemetry.BatchSpanProcessor") as span_processor,
-            patch("igm_shared.telemetry.BatchLogRecordProcessor"),
-            patch("igm_shared.telemetry.PeriodicExportingMetricReader"),
-            patch("igm_shared.telemetry.set_logger_provider") as set_logger_provider,
-            patch("igm_shared.telemetry.metrics.set_meter_provider") as set_meter_provider,
+            patch("stss_shared.telemetry.FastAPIInstrumentor"),
+            patch("stss_shared.telemetry.HTTPXClientInstrumentor"),
+            patch("stss_shared.telemetry.AzureMonitorTraceExporter") as trace_exporter,
+            patch("stss_shared.telemetry.AzureMonitorLogExporter") as log_exporter,
+            patch("stss_shared.telemetry.AzureMonitorMetricExporter") as metric_exporter,
+            patch("stss_shared.telemetry.BatchSpanProcessor") as span_processor,
+            patch("stss_shared.telemetry.BatchLogRecordProcessor"),
+            patch("stss_shared.telemetry.PeriodicExportingMetricReader"),
+            patch("stss_shared.telemetry.set_logger_provider") as set_logger_provider,
+            patch("stss_shared.telemetry.metrics.set_meter_provider") as set_meter_provider,
             patch(
-                "igm_shared.telemetry.LoggingHandler",
+                "stss_shared.telemetry.LoggingHandler",
                 side_effect=lambda **_: logging.NullHandler(),
             ),
         ):
@@ -103,18 +103,18 @@ class TestSetupTelemetry:
         """Without a credential, the exporters use DefaultAzureCredential (the managed identity)."""
         cs = "InstrumentationKey=abc-123;IngestionEndpoint=https://example.com/"
         with (
-            patch("igm_shared.telemetry.FastAPIInstrumentor"),
-            patch("igm_shared.telemetry.HTTPXClientInstrumentor"),
-            patch("igm_shared.telemetry.AzureMonitorTraceExporter") as trace_exporter,
-            patch("igm_shared.telemetry.AzureMonitorLogExporter"),
-            patch("igm_shared.telemetry.AzureMonitorMetricExporter"),
-            patch("igm_shared.telemetry.BatchSpanProcessor"),
-            patch("igm_shared.telemetry.BatchLogRecordProcessor"),
-            patch("igm_shared.telemetry.PeriodicExportingMetricReader"),
-            patch("igm_shared.telemetry.set_logger_provider"),
-            patch("igm_shared.telemetry.metrics.set_meter_provider"),
+            patch("stss_shared.telemetry.FastAPIInstrumentor"),
+            patch("stss_shared.telemetry.HTTPXClientInstrumentor"),
+            patch("stss_shared.telemetry.AzureMonitorTraceExporter") as trace_exporter,
+            patch("stss_shared.telemetry.AzureMonitorLogExporter"),
+            patch("stss_shared.telemetry.AzureMonitorMetricExporter"),
+            patch("stss_shared.telemetry.BatchSpanProcessor"),
+            patch("stss_shared.telemetry.BatchLogRecordProcessor"),
+            patch("stss_shared.telemetry.PeriodicExportingMetricReader"),
+            patch("stss_shared.telemetry.set_logger_provider"),
+            patch("stss_shared.telemetry.metrics.set_meter_provider"),
             patch(
-                "igm_shared.telemetry.LoggingHandler",
+                "stss_shared.telemetry.LoggingHandler",
                 side_effect=lambda **_: logging.NullHandler(),
             ),
             patch("azure.identity.DefaultAzureCredential") as default_credential,
@@ -137,8 +137,8 @@ class TestGetTracer:
 
     def test_returns_same_tracer_after_setup(self) -> None:
         with (
-            patch("igm_shared.telemetry.FastAPIInstrumentor"),
-            patch("igm_shared.telemetry.HTTPXClientInstrumentor"),
+            patch("stss_shared.telemetry.FastAPIInstrumentor"),
+            patch("stss_shared.telemetry.HTTPXClientInstrumentor"),
         ):
             setup_telemetry(service_name="my-service")
 
@@ -157,8 +157,8 @@ class TestAddSpanAttributes:
         ot._TRACER_PROVIDER_SET_ONCE._done = False
 
         with (
-            patch("igm_shared.telemetry.FastAPIInstrumentor"),
-            patch("igm_shared.telemetry.HTTPXClientInstrumentor"),
+            patch("stss_shared.telemetry.FastAPIInstrumentor"),
+            patch("stss_shared.telemetry.HTTPXClientInstrumentor"),
         ):
             setup_telemetry(service_name="test")
 

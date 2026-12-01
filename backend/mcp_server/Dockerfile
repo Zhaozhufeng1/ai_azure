@@ -1,5 +1,5 @@
 # Build context must be the backend/ directory:
-#   docker build -f mcp_server/Dockerfile -t ca-igmpilot-mcp backend/
+#   docker build -f mcp_server/Dockerfile -t ca-stsspilot-mcp backend/
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 PORT=8080

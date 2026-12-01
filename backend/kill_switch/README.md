@@ -1,6 +1,6 @@
 # Kill switch (Mode 1)
 
-Agent / Route / Model / Global containment for the IGM Pilot, as described in the SAE reference
+Agent / Route / Model / Global containment for the STSS Pilot, as described in the SAE reference
 architecture and `docs/SAE_AI_Incident_Containment_and_Kill_Switch_Design_Updated.docx`, scoped
 to the December deliverable (`docs/Proposed Kill Switch Agenda.docx`): **Mode 1 only**, with
 the agent, model and tool decisions of each step (choke points 1–3) enforced inline.
@@ -57,15 +57,15 @@ Control plane: where the state lives and who reads it.
 
 ```
  operator (az login)
- python -m igm_kill_switch engage agent hr --reason ... --incident INC...
+ python -m stss_kill_switch engage agent hr --reason ... --incident INC...
         │  1. ARM GET   namedValues/kill-switch-state     -> state + ETag
         │  2. ARM PATCH value (base64), If-Match: <ETag>   412 -> re-read, retry (3x)
         ▼
- ┌─ APIM apim-igmpilot: the Mode 1 inline policy enforcement point ───────────────────┐
+ ┌─ APIM apim-stsspilot: the Mode 1 inline policy enforcement point ───────────────────┐
  │ named value  kill-switch-state      base64 JSON {version, updated_at, kills[]},    │
  │                                     resolved in the policy on every request        │
  │ named value  kill-switch-agent-ids  "<MI client ID>=<agent_id>;..."                │
- │ fragment     igm-kill-switch        killed -> 503, X-IGM-Kill-Switch: engaged,     │
+ │ fragment     stss-kill-switch        killed -> 503, X-STSS-Kill-Switch: engaged,     │
  │                                     Retry-After: 300, trace "Kill switch blocked"  │
  │   included by /supervisor/*  global + agent supervisor, before validate-jwt        │
  │               /openai/*      global + model (from the path) before validate-jwt,   │
@@ -82,7 +82,7 @@ Control plane: where the state lives and who reads it.
  └─────────────────────────────────────────┬──────────────────────────────────────────┘
                                            │ polled at most once per 5 s per replica, with
                                            │ its managed identity token for
-                                           │ api://igm-pilot-agents/.default
+                                           │ api://stss-pilot-agents/.default
        ┌───────────────────────┬───────────┴───────────┬───────────────────────┐
        ▼                       ▼                       ▼                       ▼
   supervisor              hr specialist           research specialist     MCP server
@@ -100,11 +100,11 @@ Control plane: where the state lives and who reads it.
 ```
 
 The bottom row is the app roles each managed identity holds on the agents app
-(`api://igm-pilot-agents`, `infra/modules/identity`). Every agent and MCP hold `KillSwitch.Read`
+(`api://stss-pilot-agents`, `infra/modules/identity`). Every agent and MCP hold `KillSwitch.Read`
 (not optional: they fail closed without the state); an agent holds `Agent` only if its `calls`
 in `infra/agents.yaml` list `openai` (all three do). The agents app does not require assignment
 (Entra ID Free), so anyone in the tenant can get a token for it; the governance API's platform
-access gate (`igm-platform-access`) is what admits a managed identity, and only with an app role
+access gate (`stss-platform-access`) is what admits a managed identity, and only with an app role
 other than `User`. `Agent` also opens `/openai`; `KillSwitch.Read` does not.
 
 Data plane: one user request and every point that can refuse it (`[point]`, then what it checks).
@@ -149,7 +149,7 @@ Data plane: one user request and every point that can refuse it (`[point]`, then
 ```
 
 A global kill matches at every point. Each in-process check is a call to
-`igm_kill_switch.enforce()` / `enforce_http()` against the replica's cached state. The APIM
+`stss_kill_switch.enforce()` / `enforce_http()` against the replica's cached state. The APIM
 points read the named value on every request, so they apply a change before the services do
 (up to `KILL_SWITCH_REFRESH_SECONDS` later).
 
@@ -171,7 +171,7 @@ points read the named value on every request, so they apply a change before the 
 
 ## State document
 
-One small JSON document ([`state.py`](igm_kill_switch/state.py)), stored base64-encoded in the
+One small JSON document ([`state.py`](stss_kill_switch/state.py)), stored base64-encoded in the
 named value (base64 avoids XML escaping in the policy):
 
 ```json
@@ -201,7 +201,7 @@ change that would exceed it ("Release kills or shorten reasons").
 
 ## Refresh, staleness and fail modes
 
-[`enforcer.py`](igm_kill_switch/enforcer.py) keeps one `KillSwitch` per process
+[`enforcer.py`](stss_kill_switch/enforcer.py) keeps one `KillSwitch` per process
 (`get_kill_switch()`):
 
 | Situation | Behaviour |
@@ -225,7 +225,7 @@ State URLs can also be `file:///path` (local dev and drills; a missing file is t
 | `route` | `<source>:<target>` | One path. Delegation: `supervisor:hr`. Tool: `hr:ai_search`. Either side may be `*`: `*:web_search` stops the tool for every caller, and `supervisor:*` stops all delegation. `*:supervisor` stops the supervisor's inbox worker (queued user requests; the worker checks `gateway:supervisor`) but not the POST. `*:mcp` stops every call to the MCP server at APIM `/mcp`. The APIM outbound facades also check `*:<facade>` (`content-safety`, `keyvault`, `tables`, `feedback-blob`, `blob`, `search`, `foundry`, `mcp`), but the CLI accepts only `*:mcp` of those (see [Limitations](#limitations-and-open-items)). `*:*` is refused; use `global`. |
 | `model` | deployment: `gpt-6-luna`, `gpt-5-mini`, `gpt-6-luna-eval`, `gpt-5-mini-eval`, `text-embedding-3-small`, `gpt-4.1-mini` | Every call to that model, by any agent. The agents' chat calls fall back from `gpt-6-luna` to `gpt-5-mini` (the manifest's `fallback`, in `AoaiClient.chat`), and Phoenix's from `gpt-6-luna-eval` to `gpt-5-mini-eval` (in APIM's `aoai` policy); the other models have no fallback (`fallback: null`). |
 
-Matching rules are in [`igm_kill_switch/state.py`](igm_kill_switch/state.py)
+Matching rules are in [`stss_kill_switch/state.py`](stss_kill_switch/state.py)
 (`KillState.find`): global first, then agent and model by equality; a killed route `s:t`
 covers a call on `S:T` when `s` is `*` or `S`, and `t` is `*` or `T`. A call whose source is
 unknown is checked as `*:<target>`, so only kills with source `*` cover it. APIM uses the same
@@ -241,10 +241,10 @@ listed agent or tool (or `*`).
 
 | Point | Where | Checks | When killed |
 | --- | --- | --- | --- |
-| `apim.agent_facade` | APIM `/supervisor/*` ([`agent.xml`](../../infra/modules/apim/policies/agent.xml)), before JWT validation (`ksAgent=supervisor`): the POST and every poll `GET /a2a/tasks/{id}` | global, agent `supervisor` | 503, `X-IGM-Kill-Switch: engaged`, `Retry-After: 300`, body `{"error": "Service disabled", "requestId": "..."}` |
+| `apim.agent_facade` | APIM `/supervisor/*` ([`agent.xml`](../../infra/modules/apim/policies/agent.xml)), before JWT validation (`ksAgent=supervisor`): the POST and every poll `GET /a2a/tasks/{id}` | global, agent `supervisor` | 503, `X-STSS-Kill-Switch: engaged`, `Retry-After: 300`, body `{"error": "Service disabled", "requestId": "..."}` |
 | `apim.aoai` | APIM `/openai/*` ([`aoai.xml`](../../infra/modules/apim/policies/aoai.xml)): before JWT (global, model from `/deployments/<name>/`) and again after it and the `Agent` role check (calling agent: the token's `azp`/`appid` looked up in `kill-switch-agent-ids`) | global, model, agent | 503, same headers and body |
 | `apim.outbound` | APIM outbound facades `/content-safety`, `/keyvault`, `/tables`, `/feedback-blob`, `/blob`, `/search`, `/foundry`, `/mcp` ([`passthrough.xml`](../../infra/modules/apim/policies/passthrough.xml), one API per facade in [`infra/apim_outbound.tf`](../../infra/apim_outbound.tf)): before JWT validation (global, route `*:<facade>`) and again after it and the caller allow-list (calling agent from `azp`/`appid`; the route is checked again too) | global, route `*:<facade>`, agent | 503, same headers and body as `apim.agent_facade`; the calling service gets an HTTP error from that backend (see below) |
-| `a2a_tasks` | `agent_app` `POST /a2a/tasks` (the supervisor only, `accept_tasks=True`), after the gateway token, user token and rate limit checks, inside the conversation turn, before input moderation and queuing | global, agent (this) | 503 `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}`, `X-IGM-Kill-Switch`, `Retry-After: 300`, `X-Turn-Id`; nothing is queued; turn outcome `killed` |
+| `a2a_tasks` | `agent_app` `POST /a2a/tasks` (the supervisor only, `accept_tasks=True`), after the gateway token, user token and rate limit checks, inside the conversation turn, before input moderation and queuing | global, agent (this) | 503 `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}`, `X-STSS-Kill-Switch`, `Retry-After: 300`, `X-Turn-Id`; nothing is queued; turn outcome `killed` |
 | `fan_out` | `WorkflowOrchestrator.fan_out`, per target, after the delegation policy, before publishing | agent (target), route `supervisor:<target>` | target reported as an error ("Disabled by kill switch (agent:hr, incident ...)"); nothing is published for it |
 | `general` | Supervisor `_answer_general`, after routing to `general`, before its LLM call (point `supervisor.general`) | agent (this), route `supervisor:general` | "I can't answer general questions right now. I can still help with HR policy and research questions." (a `completed` task, no LLM call); HR and research questions are unaffected |
 | `agent_worker` | `AgentWorker._process`, after the stale check, before authorization, in every worker: the specialists' and the supervisor's `InboxWorker` (subscription `supervisor-inbox`). Each worker has an explicit agent name (`AgentWorker(..., agent=...)`; the inbox worker is `supervisor`, not its subscription name), used for the kill switch, its task token key and the delegation check | agent (this), route `<task.source>:<this>` (`gateway:supervisor` for the inbox) | Specialist: error reply with outcome `killed`, message completed (not dead-lettered), `agent.tasks` outcome `killed`, span attribute `kill_switch.blocked`. Inbox worker: the task is stored `failed` with "This assistant is temporarily unavailable. Please try again later." (`KILLED_MESSAGE`), turn outcome `killed`; the handler is not run |
@@ -322,10 +322,10 @@ what the turn's [audit envelope](../audit_envelope/README.md) records:
 
 ## Agent manifest
 
-[`igm_kill_switch/data/agent_manifest.json`](igm_kill_switch/data/agent_manifest.json) is the
+[`stss_kill_switch/data/agent_manifest.json`](stss_kill_switch/data/agent_manifest.json) is the
 inventory the kill switch governs. Its JSON Schema
-([`agent_manifest.schema.json`](igm_kill_switch/data/agent_manifest.schema.json)) is generated
-from the Pydantic models in [`manifest.py`](igm_kill_switch/manifest.py). Each agent records:
+([`agent_manifest.schema.json`](stss_kill_switch/data/agent_manifest.schema.json)) is generated
+from the Pydantic models in [`manifest.py`](stss_kill_switch/manifest.py). Each agent records:
 
 `agent_id`, `display_name`, `description`, `owner`, `runtime`, `identity`, `sensitivity_tier`
 (Public / Internal / Confidential / Restricted), `gateway_mode` (`mode1` / `mode2`),
@@ -341,11 +341,11 @@ Current inventory:
 
 | Agent | Runtime | Identity | Tier | Models | Routes | Continuity when killed |
 | --- | --- | --- | --- | --- | --- | --- |
-| `supervisor` | `ca-igmpilot-supervisor` | `id-igmpilot-supervisor` | Confidential | `gpt-6-luna`, `gpt-5-mini` (fallback) | `supervisor:hr`, `supervisor:research`, `supervisor:general` (direct) | Users get 503; HR questions go to the HR service desk |
-| `hr` | `ca-igmpilot-hr` | `id-igmpilot-hr` | Confidential | `gpt-6-luna`, `gpt-5-mini` (fallback) | `hr:ai_search` | Supervisor answers from research only |
-| `research` | `ca-igmpilot-research` | `id-igmpilot-research` | Internal | `gpt-6-luna`, `gpt-5-mini` (fallback) | `research:web_search` | Supervisor answers from HR only |
-| `mcp` | `ca-igmpilot-mcp` | `id-igmpilot-mcp` | Restricted | `gpt-4.1-mini` (web search agent) | none | Specialists cannot ground answers |
-| `phoenix` | `ca-igmpilot-phoenix` | `id-igmpilot-phoenix` | Internal | `gpt-6-luna-eval` (falls back to `gpt-5-mini-eval`) | none | Phoenix's playground, assistant and LLM evaluators fail; traces and ratings keep working. Checked at `apim.aoai` only |
+| `supervisor` | `ca-stsspilot-supervisor` | `id-stsspilot-supervisor` | Confidential | `gpt-6-luna`, `gpt-5-mini` (fallback) | `supervisor:hr`, `supervisor:research`, `supervisor:general` (direct) | Users get 503; HR questions go to the HR service desk |
+| `hr` | `ca-stsspilot-hr` | `id-stsspilot-hr` | Confidential | `gpt-6-luna`, `gpt-5-mini` (fallback) | `hr:ai_search` | Supervisor answers from research only |
+| `research` | `ca-stsspilot-research` | `id-stsspilot-research` | Internal | `gpt-6-luna`, `gpt-5-mini` (fallback) | `research:web_search` | Supervisor answers from HR only |
+| `mcp` | `ca-stsspilot-mcp` | `id-stsspilot-mcp` | Restricted | `gpt-4.1-mini` (web search agent) | none | Specialists cannot ground answers |
+| `phoenix` | `ca-stsspilot-phoenix` | `id-stsspilot-phoenix` | Internal | `gpt-6-luna-eval` (falls back to `gpt-5-mini-eval`) | none | Phoenix's playground, assistant and LLM evaluators fail; traces and ratings keep working. Checked at `apim.aoai` only |
 
 | Model | Kind | Used by | Checked at |
 | --- | --- | --- | --- |
@@ -387,15 +387,15 @@ which the facade policy refuses with the kill switch 503 before checking any tok
 
 Tests keep the manifest in step with the code: MCP tool names, delegation targets and default
 deployments, and the schema file (regenerate it with
-`python -m igm_kill_switch manifest --schema > igm_kill_switch/data/agent_manifest.schema.json`
+`python -m stss_kill_switch manifest --schema > stss_kill_switch/data/agent_manifest.schema.json`
 from this directory). `owner` is `TBD` everywhere; fill it in.
 
 ## Where it is wired in
 
-The checks are calls into `igm_kill_switch` from shared code (see
+The checks are calls into `stss_kill_switch` from shared code (see
 [Enforcement points](#enforcement-points)):
 
-- **Python**: `igm_shared` (`agent_app`, `message_bus`, `task_intake`, `aoai_client`,
+- **Python**: `stss_shared` (`agent_app`, `message_bus`, `task_intake`, `aoai_client`,
   `mcp_client`), the MCP server and its `web_search` tool. With the Unified Audit Envelope
   (`backend/audit_envelope/`), the `a2a_tasks` check runs inside the conversation turn and the
   inbox worker's refusals close the deferred turn, both with outcome `killed`.
@@ -403,13 +403,13 @@ The checks are calls into `igm_kill_switch` from shared code (see
   URL, `sentinel_workspace_id` from `monitoring`, `agent_catalog` from `infra/agents.yaml` for
   `GET /governance/agents`, the platform access fragment, and `agent_client_ids`: the three agent
   identities plus `mcp`, and `phoenix` when Phoenix's LLM is on, which become
-  `kill-switch-agent-ids`); the `igm-kill-switch` fragment
+  `kill-switch-agent-ids`); the `stss-kill-switch` fragment
   is included by `infra/modules/apim/policies/agent.xml` (once), `aoai.xml` (twice) and
   `passthrough.xml` (twice, rendered for each of the eight outbound facades by
   `infra/apim_outbound.tf` with `route` = the facade path and `kill_switch_fragment` =
   `module.kill_switch.fragment_name`); `container_apps` sets `KILL_SWITCH_STATE_URL`
-  (`https://apim-igmpilot.azure-api.net/governance/kill-switch`), `KILL_SWITCH_TOKEN_SCOPE`
-  (`api://igm-pilot-agents/.default`) and `AGENT_ROLE` on all four apps, and the first two on
+  (`https://apim-stsspilot.azure-api.net/governance/kill-switch`), `KILL_SWITCH_TOKEN_SCOPE`
+  (`api://stss-pilot-agents/.default`) and `AGENT_ROLE` on all four apps, and the first two on
   the memory job (`infra/modules/container_apps`) and the doc-ingest Function
   (`infra/modules/doc_ingest`); `identity` defines the `KillSwitch.Read` app role on the agents
   app and assigns it to every agent, the MCP identity and the kill-switch job
@@ -422,11 +422,11 @@ The checks are calls into `igm_kill_switch` from shared code (see
   it; `.env.example` lists the settings;
   `make kill-switch-status` runs `status`; `./scripts/test.sh phase7` runs the tests.
 
-The package must be installed wherever `igm_shared` is: `make install` (or
+The package must be installed wherever `stss_shared` is: `make install` (or
 `pip install -e backend/kill_switch`) locally; the Dockerfiles in the images. It depends on
-`fastapi`, `httpx`, `pydantic` and `azure-identity`, and imports `igm_shared` lazily (for
-`azure_token` and `security_event`). Installing it also adds an `igm-kill-switch` console
-script, equivalent to `python -m igm_kill_switch`.
+`fastapi`, `httpx`, `pydantic` and `azure-identity`, and imports `stss_shared` lazily (for
+`azure_token` and `security_event`). Installing it also adds an `stss-kill-switch` console
+script, equivalent to `python -m stss_kill_switch`.
 
 ## Deploy
 
@@ -438,7 +438,7 @@ API that Terraform creates, and fail closed (503 on everything) until they can.
    `dev`; `--init` for a new module, log in `infra/tf-apply.log`). The `module "kill_switch"`
    block creates:
    - the two named values (`kill-switch-state`, `kill-switch-agent-ids`);
-   - the `igm-kill-switch` policy fragment;
+   - the `stss-kill-switch` policy fragment;
    - the governance API (`/governance`, operations `GET /kill-switch` and `GET /agents`, no
      subscription key) and its release;
    - three Sentinel scheduled rules and the saved search *Kill switch activity*.
@@ -464,27 +464,27 @@ API that Terraform creates, and fail closed (503 on everything) until they can.
 
 The CLI runs as the signed-in operator (`az login`; it uses `DefaultAzureCredential`). Every
 command except `manifest` reads the named value through ARM, so it needs read access to
-`apim-igmpilot`; writing the state needs **API Management Service Contributor** on it.
-`verify` reads the governance endpoint with an Azure CLI token for `api://igm-pilot-agents`
+`apim-stsspilot`; writing the state needs **API Management Service Contributor** on it.
+`verify` reads the governance endpoint with an Azure CLI token for `api://stss-pilot-agents`
 (the Azure CLI is pre-authorized on the agents API). APIM's platform access gate admits the
 signed-in user only if they are in an agent user group or an environment group (else 403).
 
 ```bash
 cd backend/kill_switch            # or anywhere, once the package is installed
-python -m igm_kill_switch status   # = make kill-switch-status
-python -m igm_kill_switch engage agent hr --reason "HR answers leaking restricted docs" \
+python -m stss_kill_switch status   # = make kill-switch-status
+python -m stss_kill_switch engage agent hr --reason "HR answers leaking restricted docs" \
     --incident INC0012345 --verify
-python -m igm_kill_switch engage route '*:web_search' --reason "Bing grounding returning injected content" \
+python -m stss_kill_switch engage route '*:web_search' --reason "Bing grounding returning injected content" \
     --incident INC0012346
-python -m igm_kill_switch engage model gpt-6-luna --reason "groundedness below threshold" --incident INC0012347
-python -m igm_kill_switch engage global '*' --confirm-global --reason "AI control plane compromise" \
+python -m stss_kill_switch engage model gpt-6-luna --reason "groundedness below threshold" --incident INC0012347
+python -m stss_kill_switch engage global '*' --confirm-global --reason "AI control plane compromise" \
     --incident INC0012348 --verify
-python -m igm_kill_switch release agent hr --verify
-python -m igm_kill_switch release-all
-python -m igm_kill_switch verify                         # every engaged kill
-python -m igm_kill_switch verify agent hr --released     # one scope, expected open
-python -m igm_kill_switch manifest                       # the inventory
-python -m igm_kill_switch manifest --schema              # its JSON Schema
+python -m stss_kill_switch release agent hr --verify
+python -m stss_kill_switch release-all
+python -m stss_kill_switch verify                         # every engaged kill
+python -m stss_kill_switch verify agent hr --released     # one scope, expected open
+python -m stss_kill_switch manifest                       # the inventory
+python -m stss_kill_switch manifest --schema              # its JSON Schema
 ```
 
 | Command | Arguments and flags |
@@ -502,10 +502,10 @@ Global options go **before** the command:
 | --- | --- | --- |
 | `--file PATH` | none | Local state file instead of the APIM named value (no Azure calls, no probes). |
 | `--subscription-id` | `$AZURE_SUBSCRIPTION_ID`, else `az account show` | Subscription of the APIM instance. |
-| `--resource-group` | `$RESOURCE_GROUP`, else `rg-igm-architecture-design` | |
-| `--apim-name` | `$APIM_NAME`, else `apim-igmpilot` | |
+| `--resource-group` | `$RESOURCE_GROUP`, else `rg-stss-architecture-design` | |
+| `--apim-name` | `$APIM_NAME`, else `apim-stsspilot` | |
 | `--gateway-url` | `$APIM_BASE_URL`, else `https://<apim-name>.azure-api.net` | Governance endpoint and probes. |
-| `--token-scope` | `$KILL_SWITCH_TOKEN_SCOPE`, else `api://igm-pilot-agents/.default` | Token for `GET /governance/kill-switch`. |
+| `--token-scope` | `$KILL_SWITCH_TOKEN_SCOPE`, else `api://stss-pilot-agents/.default` | Token for `GET /governance/kill-switch`. |
 | `--manifest PATH` | the packaged manifest | |
 
 Writes are optimistic: the CLI reads the named value and its ETag, applies the change and
@@ -516,7 +516,7 @@ up to 3 times. ARM may answer 202; the CLI follows the long-running operation fo
 - **`propagation_seconds`**: how long until the governance endpoint served the new version
   (polled every 2 s, up to `--timeout`).
 - **`apim`**: unauthenticated probes. A killed scope answers 503 with
-  `X-IGM-Kill-Switch: engaged` (the fragment runs before `validate-jwt`); an open one answers
+  `X-STSS-Kill-Switch: engaged` (the fragment runs before `validate-jwt`); an open one answers
   401. Probes exist for global (`GET /supervisor/healthz` and a chat completion on the first
   APIM-gated model), agent `supervisor`, and models with `apim.aoai` in the manifest. Other
   scopes are enforced only inside the services, and `apim` says so.
@@ -543,10 +543,10 @@ Local, without Azure:
 
 ```bash
 export KILL_SWITCH_STATE_URL=file:///tmp/kill-switch.json AGENT_ROLE=hr
-python -m igm_kill_switch --file /tmp/kill-switch.json engage agent hr --reason drill
+python -m stss_kill_switch --file /tmp/kill-switch.json engage agent hr --reason drill
 # start a service (uvicorn ...) or run the choke point tests:
 python -m pytest backend/tests/kill_switch/test_choke_points.py -v
-python -m igm_kill_switch --file /tmp/kill-switch.json release-all
+python -m stss_kill_switch --file /tmp/kill-switch.json release-all
 ```
 
 With `--file`, `verify` only waits for the file to show the version (no APIM probes).
@@ -581,12 +581,12 @@ Sentinel can engage a kill without a person, for the analytics rules mapped to o
 analytics rule ─► incident ─► automation rule ─► playbook la-<prefix>-kill-switch (Logic App)
    ─► approval email to the approvers (Approve / Reject, 15 min; no answer = nothing engaged)
    ─► Container Apps job caj-<prefix>-kill-switch:
-        python -m igm_kill_switch engage <scope> <target> --reason "auto: Sentinel <title>"
+        python -m stss_kill_switch engage <scope> <target> --reason "auto: Sentinel <title>"
             --incident SENTINEL-<n> --verify
    ─► kill-switch-state (new version) ─► every service
 ```
 
-- **Mapped rules.** Only *IGM: Web egress blocked across users (automatic containment)*
+- **Mapped rules.** Only *STSS: Web egress blocked across users (automatic containment)*
   (High): at least `kill_switch_auto_web_egress_min_blocks` (5) `outbound_blocked` events from
   at least `kill_switch_auto_web_egress_min_users` (2) users in 15 minutes →
   `route *:web_search`. The per-user rules in `modules/monitoring` are not mapped: a kill
@@ -611,10 +611,10 @@ analytics rule ─► incident ─► automation rule ─► playbook la-<prefix
   arguments (through ARM, with its managed identity), waits for the result and comments on the
   incident (approval decision and approver, kill, execution, status, the release command). A
   run that does not end in a confirmed kill, other than a rejection, fails, which raises
-  *IGM: Automatic containment failed* (High). An incident from an unmapped rule only gets a
+  *STSS: Automatic containment failed* (High). An incident from an unmapped rule only gets a
   comment.
 - **The job** runs this CLI in automation mode (`KILL_SWITCH_AUTOMATION_ALLOWED`, set only on the
-  job; [`automation.py`](igm_kill_switch/automation.py)), whatever the playbook asks:
+  job; [`automation.py`](stss_kill_switch/automation.py)), whatever the playbook asks:
 
   | Guardrail | Behaviour |
   | --- | --- |
@@ -668,9 +668,9 @@ or a money amount of 1,000 or more instead of a term:
    approvers receive the approval email.
 3. Approve. Expect: incident comment "Automatic containment: kill `route *:web_search`.
    Approval: Approve by … Succeeded"; `make kill-switch-status` shows the kill with `reason`
-   `auto: Sentinel … (approved by …)` and `engaged_by` `automation (…)`; *IGM: Kill switch
+   `auto: Sentinel … (approved by …)` and `engaged_by` `automation (…)`; *STSS: Kill switch
    engaged* fires; research answers mention web search is unavailable.
-4. Release by hand: `python -m igm_kill_switch release route '*:web_search' --verify`.
+4. Release by hand: `python -m stss_kill_switch release route '*:web_search' --verify`.
 5. Approval checks: repeat and **Reject** (comment "Approval: Reject", no kill, no alert); repeat
    and **do not answer** (after 15 minutes: comment "Approval: NoAnswer", no kill,
    *Automatic containment failed* fires).
@@ -684,7 +684,7 @@ or a money amount of 1,000 or more instead of a term:
 
 ## Telemetry and detection
 
-Security events go through `igm_shared.telemetry.security_event()` to `AppTraces` with
+Security events go through `stss_shared.telemetry.security_event()` to `AppTraces` with
 `event_category = security` (plus the `security.events` counter in `AppMetrics`). Every
 event also carries `reason` (the message), `agent` (the service name), `caller_oid` and
 `client_ip`:
@@ -696,24 +696,24 @@ event also carries `reason` (the message), `agent` (the service name), `caller_o
 
 Inside a conversation turn, both events are also stamped with `turn_id` and `conversation_id`,
 including across the Service Bus hop, so they appear in the turn's audit envelope
-(`SecurityEvents`) and in `IgmTurnTimeline`.
+(`SecurityEvents`) and in `StssTurnTimeline`.
 
-APIM writes a trace (`source igm-kill-switch`, severity error, message `Kill switch blocked
+APIM writes a trace (`source stss-kill-switch`, severity error, message `Kill switch blocked
 <method> <path>: <scope>`, metadata `kill_switch_scope`) for every call it refuses. The
 specialist metric `agent.tasks` gains the outcome `killed` (recorded by every `AgentWorker`, so
 also by the supervisor's inbox worker, with agent `supervisor`). Note that the existing "specialist
 failures" alert counts it.
 
 Sentinel scheduled rules (in [`infra/modules/kill_switch/main.tf`](../../infra/modules/kill_switch/main.tf),
-on `AppTraces` from roles `igm-pilot.*`, alert when the query returns any row):
+on `AppTraces` from roles `stss-pilot.*`, alert when the query returns any row):
 
 | Rule | Severity | Runs every / looks back | Fires when |
 | --- | --- | --- | --- |
-| **IGM: Kill switch engaged** | High | 5 min / 10 min | A `kill_switch_state_changed` with kills: one row per version, kills and incidents, with the replicas that acknowledged it. Check it against an approved containment action. |
-| **IGM: Kill switch failing closed (state unavailable)** | Medium | 5 min / 10 min | A `kill_switch_blocked` whose `kill_reason` contains "unavailable": a service cannot read the state and refuses all work. |
-| **IGM: Calls blocked by the kill switch** | Low | 15 min / 15 min | 10 or more `kill_switch_blocked` for one scope and agent: sustained traffic to a killed scope. |
+| **STSS: Kill switch engaged** | High | 5 min / 10 min | A `kill_switch_state_changed` with kills: one row per version, kills and incidents, with the replicas that acknowledged it. Check it against an approved containment action. |
+| **STSS: Kill switch failing closed (state unavailable)** | Medium | 5 min / 10 min | A `kill_switch_blocked` whose `kill_reason` contains "unavailable": a service cannot read the state and refuses all work. |
+| **STSS: Calls blocked by the kill switch** | Low | 15 min / 15 min | 10 or more `kill_switch_blocked` for one scope and agent: sustained traffic to a killed scope. |
 
-Saved search *Kill switch activity* (category *IGM Pilot*): the in-app events and APIM's
+Saved search *Kill switch activity* (category *STSS Pilot*): the in-app events and APIM's
 `Kill switch blocked` traces in one time-ordered list.
 
 ## Configuration
@@ -721,7 +721,7 @@ Saved search *Kill switch activity* (category *IGM Pilot*): the in-app events an
 | Variable | Default | Meaning | Azure |
 | --- | --- | --- | --- |
 | `KILL_SWITCH_STATE_URL` | empty (disabled) | `https://<apim>/governance/kill-switch`, or `file:///path` | all four apps, the memory job, the doc-ingest Function |
-| `KILL_SWITCH_TOKEN_SCOPE` | empty | Managed identity token scope for the governance API | `api://igm-pilot-agents/.default` |
+| `KILL_SWITCH_TOKEN_SCOPE` | empty | Managed identity token scope for the governance API | `api://stss-pilot-agents/.default` |
 | `KILL_SWITCH_REFRESH_SECONDS` | `5` | State cache per replica | — |
 | `KILL_SWITCH_MAX_STALE_SECONDS` | `60` | Last good state kept while reads fail; then fail closed | — |
 | `KILL_SWITCH_FAIL_MODE` | `closed` | `open` keeps serving when the state is unreadable (dev only) | — |
@@ -741,7 +741,7 @@ Terraform variables for automatic containment (`infra/variables.tf`; set per sta
 | `kill_switch_auto_web_egress_min_blocks` | `5` | Blocked web queries in 15 minutes for the detection rule to fire |
 | `kill_switch_auto_web_egress_min_users` | `2` | Distinct users among them |
 | `kill_switch_auto_max_per_hour` | `3` | `KILL_SWITCH_AUTOMATION_MAX_PER_HOUR` on the job |
-| `kill_switch_job_image` | `crigmpilot.azurecr.io/jobs/kill-switch:latest` | The job's image (`backend/kill_switch/Dockerfile`) |
+| `kill_switch_job_image` | `crstsspilot.azurecr.io/jobs/kill-switch:latest` | The job's image (`backend/kill_switch/Dockerfile`) |
 
 The CLI reads `AZURE_SUBSCRIPTION_ID`, `RESOURCE_GROUP`, `APIM_NAME`, `APIM_BASE_URL` and
 `KILL_SWITCH_TOKEN_SCOPE` as defaults for its options (see [Operating it](#operating-it)).
@@ -757,18 +757,18 @@ APIM named values:
 
 | Path | What it is |
 | --- | --- |
-| [`igm_kill_switch/state.py`](igm_kill_switch/state.py) | Kill and state model, matching rules, base64 encoding (named value limit is 4096 characters). |
-| [`igm_kill_switch/manifest.py`](igm_kill_switch/manifest.py), [`data/`](igm_kill_switch/data) | Agent manifest models, the manifest and its schema. |
-| [`igm_kill_switch/enforcer.py`](igm_kill_switch/enforcer.py) | Polls the state, caches it and fails closed; logs `kill_switch_state_changed`. |
-| [`igm_kill_switch/guards.py`](igm_kill_switch/guards.py) | `enforce` / `enforce_http` for the choke points; logs `kill_switch_blocked`. |
-| [`igm_kill_switch/controller.py`](igm_kill_switch/controller.py) | APIM named value and file stores (ETag concurrency), engage / release, verification probes. |
-| [`igm_kill_switch/cli.py`](igm_kill_switch/cli.py), [`__main__.py`](igm_kill_switch/__main__.py) | `python -m igm_kill_switch` (and the `igm-kill-switch` script). |
-| [`igm_kill_switch/automation.py`](igm_kill_switch/automation.py) | Automation mode's guardrails (allowlist, never global or supervisor, never releases, idempotent, rate limit). |
+| [`stss_kill_switch/state.py`](stss_kill_switch/state.py) | Kill and state model, matching rules, base64 encoding (named value limit is 4096 characters). |
+| [`stss_kill_switch/manifest.py`](stss_kill_switch/manifest.py), [`data/`](stss_kill_switch/data) | Agent manifest models, the manifest and its schema. |
+| [`stss_kill_switch/enforcer.py`](stss_kill_switch/enforcer.py) | Polls the state, caches it and fails closed; logs `kill_switch_state_changed`. |
+| [`stss_kill_switch/guards.py`](stss_kill_switch/guards.py) | `enforce` / `enforce_http` for the choke points; logs `kill_switch_blocked`. |
+| [`stss_kill_switch/controller.py`](stss_kill_switch/controller.py) | APIM named value and file stores (ETag concurrency), engage / release, verification probes. |
+| [`stss_kill_switch/cli.py`](stss_kill_switch/cli.py), [`__main__.py`](stss_kill_switch/__main__.py) | `python -m stss_kill_switch` (and the `stss-kill-switch` script). |
+| [`stss_kill_switch/automation.py`](stss_kill_switch/automation.py) | Automation mode's guardrails (allowlist, never global or supervisor, never releases, idempotent, rate limit). |
 | [`Dockerfile`](Dockerfile) | CLI-only image for the automatic containment job (`jobs/kill-switch`). |
-| [`pyproject.toml`](pyproject.toml) | Package `igm-kill-switch` 0.1.0, Python 3.11+, ships `data/*.json`. |
+| [`pyproject.toml`](pyproject.toml) | Package `stss-kill-switch` 0.1.0, Python 3.11+, ships `data/*.json`. |
 | [`infra/modules/kill_switch/`](../../infra/modules/kill_switch) | Terraform module (outside this directory): named values, policy fragment, governance API, Sentinel rules, saved search. |
 | [`…/policies/kill_switch_fragment.xml`](../../infra/modules/kill_switch/policies/kill_switch_fragment.xml) | The inline check (`ksAgent`, `ksModel`, `ksRoute` variables, or the agent from the validated JWT). |
-| [`…/policies/governance.xml`](../../infra/modules/kill_switch/policies/governance.xml) | `GET /governance/kill-switch`: validate-jwt, the platform access fragment `igm-platform-access`, then returns the decoded state. |
+| [`…/policies/governance.xml`](../../infra/modules/kill_switch/policies/governance.xml) | `GET /governance/kill-switch`: validate-jwt, the platform access fragment `stss-platform-access`, then returns the decoded state. |
 | [`infra/modules/kill_switch_automation/`](../../infra/modules/kill_switch_automation/main.tf) | Terraform module: detection rule, automation rule, playbook and its connections, the job and its identity, the *Automatic containment failed* rule. |
 | [`infra/access/kill_switch_automation.tf`](../../infra/access/kill_switch_automation.tf) | The operator-only grants that let automation stop the platform. |
 | [`backend/tests/kill_switch/`](../tests/kill_switch) | Tests (outside this directory). |
@@ -832,21 +832,21 @@ the [drills](#drills) are the evidence for engaged kills.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Every MCP tool call answers 503; every HR and research answer is the supervisor's fallback ("I encountered an issue ..."); Sentinel raises *IGM: Kill switch failing closed*; MCP logs `Kill switch state could not be read: ... ManagedIdentityCredential ... (invalid_scope) 400` and then `kill_switch_blocked: Disabled by kill switch (global)` | **Incident 2026-11-01.** The MCP identity could not get a token for `api://igm-pilot-agents/.default`: the agents app then required assignment, the MCP identity belongs to the MCP app and held no role on it, so Entra refused the token (`invalid_scope`). Unable to read the state, the MCP server failed closed (synthetic global kill) | **Fixed 2026-11-02**: app role `KillSwitch.Read` (Application only) on the agents app, assigned to the MCP identity (`kill_switch_reader`, `mcp_kill_switch_reader` in [`infra/modules/identity/main.tf`](../../infra/modules/identity/main.tf)); `terraform apply`, then `make min-replicas`; no image change. Default access (`00000000-...`) was tried first and is refused by Entra for a service principal on an app that declares roles. `Agent` was not used because it would open `/openai`; MCP still gets 403 there. Stop-gap while fixing: `KILL_SWITCH_FAIL_MODE=open` on `ca-igmpilot-mcp`. The app no longer requires assignment (Entra ID Free), but the role is still needed: without an app role APIM's platform access gate answers 403 on `GET /governance/kill-switch` |
+| Every MCP tool call answers 503; every HR and research answer is the supervisor's fallback ("I encountered an issue ..."); Sentinel raises *STSS: Kill switch failing closed*; MCP logs `Kill switch state could not be read: ... ManagedIdentityCredential ... (invalid_scope) 400` and then `kill_switch_blocked: Disabled by kill switch (global)` | **Incident 2026-11-01.** The MCP identity could not get a token for `api://stss-pilot-agents/.default`: the agents app then required assignment, the MCP identity belongs to the MCP app and held no role on it, so Entra refused the token (`invalid_scope`). Unable to read the state, the MCP server failed closed (synthetic global kill) | **Fixed 2026-11-02**: app role `KillSwitch.Read` (Application only) on the agents app, assigned to the MCP identity (`kill_switch_reader`, `mcp_kill_switch_reader` in [`infra/modules/identity/main.tf`](../../infra/modules/identity/main.tf)); `terraform apply`, then `make min-replicas`; no image change. Default access (`00000000-...`) was tried first and is refused by Entra for a service principal on an app that declares roles. `Agent` was not used because it would open `/openai`; MCP still gets 403 there. Stop-gap while fixing: `KILL_SWITCH_FAIL_MODE=open` on `ca-stsspilot-mcp`. The app no longer requires assignment (Entra ID Free), but the role is still needed: without an app role APIM's platform access gate answers 403 on `GET /governance/kill-switch` |
 | Any service refuses everything right after a deploy; logs `Kill switch state could not be read` | Images rolled out before `terraform apply` created the governance API, or the identity has no role on the agents app | Apply Terraform first (see [Deploy](#deploy)); check the identity holds `KillSwitch.Read` (agents, MCP, kill-switch job) or `Agent` (memory job, doc-ingest Function) |
-| `Kill switch state could not be read: ... 401` | Token audience not accepted by `governance.xml` (`api://igm-pilot-agents` or the agents app client ID), or `KILL_SWITCH_TOKEN_SCOPE` empty | Set `KILL_SWITCH_TOKEN_SCOPE=api://igm-pilot-agents/.default` |
+| `Kill switch state could not be read: ... 401` | Token audience not accepted by `governance.xml` (`api://stss-pilot-agents` or the agents app client ID), or `KILL_SWITCH_TOKEN_SCOPE` empty | Set `KILL_SWITCH_TOKEN_SCOPE=api://stss-pilot-agents/.default` |
 | Every APIM request through `/supervisor`, `/openai` and the outbound facades errors (so the services also fail on Key Vault, Content Safety, the task store and MCP), and every service fails closed a minute later | `kill-switch-state` holds a value that is not base64 JSON (edited by hand in the portal) | The CLI cannot read it either. Restore it in the portal or with `az apim nv update --named-value-id kill-switch-state --value <base64>`, for example to the empty state `eyJ2ZXJzaW9uIjowLCJ1cGRhdGVkX2F0IjoiIiwia2lsbHMiOltdfQ==` (this releases every kill: re-engage what is still needed) |
-| `engage` fails with `Unknown agent` / `Unknown model` / `Unknown route ...` | Target not in the manifest | Use a listed ID (`python -m igm_kill_switch manifest`), or add it to the manifest |
+| `engage` fails with `Unknown agent` / `Unknown model` / `Unknown route ...` | Target not in the manifest | Use a listed ID (`python -m stss_kill_switch manifest`), or add it to the manifest |
 | `engage` fails with `Facade '<name>' is checked in APIM for every caller` | A facade route with a source (`supervisor:keyvault`): APIM checks `*:<facade>` only | `engage route '*:<facade>'`, or an agent kill to stop one agent's backend calls |
 | The SPA shows "This assistant is temporarily unavailable. Please try again later." | The inbox worker refused a queued task (`route *:supervisor`, or a supervisor kill while the task store was still reachable) | Intended containment; `status` shows the kill |
 | After a global or `agent supervisor` kill, queued tasks never finish and their envelopes say `incomplete` | APIM also refuses the supervisor's `/tables` calls, so the inbox worker cannot store the result (see [Enforcement points](#enforcement-points)) | Expected; the users' polls get APIM's 503 meanwhile. Dead-lettered messages are in `supervisor-inbox` |
 | `error: State kept changing; try again` | Three ETag conflicts in a row (concurrent operators) | Run `status`, then repeat |
-| `verify`: `TimeoutError ... did not serve version N` | The governance endpoint is unreachable or serves an old version; or the operator token is refused (403 from the platform access gate: the operator is in no agent user group and no environment group) | Check `curl -H "Authorization: Bearer $(az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv)" https://apim-igmpilot.azure-api.net/governance/kill-switch` |
+| `verify`: `TimeoutError ... did not serve version N` | The governance endpoint is unreachable or serves an old version; or the operator token is refused (403 from the platform access gate: the operator is in no agent user group and no environment group) | Check `curl -H "Authorization: Bearer $(az account get-access-token --resource api://stss-pilot-agents --query accessToken -o tsv)" https://apim-stsspilot.azure-api.net/governance/kill-switch` |
 | `verify`: probes `passed: false`, status 401 while expecting blocked | APIM has not applied the change yet, or the scope is not enforced at APIM | Re-run `verify`; check the scope is global, agent `supervisor` or a model with `apim.aoai` in the manifest (`gpt-6-luna`, `gpt-5-mini`, `gpt-6-luna-eval`, `gpt-5-mini-eval`, `text-embedding-3-small`) |
-| A 503 and you need to know which layer refused it | — | `X-IGM-Kill-Switch: engaged` on both. APIM's body is `{"error": "Service disabled", "requestId": ...}`; the services' body is `{"detail": {"error": "kill_switch", ...}}` and carries `X-Turn-Id` |
+| A 503 and you need to know which layer refused it | — | `X-STSS-Kill-Switch: engaged` on both. APIM's body is `{"error": "Service disabled", "requestId": ...}`; the services' body is `{"detail": {"error": "kill_switch", ...}}` and carries `X-Turn-Id` |
 | `Set --subscription-id or AZURE_SUBSCRIPTION_ID (or run az login)` | No subscription | `az login`, or pass `--subscription-id` |
 | Blocked web searches but no *Web egress blocked across users* incident | Fewer than 5 `outbound_blocked` events, or one user only, in 15 minutes; or not ingested yet (2–5 min, then up to 5 min until the rule runs) | Query `AppTraces` for `event_type == "outbound_blocked"` and count blocks and distinct `caller_oid` |
-| An incident but no playbook run | The automation rule does not exist (`kill_switch_automation_enabled` false or not applied), or Sentinel may not run the playbook (`make access-apply` not run: *Microsoft Sentinel Automation Contributor*) | Sentinel → Automation: the rule *IGM: Automatic containment (kill switch)*; apply, then `make access-plan access-apply` |
+| An incident but no playbook run | The automation rule does not exist (`kill_switch_automation_enabled` false or not applied), or Sentinel may not run the playbook (`make access-apply` not run: *Microsoft Sentinel Automation Contributor*) | Sentinel → Automation: the rule *STSS: Automatic containment (kill switch)*; apply, then `make access-plan access-apply` |
 | Playbook run failed at *Send approval email*; *Automatic containment failed* | Outlook connection `con-<prefix>-office365` not authorized, or its token expired (password change, inactivity) | Portal → API connections → `con-<prefix>-office365` → Edit API connection → Authorize → Save. Nothing was engaged: decide by hand |
 | Approved, but the incident comment says `UnknownApprover` | The answer came from an address not in `kill_switch_approvers` (a forwarded email, or a distribution list) | List the individual address and apply; engage by hand meanwhile |
 | Job execution `Failed` with `refused` | Not in the allowlist, a forbidden kill, or the rate limit (3 automatic kills in the last hour) | The execution's log names the reason. Engage by hand if the kill is still needed |
@@ -857,7 +857,7 @@ the [drills](#drills) are the evidence for engaged kills.
 - **Settled by the deployment (2026-11-01).** APIM Consumption accepts the fragment and
   `include-fragment`, and the fragment's C# (`JObject`, `Convert.FromBase64String`,
   `Encoding.UTF8`) compiles and runs on every `/supervisor` and `/openai` request (Phase 6
-  passes through it). A managed identity did **not** get a token for `api://igm-pilot-agents`
+  passes through it). A managed identity did **not** get a token for `api://stss-pilot-agents`
   without an app role while the app required assignment, and now APIM's platform access gate
   refuses a token without one: the MCP server needs `KillSwitch.Read` (see
   [Troubleshooting](#troubleshooting)).
@@ -911,7 +911,7 @@ the [drills](#drills) are the evidence for engaged kills.
   a direct `/openai` caller gets the 503. To stop the agents' LLM calls entirely, kill both
   models (or the agents). The one rerouting in APIM is Phoenix's: `aoai.xml` sends
   `gpt-6-luna-eval` calls to `gpt-5-mini-eval` when the former is killed or answers 429 / 5xx
-  (one retry), unless `gpt-5-mini-eval` is killed too (`X-IGM-Model-Fallback` on the response).
+  (one retry), unless `gpt-5-mini-eval` is killed too (`X-STSS-Model-Fallback` on the response).
 - **Mode 2** (vendor-hosted agents, identity/network containment) is out of scope for
   December.
 - The agenda says "single agent using tools, no A2A". This pilot has a supervisor and two

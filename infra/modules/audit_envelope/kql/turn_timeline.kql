@@ -1,9 +1,9 @@
-// IgmTurnTimeline(turn_id:string, lookback:timespan = 1d)
+// StssTurnTimeline(turn_id:string, lookback:timespan = 1d)
 //
 // Everything recorded for one conversation turn, in time order, straight from
 // the source tables: no curator lag, exact correlation only (the turn's trace
 // and its tagged console lines). For the stored, enriched record use
-// IgmTurnEnvelope. The turn ID is the X-Turn-Id response header.
+// StssTurnEnvelope. The turn ID is the X-Turn-Id response header.
 let traceId = toscalar(
     AppTraces
     | where TimeGenerated > ago(lookback)

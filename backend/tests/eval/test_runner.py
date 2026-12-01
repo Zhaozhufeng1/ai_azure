@@ -9,9 +9,9 @@ from typing import Any
 
 import httpx
 import pytest
-from igm_eval import cli, datasets, experiment, online, summary
-from igm_eval.agent import AgentClient
-from igm_eval.redaction import redact_value
+from stss_eval import cli, datasets, experiment, online, summary
+from stss_eval.agent import AgentClient
+from stss_eval.redaction import redact_value
 
 from tests.eval.conftest import FakeJudge, span
 
@@ -143,7 +143,7 @@ class TestAgentClient:
 class TestExperiment:
     def test_turn_facts(self) -> None:
         spans = [
-            span("supervisor", **{"igm.eval.root": True, "openinference.span.kind": "AGENT"}),
+            span("supervisor", **{"stss.eval.root": True, "openinference.span.kind": "AGENT"}),
             span("route", **{"output.value": json.dumps({"targets": ["hr"]})}),
             span(
                 "ai_search",
@@ -169,7 +169,7 @@ class TestExperiment:
 
         class Phoenix:
             def turn_spans(self, turn_id: str) -> list:
-                return [span("supervisor", trace="abc", **{"igm.eval.root": True})]
+                return [span("supervisor", trace="abc", **{"stss.eval.root": True})]
 
             def trace_url(self, trace: str) -> str:
                 return f"https://phoenix/redirects/traces/{trace}"
@@ -192,10 +192,10 @@ class TestOnline:
                         "supervisor",
                         trace="t1",
                         span_id="r1",
-                        **{"igm.outcome": "completed", "input.value": "Q"},
+                        **{"stss.outcome": "completed", "input.value": "Q"},
                     ),
-                    span("supervisor", trace="t2", span_id="r2", **{"igm.outcome": "completed"}),
-                    span("supervisor", trace="t3", span_id="r3", **{"igm.outcome": "error"}),
+                    span("supervisor", trace="t2", span_id="r2", **{"stss.outcome": "completed"}),
+                    span("supervisor", trace="t3", span_id="r3", **{"stss.outcome": "error"}),
                 ]
 
             def annotated_span_ids(self, span_ids: list, name: str) -> set:
@@ -313,8 +313,8 @@ class TestCli:
 
 def test_judge_runs_on_the_eval_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The judge's default is the eval platform's deployment, which the kill switch knows."""
-    from igm_eval.settings import EvalSettings
-    from igm_kill_switch.manifest import load_manifest
+    from stss_eval.settings import EvalSettings
+    from stss_kill_switch.manifest import load_manifest
 
     monkeypatch.delenv("JUDGE_DEPLOYMENT", raising=False)
     monkeypatch.setenv("AOAI_CHAT_DEPLOYMENT", "gpt-5-mini")

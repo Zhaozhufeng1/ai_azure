@@ -29,42 +29,42 @@ def _reset_globals() -> Any:
     This fixture ensures each test starts with a clean slate.
     """
     # Reset rate limiter global
-    import igm_shared.rate_limiter as _rl_mod
+    import stss_shared.rate_limiter as _rl_mod
 
     _rl_mod._bucket = None  # noqa: PLW0602
 
     # Reset the process-wide credential and the OBO caches
-    import igm_shared.azure_auth as _azure_auth_mod
-    import igm_shared.obo as _obo_mod
+    import stss_shared.azure_auth as _azure_auth_mod
+    import stss_shared.obo as _obo_mod
 
     _azure_auth_mod.reset()
     _obo_mod._token_cache.clear()
     _obo_mod._inflight.clear()
 
     # Reset JWKS cache
-    import igm_shared.auth as _auth_mod
+    import stss_shared.auth as _auth_mod
 
     _auth_mod._JWKS_CACHE = None  # noqa: PLW0602
 
     # In-process task store (no TASK_STORE_ENDPOINT in tests)
-    import igm_shared.task_store as _store_mod
+    import stss_shared.task_store as _store_mod
 
     _store_mod._memory.clear()
 
     # In-process conversation history, and the cached label configuration
-    import igm_shared.conversation_store as _history_mod
-    import igm_shared.labels as _labels_mod
+    import stss_shared.conversation_store as _history_mod
+    import stss_shared.labels as _labels_mod
 
     _history_mod._memory.clear()
     _labels_mod.reset_cache()
 
     # The cached agent registry
-    import igm_shared.registry as _registry_mod
+    import stss_shared.registry as _registry_mod
 
     _registry_mod.reset_cache()
 
     # In-process kept ratings (table rows and record blobs)
-    import igm_shared.feedback_store as _feedback_mod
+    import stss_shared.feedback_store as _feedback_mod
 
     _feedback_mod._rows.clear()
     _feedback_mod._blobs.clear()
@@ -140,7 +140,7 @@ class FakeInbox:
         from datetime import UTC, datetime
         from unittest.mock import MagicMock
 
-        from igm_shared.task_intake import InboxWorker
+        from stss_shared.task_intake import InboxWorker
 
         worker = InboxWorker(handler, agent=agent, subscription="supervisor-inbox")
         while self.messages:
@@ -154,8 +154,8 @@ class FakeInbox:
 @pytest.fixture
 def inbox(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Service Bus configured, with publishing captured by a FakeInbox."""
-    from igm_shared.config import get_settings
-    from igm_shared.message_bus import TaskMessage
+    from stss_shared.config import get_settings
+    from stss_shared.message_bus import TaskMessage
 
     monkeypatch.setenv("SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE", "test.servicebus.windows.net")
     get_settings.cache_clear()
@@ -178,7 +178,7 @@ def inbox(monkeypatch: pytest.MonkeyPatch) -> Any:
             fake.properties[message.task_id] = properties
             fake.messages.append(TaskMessage.from_dict(message.to_dict()))
 
-    monkeypatch.setattr("igm_shared.task_intake.MessageBusPublisher", _Publisher)
+    monkeypatch.setattr("stss_shared.task_intake.MessageBusPublisher", _Publisher)
     yield fake
     get_settings.cache_clear()
 

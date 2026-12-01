@@ -96,7 +96,7 @@ async def _headers() -> dict[str, str]:
     key = os.environ.get("SEARCH_API_KEY", "")
     if key:
         return {"api-key": key, "Content-Type": "application/json"}
-    from igm_shared.azure_auth import azure_token
+    from stss_shared.azure_auth import azure_token
 
     return {
         "Authorization": f"Bearer {await azure_token(SEARCH_SCOPE)}",
@@ -131,8 +131,8 @@ async def create_indexes(endpoint: str, names: list[str]) -> list[str]:
 
 async def build() -> int:
     """One memory build. Exit code: 0 done, 1 not started or a conversation failed."""
-    from igm_shared import memory_builder
-    from igm_shared.config import get_settings
+    from stss_shared import memory_builder
+    from stss_shared.config import get_settings
 
     s = get_settings()
     if not s.memory_index_name:
@@ -149,7 +149,7 @@ async def build() -> int:
 
 
 def _setup_telemetry() -> None:
-    from igm_shared.telemetry import setup_telemetry
+    from stss_shared.telemetry import setup_telemetry
 
     setup_telemetry(SERVICE_NAME, os.environ.get("APP_INSIGHTS_CONNECTION_STRING") or None)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")

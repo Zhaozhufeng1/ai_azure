@@ -82,7 +82,7 @@ variable "key_vault_uri" {
 }
 variable "phoenix_project_name" {
   type    = string
-  default = "igm-agents"
+  default = "stss-agents"
 }
 variable "tags" { type = map(string) }
 
@@ -152,7 +152,7 @@ resource "azurerm_container_app" "agent" {
   }
 
   registry {
-    server   = "crigmpilot.azurecr.io"
+    server   = "crstsspilot.azurecr.io"
     identity = azurerm_user_assigned_identity.agent[each.key].id
   }
 
@@ -202,7 +202,7 @@ resource "azurerm_container_app" "agent" {
       }
       env {
         name  = "API_AUDIENCE"
-        value = "api://igm-pilot-agents"
+        value = "api://stss-pilot-agents"
       }
       env {
         # v2 tokens carry the client ID as `aud`.
@@ -349,7 +349,7 @@ resource "azurerm_container_app" "agent" {
       }
       env {
         name  = "KILL_SWITCH_TOKEN_SCOPE"
-        value = "api://igm-pilot-agents/.default"
+        value = "api://stss-pilot-agents/.default"
       }
       # Agent workflow traces, redacted, to the eval platform (telemetry:
       # direct, not through APIM).
@@ -478,7 +478,7 @@ resource "azurerm_container_app_job" "memory" {
       }
       env {
         name  = "API_AUDIENCE"
-        value = "api://igm-pilot-agents"
+        value = "api://stss-pilot-agents"
       }
       env {
         name  = "AOAI_CHAT_DEPLOYMENT"
@@ -503,7 +503,7 @@ resource "azurerm_container_app_job" "memory" {
       }
       env {
         name  = "KILL_SWITCH_TOKEN_SCOPE"
-        value = "api://igm-pilot-agents/.default"
+        value = "api://stss-pilot-agents/.default"
       }
       env {
         name  = "CONTENT_SAFETY_ENDPOINT"
@@ -567,7 +567,7 @@ resource "azurerm_container_app" "mcp" {
   }
 
   registry {
-    server   = "crigmpilot.azurecr.io"
+    server   = "crstsspilot.azurecr.io"
     identity = azurerm_user_assigned_identity.mcp.id
   }
 
@@ -658,7 +658,7 @@ resource "azurerm_container_app" "mcp" {
       }
       env {
         name  = "KILL_SWITCH_TOKEN_SCOPE"
-        value = "api://igm-pilot-agents/.default"
+        value = "api://stss-pilot-agents/.default"
       }
     }
   }

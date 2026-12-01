@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "igm-shared"
+name = "stss-shared"
 version = "0.1.0"
-description = "Shared library for IGM Pilot agents, MCP server, and ingestion."
+description = "Shared library for STSS Pilot agents, MCP server, and ingestion."
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.111",
@@ -21,13 +21,13 @@ dependencies = [
   "opentelemetry-instrumentation-fastapi>=0.49b",
   "opentelemetry-instrumentation-httpx>=0.49b",
   "azure-monitor-opentelemetry-exporter>=1.0.0b30",
-  # Agent workflow traces to Phoenix (igm_shared.eval_tracing).
+  # Agent workflow traces to Phoenix (stss_shared.eval_tracing).
   "opentelemetry-exporter-otlp-proto-http>=1.28",
 ]
 
 [tool.setuptools.packages.find]
-include = ["igm_shared*"]
+include = ["stss_shared*"]
 
-# The documents index definition (igm_shared.doc_index).
+# The documents index definition (stss_shared.doc_index).
 [tool.setuptools.package-data]
-igm_shared = ["data/*.json"]
+stss_shared = ["data/*.json"]

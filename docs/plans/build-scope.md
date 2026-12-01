@@ -1,4 +1,4 @@
-# Azure Build Scope — IGM Pilot 1
+# Azure Build Scope — STSS Pilot 1
 
 > **Status:** Draft, mostly implemented · **Owner:** TBD · **Last updated:** 2026-11-24
 >
@@ -82,7 +82,7 @@ Content Safety call goes through an APIM facade; Front Door with a WAF sits in f
 
 ```text
   Browser: React/TS chatbot (MSAL)          served from st<prefix>web (static website)
-      │ HTTPS, user token for api://igm-pilot-agents
+      │ HTTPS, user token for api://stss-pilot-agents
       ▼
   Front Door + WAF ──► APIM apim-<prefix> (Consumption)
                          kill switch check · platform access gate (groups) · validate-jwt
@@ -150,7 +150,7 @@ Bus, which the HTTP scale rule cannot see, so they do not scale to zero.
 
 **Deliverables**
 - [x] User-assigned managed identities per agent (`id-<prefix>-<agent>`), with one shared
-  agents app registration (`api://igm-pilot-agents`, app roles) instead of one per agent.
+  agents app registration (`api://stss-pilot-agents`, app roles) instead of one per agent.
 - [x] Federated credential configuration: per agent on the agents app, for the OBO exchange to
   the MCP server (agents that declare `calls: [mcp]` in `infra/agents.yaml`).
 - [ ] Agent 365 registration records. Not done (needs an Agent 365 license).
@@ -244,7 +244,7 @@ Provision the full environment with **Terraform**:
 **Deliverables**
 - [x] Terraform modules per domain + root composition (`infra/modules/`, `infra/main.tf`;
   people and access in `infra/access`).
-- [x] Remote state backend (Storage + state locking: `stigmtfstate`, `infra/env/dev/backend.hcl`).
+- [x] Remote state backend (Storage + state locking: `ststsstfstate`, `infra/env/dev/backend.hcl`).
 - [x] Environment tfvars (pilot) and CI plan/apply pipeline (`infra/env/dev/stage.tfvars`;
   `.github/workflows/ci.yml`, `cd.yml`, `deploy.yml`).
 

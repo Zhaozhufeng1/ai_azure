@@ -443,8 +443,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--prefix",
-        default=os.environ.get("GROUP_NAME_PREFIX") or "igm-pilot-",
-        help="group name prefix (GROUP_NAME_PREFIX; default igm-pilot-)",
+        default=os.environ.get("GROUP_NAME_PREFIX") or "stss-pilot-",
+        help="group name prefix (GROUP_NAME_PREFIX; default stss-pilot-)",
     )
     parser.add_argument(
         "--workspace",

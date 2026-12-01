@@ -20,13 +20,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from igm_shared import context, labels, memory_builder
-from igm_shared import conversation_store as store
-from igm_shared import memory_store as memory
-from igm_shared.a2a import AgentCard, AgentSkill
-from igm_shared.agent_app import create_agent_app
-from igm_shared.content_safety import ModerationResult, ModerationSeverity
-from igm_shared.labels import Labels
+from stss_shared import context, labels, memory_builder
+from stss_shared import conversation_store as store
+from stss_shared import memory_store as memory
+from stss_shared.a2a import AgentCard, AgentSkill
+from stss_shared.agent_app import create_agent_app
+from stss_shared.content_safety import ModerationResult, ModerationSeverity
+from stss_shared.labels import Labels
 
 from tests.conftest import user_token
 
@@ -59,7 +59,7 @@ def _env(clean_env: None) -> Any:  # noqa: ARG001
         ' "research": {"default": "general", "max": "general", "group": "research",'
         ' "accepts": ["research"], "egress": "external"}}'
     )
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
     labels.reset_cache()
@@ -323,7 +323,7 @@ class TestRetrieval:
         self._setup()
         self._continue_old()
         os.environ["CONTEXT_SHORT_MEMORY_TOKENS"] = "0"
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
         loaded = self._loaded("analyst salaries")
@@ -347,7 +347,7 @@ class TestRetrieval:
 
     def test_item_budget(self) -> None:
         os.environ["MEMORY_ITEMS"] = "1"
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
         self._setup()
@@ -371,7 +371,7 @@ class TestSearchRequests:
     def _search(self) -> Any:
         os.environ["SEARCH_ENDPOINT"] = "https://gw.example/search"
         os.environ["MEMORY_INDEX_NAME"] = "user-lt-memory"
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
         self.post = AsyncMock(return_value={"value": []})
@@ -383,7 +383,7 @@ class TestSearchRequests:
     def test_no_index_name_fails_closed(self) -> None:
         """MEMORY_INDEX_NAME has no default: with an endpoint but no name,
         nothing is read, written or kept in-process."""
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         os.environ.pop("MEMORY_INDEX_NAME")
         get_settings.cache_clear()
@@ -455,8 +455,8 @@ class TestSearchRequests:
 class TestRoutes:
     @pytest.fixture(autouse=True)
     def _deps(self) -> Any:
-        from igm_shared.auth import CallerContext, validate_token
-        from igm_shared.rate_limiter import check_rate_limit
+        from stss_shared.auth import CallerContext, validate_token
+        from stss_shared.rate_limiter import check_rate_limit
 
         self.caller = ALICE
 
@@ -474,8 +474,8 @@ class TestRoutes:
 
         self._overrides = {validate_token: _caller, check_rate_limit: _no_limit}
         with (
-            patch("igm_shared.agent_app.moderate_text", AsyncMock(return_value=SAFE)),
-            patch("igm_shared.task_intake.moderate_text", AsyncMock(return_value=SAFE)),
+            patch("stss_shared.agent_app.moderate_text", AsyncMock(return_value=SAFE)),
+            patch("stss_shared.task_intake.moderate_text", AsyncMock(return_value=SAFE)),
         ):
             yield
 

@@ -1,11 +1,11 @@
 # Backend
 
-Python services for the IGM Pilot multi-agent system: a **supervisor** agent that routes a user's
+Python services for the STSS Pilot multi-agent system: a **supervisor** agent that routes a user's
 question to **specialist** agents over Azure Service Bus, an **MCP server** that gives the
 specialists governed access to data (AI Search, web search, Key Vault, Blob Storage), a scheduled
 **memory job** that builds users' opt-in long-term memory, and the **ingestion** paths that build
-the HR search index. Everything shares one installable library, `igm_shared`, plus the kill
-switch package `igm_kill_switch`.
+the HR search index. Everything shares one installable library, `stss_shared`, plus the kill
+switch package `stss_kill_switch`.
 
 All services are FastAPI apps (Python 3.11+, `uvicorn`), deployed as Azure Container Apps.
 **Service Bus is in front of every agent**: users reach only the supervisor's intake (through APIM
@@ -36,7 +36,7 @@ Infrastructure is in [../infra](../infra/README.md); the test plan is in
 - [Architecture](#architecture)
 - [Request flow](#request-flow)
 - [Identity and tokens](#identity-and-tokens)
-- [Shared library: `igm_shared`](#shared-library-igm_shared)
+- [Shared library: `stss_shared`](#shared-library-stss_shared)
 - [Kill switch in the services](#kill-switch-in-the-services)
 - [Conversation turns (audit envelope hooks)](#conversation-turns-audit-envelope-hooks)
 - [Agents](#agents)
@@ -53,14 +53,14 @@ Infrastructure is in [../infra](../infra/README.md); the test plan is in
 
 | Path | What it is |
 | --- | --- |
-| [`shared/igm_shared/`](shared/igm_shared) | Shared library, installed into every image (`pip install shared`). Package metadata and dependencies in [`shared/pyproject.toml`](shared/pyproject.toml). |
+| [`shared/stss_shared/`](shared/stss_shared) | Shared library, installed into every image (`pip install shared`). Package metadata and dependencies in [`shared/pyproject.toml`](shared/pyproject.toml). |
 | [`agents/supervisor/`](agents/supervisor) | Supervisor agent: accepts user requests (`POST /a2a/tasks` → 202, `GET /a2a/tasks/{id}`), and its inbox worker (subscription `supervisor-inbox`) routes with the LLM, fans out over Service Bus, aggregates the answers and stores the result. Serves each user's conversation history (`/conversations`, owner only), answer ratings (`PUT /conversations/{id}/turns/{turn}/feedback`) and memory setting (`/memory/settings`); once a day purges history after 90 days (long-term memory is built by the memory job, not here). |
 | [`agents/specialist_hr/`](agents/specialist_hr) | HR specialist: consumes the `hr` subscription (no HTTP task endpoint), answers from the access-controlled HR index via MCP `ai_search`. |
 | [`agents/specialist_research/`](agents/specialist_research) | Research specialist: consumes the `research` subscription (no HTTP task endpoint), answers from MCP `web_search`. |
 | [`mcp_server/`](mcp_server) | MCP-style tool server: `ai_search`, `web_search`, `key_vault`, `storage_docs`. See [mcp_server/README.md](mcp_server/README.md). |
-| [`kill_switch/`](kill_switch) | Agent / Route / Model / Global kill switch: enforcement package `igm_kill_switch` (state and matching rules, in-process enforcer, choke-point guards), operator CLI (`python -m igm_kill_switch`), agent manifest. Installed into every image next to `igm_shared` ([`kill_switch/pyproject.toml`](kill_switch/pyproject.toml)). Tests in [`tests/kill_switch/`](tests/kill_switch) (Phase 7), Terraform in `infra/modules/kill_switch`. See [kill_switch/README.md](kill_switch/README.md) and [Kill switch in the services](#kill-switch-in-the-services). |
-| [`audit_envelope/`](audit_envelope) | Unified Audit Envelope: the curator job (one record per conversation turn in `IgmTurnEnvelope_CL`), its JSON Schema and a KQL runner. Its hooks in the services are `igm_shared.turn_context` and `telemetry`. Tests in [`tests/audit_envelope/`](tests/audit_envelope) (Phase 8), Terraform in `infra/modules/audit_envelope`. See [audit_envelope/README.md](audit_envelope/README.md) and [Conversation turns](#conversation-turns-audit-envelope-hooks). |
-| [`eval/`](eval) | Eval platform on Arize Phoenix: the runner `igm-eval` (datasets, experiments with release gates, LLM judges, online evals), the golden dataset, and the Phoenix image (`eval/phoenix/`). The services' side is `igm_shared.eval_tracing`. Tests in [`tests/eval/`](tests/eval), Terraform in `infra/modules/phoenix`. See [eval/README.md](eval/README.md). |
+| [`kill_switch/`](kill_switch) | Agent / Route / Model / Global kill switch: enforcement package `stss_kill_switch` (state and matching rules, in-process enforcer, choke-point guards), operator CLI (`python -m stss_kill_switch`), agent manifest. Installed into every image next to `stss_shared` ([`kill_switch/pyproject.toml`](kill_switch/pyproject.toml)). Tests in [`tests/kill_switch/`](tests/kill_switch) (Phase 7), Terraform in `infra/modules/kill_switch`. See [kill_switch/README.md](kill_switch/README.md) and [Kill switch in the services](#kill-switch-in-the-services). |
+| [`audit_envelope/`](audit_envelope) | Unified Audit Envelope: the curator job (one record per conversation turn in `StssTurnEnvelope_CL`), its JSON Schema and a KQL runner. Its hooks in the services are `stss_shared.turn_context` and `telemetry`. Tests in [`tests/audit_envelope/`](tests/audit_envelope) (Phase 8), Terraform in `infra/modules/audit_envelope`. See [audit_envelope/README.md](audit_envelope/README.md) and [Conversation turns](#conversation-turns-audit-envelope-hooks). |
+| [`eval/`](eval) | Eval platform on Arize Phoenix: the runner `stss-eval` (datasets, experiments with release gates, LLM judges, online evals), the golden dataset, and the Phoenix image (`eval/phoenix/`). The services' side is `stss_shared.eval_tracing`. Tests in [`tests/eval/`](tests/eval), Terraform in `infra/modules/phoenix`. See [eval/README.md](eval/README.md). |
 | [`ingestion_local/`](ingestion_local) | Operators' document ingestion: uploads the sample HR corpus to blobs and the `hr-docs` index. Documents only. See [ingestion_local/README.md](ingestion_local/README.md). |
 | [`ingest_docs/`](ingest_docs) | Event-driven document ingestion: an Azure Function that indexes each blob event of the `hr-docs` container. See [ingest_docs/README.md](ingest_docs/README.md). |
 | [`memory_job/`](memory_job) | Long-term memory: the scheduled job that builds it (`caj-<prefix>-memory-builder`, own identity) and the operators' `create-index`. See [memory_job/README.md](memory_job/README.md). |
@@ -78,7 +78,7 @@ of the dependency set comes from `shared/pyproject.toml`:
 `azure-identity`, `azure-servicebus`, `opentelemetry-api`, `opentelemetry-sdk`,
 `opentelemetry-instrumentation-fastapi`, `opentelemetry-instrumentation-httpx`,
 `azure-monitor-opentelemetry-exporter`, `opentelemetry-exporter-otlp-proto-http` (Phoenix,
-`eval_tracing`). The package also ships `igm_shared/data/doc_index_schema.json`
+`eval_tracing`). The package also ships `stss_shared/data/doc_index_schema.json`
 ([`doc_index`](#doc_index)).
 
 The memory job's Dockerfile installs only `shared/` and `kill_switch/` and runs
@@ -87,7 +87,7 @@ The memory job's Dockerfile installs only `shared/` and `kill_switch/` and runs
 ## Architecture
 
 Four layers, each traced to code below: the services and how they talk, the components inside
-each service, the `igm_shared` modules they are built from, and how the supervisor assembles
+each service, the `stss_shared` modules they are built from, and how the supervisor assembles
 context and memory. The [Request flow](#request-flow) then follows one request through all of
 them.
 
@@ -98,7 +98,7 @@ Browser (SPA, MSAL)
   |  /supervisor/a2a/tasks, /supervisor/conversations, /supervisor/memory/settings
   v
 Front Door + WAF --> APIM /supervisor/*  (agent.xml: kill switch, validate-jwt,
-  |                                       igm-platform-access, gateway token, turn headers)
+  |                                       stss-platform-access, gateway token, turn headers)
   v
 supervisor  (ca-<prefix>-supervisor, external ingress)
   HTTP API (intake)     InboxWorker                 fan_out (in the InboxWorker's handler)
@@ -128,7 +128,7 @@ Scheduled and event-driven (no user traffic):
                                 APIM /openai, {gw}/content-safety -> {gw}/search (memory index)
   caj-<prefix>-turn-curator     audit_envelope/curator: one envelope per turn, rating traces,
                                 ratings to Phoenix
-  caj-<prefix>-kill-switch      python -m igm_kill_switch engage ..., started by the Sentinel
+  caj-<prefix>-kill-switch      python -m stss_kill_switch engage ..., started by the Sentinel
                                 playbook (automatic containment; kill_switch package only)
   ingest_docs (Azure Function)  blob event (queue) -> {gw}/blob -> APIM /openai -> {gw}/search
 ```
@@ -142,7 +142,7 @@ identity; the APIM facades forward each caller's token unchanged
 ### Inside each service
 
 ```
-supervisor  (agents/supervisor/app.py on igm_shared.agent_app, accept_tasks=True)
+supervisor  (agents/supervisor/app.py on stss_shared.agent_app, accept_tasks=True)
   HTTP API
     POST /a2a/tasks  require_gateway, validate_token, check_rate_limit -> start_turn
                      -> enforce_http(a2a_tasks) -> moderate_text(prompt)
@@ -198,7 +198,7 @@ memory job  (memory_job/memory_job.py build)
 
 ### Shared library modules
 
-Who imports whom inside `igm_shared` (a module imports only from lower levels; most also import
+Who imports whom inside `stss_shared` (a module imports only from lower levels; most also import
 `config`, omitted above level 1; "lazily" = inside a function):
 
 ```
@@ -227,10 +227,10 @@ Who imports whom inside `igm_shared` (a module imports only from lower levels; m
    content_safety, key_vault, task_token, task_store -> azure_auth, config
    eval_tracing                                      -> redaction
    doc_index                                         (azure_auth, lazily)
-0  config  azure_auth  turn_context  redaction  clock              (no igm_shared imports)
+0  config  azure_auth  turn_context  redaction  clock              (no stss_shared imports)
 ```
 
-`[KS]` is `igm_kill_switch`; its enforcer in turn imports `igm_shared.azure_auth` (lazily) for the
+`[KS]` is `stss_kill_switch`; its enforcer in turn imports `stss_shared.azure_auth` (lazily) for the
 state token, so both packages must be installed. What each entry point imports:
 
 - supervisor: `agent_app`, `a2a`, `task_intake`, `message_bus`, `context`, `conversation_store`,
@@ -300,14 +300,14 @@ daily (memory job)
 
 Browser (SPA, MSAL)
   POST /supervisor/a2a/tasks
-  Authorization: Bearer <user token, aud api://igm-pilot-agents>
+  Authorization: Bearer <user token, aud api://stss-pilot-agents>
   [turn] X-Conversation-Id: <conversation>   X-Turn-Id: <per-message ID>
      |
      v
 Front Door + WAF --> APIM /supervisor/*  (infra/modules/apim/policies/agent.xml)
                        [KS] global, agent supervisor                     -> 503
                        validate-jwt (agents API audience)                -> 401
-                       igm-platform-access (app role or member of an
+                       stss-platform-access (app role or member of an
                          agent user / environment group)                 -> 403
                        X-Gateway-Authorization = APIM managed identity token (Gateway role)
                        X-User-Id = token oid
@@ -318,13 +318,13 @@ Front Door + WAF --> APIM /supervisor/*  (infra/modules/apim/policies/agent.xml)
 Supervisor (ACA)  agent_app POST /a2a/tasks  (accept_tasks=True)
   require_gateway, validate_token                                        -> 401
   check_rate_limit (X-User-Id)                                           -> 429
-  [turn] start_turn(X-Conversation-Id, X-Turn-Id): baggage igm.turn_id /
-         igm.conversation_id, log turn_started; X-Turn-Id on every response
+  [turn] start_turn(X-Conversation-Id, X-Turn-Id): baggage stss.turn_id /
+         stss.conversation_id, log turn_started; X-Turn-Id on every response
   [KS] a2a_tasks: global, agent supervisor                               -> 503, killed
   moderate_text(prompt)  ({gw}/content-safety)                           -> 400, blocked_input
   task_intake.submit_task():
     no Service Bus configured                                            -> 503, error
-    OBO: user token -> MCP token (api://igm-pilot-mcp/tool_access)
+    OBO: user token -> MCP token (api://stss-pilot-mcp/tool_access)
     seal(MCP token, "supervisor")  (key task-token-supervisor, {gw}/keyvault)
     task_store.save(status submitted, caller oid, turn IDs)  ({gw}/tables)
     publish TaskMessage to topic agent-tasks
@@ -432,14 +432,14 @@ Supervisor inbox worker (continued)
 
 ### Step by step
 
-1. **Browser.** The SPA signs the user in with MSAL, gets a token for `api://igm-pilot-agents`
+1. **Browser.** The SPA signs the user in with MSAL, gets a token for `api://stss-pilot-agents`
    (the agents app does not require assignment; APIM admits the user by group, step 2) and posts
    the prompt to `/supervisor/a2a/tasks` with `X-Conversation-Id` (the chat) and `X-Turn-Id`
    (the message's ID; the body's optional `turn_id` carries the same value). The server issues its own task
    ID; a legacy `task_id` in the body is ignored.
 2. **APIM** (`agent.xml`). The kill switch fragment runs first (a global kill or a kill of agent
    `supervisor` → 503 without touching the backend). Then `validate-jwt`, the platform access
-   fragment `igm-platform-access` (an app role, or membership of an agent user group or an
+   fragment `stss-platform-access` (an app role, or membership of an agent user group or an
    environment group through the token's groups claim; else 403), the gateway token
    (`X-Gateway-Authorization`, APIM's managed identity with the `Gateway` role), `X-User-Id`, and
    the turn headers: a malformed `X-Turn-Id` is replaced with a new GUID, a malformed
@@ -548,14 +548,14 @@ Identity always comes from a validated Entra token, never from request bodies or
 
 | Token | Audience | Who uses it | Checked by |
 | --- | --- | --- | --- |
-| User token | `api://igm-pilot-agents` (v2 tokens: the agents app client ID) | Browser → APIM → supervisor. The agents app does not require assignment, so any tenant user gets one; APIM's platform access fragment `igm-platform-access` admits only members of an agent user group or an environment group (else 403 with a JSON `detail`) | APIM `validate-jwt` and `igm-platform-access`; `auth.validate_token` (signature, issuer `https://login.microsoftonline.com/<tenant>/v2.0`, audience in `{API_AUDIENCE, API_CLIENT_ID}`) |
+| User token | `api://stss-pilot-agents` (v2 tokens: the agents app client ID) | Browser → APIM → supervisor. The agents app does not require assignment, so any tenant user gets one; APIM's platform access fragment `stss-platform-access` admits only members of an agent user group or an environment group (else 403 with a JSON `detail`) | APIM `validate-jwt` and `stss-platform-access`; `auth.validate_token` (signature, issuer `https://login.microsoftonline.com/<tenant>/v2.0`, audience in `{API_AUDIENCE, API_CLIENT_ID}`) |
 | Gateway token | agents API, app-only, `Gateway` app role | APIM's managed identity, header `X-Gateway-Authorization` | `auth.require_gateway` (supervisor only, `REQUIRE_GATEWAY_TOKEN=true`) |
-| MCP token | `api://igm-pilot-mcp` (scope `MCP_API_SCOPE`) | Supervisor obtains it by OBO once, at intake (`submit_task`); sealed into the inbox task for the supervisor itself, then re-sealed per specialist by `fan_out`; specialists call MCP with it through APIM `/mcp` | `InboxWorker._authorize` / `AgentWorker._authorize` (`verify_token(..., require_delegated=True)` against `{MCP_API_AUDIENCE, MCP_API_CLIENT_ID}`); APIM `/mcp` (audience, `azp` = agents app); MCP's `validate_user_token` (delegated only) |
+| MCP token | `api://stss-pilot-mcp` (scope `MCP_API_SCOPE`) | Supervisor obtains it by OBO once, at intake (`submit_task`); sealed into the inbox task for the supervisor itself, then re-sealed per specialist by `fan_out`; specialists call MCP with it through APIM `/mcp` | `InboxWorker._authorize` / `AgentWorker._authorize` (`verify_token(..., require_delegated=True)` against `{MCP_API_AUDIENCE, MCP_API_CLIENT_ID}`); APIM `/mcp` (audience, `azp` = agents app); MCP's `validate_user_token` (delegated only) |
 | Agent managed identity | agents API, app-only, `Agent` app role | Supervisor (routing, aggregation, rewrites, memory embedding) and specialists → APIM `/openai` (`AoaiClient(managed_identity=True)`). Terraform grants the role only to agents whose `calls` in `infra/agents.yaml` list `openai` (all three today), and the OBO federated credential only to those listing `mcp` | APIM `/openai` policy (`Agent` role required; any other token, including a plain user token, gets 403) |
 | Agent managed identity (data) | Content Safety, Key Vault, Storage (tables, blobs), AI Search | The supervisor → `{gw}/content-safety` (moderation; the specialists don't moderate); every agent → `{gw}/keyvault` (its task-token key); the supervisor → `{gw}/tables` (task store, conversation history, feedback table; scope `https://storage.azure.com/.default`), `{gw}/feedback-blob` (rating records) and `{gw}/search` (memory index: read, delete) | APIM facade (audience, caller list), then Azure RBAC on the forwarded token: Key Vault Crypto Service Encryption User on the agent's own `task-token-<agent>` key (the supervisor also on each specialist's key, to wrap), Storage Table Data Contributor on the tables `supervisortasks`, `conversations` and `feedback` only, Storage Blob Data Contributor on the `feedback` container, Search Index Data Contributor on the memory index (supervisor), Cognitive Services User on Content Safety (only agents whose `calls` list `content_safety`) |
 | Ingestion token | agents API, `Agent` app role | `ingest_local.py` → APIM `/openai` (embeddings): your `az login` token if you are under `ingestion:` in `infra/env/<stage>/people/app-roles.yaml` (the access configuration, `infra/access`; sign in again after the assignment), or the GitHub deploy identity in CI | APIM `/openai` policy, as above |
-| Kill switch state token | agents API (`KILL_SWITCH_TOKEN_SCOPE` = `api://igm-pilot-agents/.default`), app-only | Every service → `GET {APIM}/governance/kill-switch` (`KILL_SWITCH_STATE_URL`), with its own managed identity (`azure_auth.azure_token`). APIM's platform access gate admits a managed identity only with an app role other than `User`: every agent and the MCP identity hold `KillSwitch.Read` (Terraform `modules/identity`, whatever an agent's `calls` list), which admits nothing else (no `/openai`, no agents) | APIM governance API `validate-jwt` (audience; the state names scopes and incidents, nothing secret), then the platform access fragment `igm-platform-access` |
-| MCP managed identity | AI Search, Key Vault, Blob Storage, Azure AI Foundry (no keys) | MCP `ai_search`, `key_vault`, `storage_docs` → `{gw}/search`, `{gw}/keyvault`, `{gw}/blob` (`igm_shared.azure_auth.azure_token(scope)`); `web_search` → Foundry Agents API at `{gw}/foundry`; moderation → `{gw}/content-safety` | APIM facade (audience, caller list: the MCP identity), then Azure RBAC on the forwarded token, narrowly scoped: Search Index Data Reader on the `hr-docs` index, Storage Blob Data Reader on the `hr-docs` container, Key Vault Secrets User per secret named in `KEY_VAULT_SECRET_POLICY` (none by default); custom "Foundry agent runner" role on the project (Terraform `modules/web_search`) |
+| Kill switch state token | agents API (`KILL_SWITCH_TOKEN_SCOPE` = `api://stss-pilot-agents/.default`), app-only | Every service → `GET {APIM}/governance/kill-switch` (`KILL_SWITCH_STATE_URL`), with its own managed identity (`azure_auth.azure_token`). APIM's platform access gate admits a managed identity only with an app role other than `User`: every agent and the MCP identity hold `KillSwitch.Read` (Terraform `modules/identity`, whatever an agent's `calls` list), which admits nothing else (no `/openai`, no agents) | APIM governance API `validate-jwt` (audience; the state names scopes and incidents, nothing secret), then the platform access fragment `stss-platform-access` |
+| MCP managed identity | AI Search, Key Vault, Blob Storage, Azure AI Foundry (no keys) | MCP `ai_search`, `key_vault`, `storage_docs` → `{gw}/search`, `{gw}/keyvault`, `{gw}/blob` (`stss_shared.azure_auth.azure_token(scope)`); `web_search` → Foundry Agents API at `{gw}/foundry`; moderation → `{gw}/content-safety` | APIM facade (audience, caller list: the MCP identity), then Azure RBAC on the forwarded token, narrowly scoped: Search Index Data Reader on the `hr-docs` index, Storage Blob Data Reader on the `hr-docs` container, Key Vault Secrets User per secret named in `KEY_VAULT_SECRET_POLICY` (none by default); custom "Foundry agent runner" role on the project (Terraform `modules/web_search`) |
 
 Rules enforced in code:
 
@@ -584,10 +584,10 @@ Rules enforced in code:
   `AoaiClient(managed_identity=True)` sends no token. With a tenant set, all of these are
   rejected.
 
-## Shared library: `igm_shared`
+## Shared library: `stss_shared`
 
-Import from submodules (`from igm_shared.message_bus import AgentWorker`). The package root
-re-exports the common names (see [`__init__.py`](shared/igm_shared/__init__.py)).
+Import from submodules (`from stss_shared.message_bus import AgentWorker`). The package root
+re-exports the common names (see [`__init__.py`](shared/stss_shared/__init__.py)).
 
 ### `config`
 
@@ -992,7 +992,7 @@ dev, tests) rows and blobs are kept in process (`_rows`, `_blobs`).
 `DELEGATION_POLICY` and, when its list is non-empty, the caller is in one of the listed groups.
 Unknown targets and invalid JSON are denied. In Azure the policy maps each specialist to its
 Terraform-managed user group (`user_group` in `infra/agents.yaml`, e.g.
-`igm-pilot-hr-agent-users`), so only members are served.
+`stss-pilot-hr-agent-users`), so only members are served.
 
 ### `registry`
 
@@ -1050,8 +1050,8 @@ security event. Per replica only (no shared store).
 ### `telemetry`
 
 - `setup_telemetry(service_name, app_insights_connection_string, agent_type, credential)`: resource
-  `service.name`, `service.namespace = igm-pilot`, `agent.type` (Application Insights role name
-  `igm-pilot.<service_name>`); console logging at INFO (`azure` and `httpx` loggers at WARNING)
+  `service.name`, `service.namespace = stss-pilot`, `agent.type` (Application Insights role name
+  `stss-pilot.<service_name>`); console logging at INFO (`azure` and `httpx` loggers at WARNING)
   in the format `LEVEL logger [turn=<id> trace=<id>]: message` (`-` outside a turn or span), via
   `TurnLogFilter` on the console handler; `TurnSpanProcessor` on the tracer provider; with a
   connection string, the Azure Monitor **trace, log and metric** exporters, signed in with
@@ -1064,7 +1064,7 @@ security event. Per replica only (no shared store).
 - Metrics: `record_llm_usage(operation, deployment, usage, duration_ms, success)`,
   `record_task(outcome, duration_ms, subscription)`, `record_fanout(target, outcome)`.
 - `security_event(event_type, reason, *, caller_oid, client_ip, level=WARNING, **details)`: a
-  structured log on logger `igm.security` plus the `security.events` counter.
+  structured log on logger `stss.security` plus the `security.events` counter.
 - `client_ip_of(request)`: first `X-Forwarded-For` hop, else the peer address.
 
 See [Telemetry contract](#telemetry-contract) for names.
@@ -1148,10 +1148,10 @@ one user prompt and its answer. See [Conversation turns](#conversation-turns-aud
 | --- | --- |
 | `TURN_ID_HEADER`, `CONVERSATION_ID_HEADER` | `X-Turn-Id`, `X-Conversation-Id`. |
 | `valid_id(value)` | The value if it matches `[A-Za-z0-9._:-]{1,64}` (same rule as APIM `agent.xml`), else `""`. |
-| `current_turn(ctx=None)` | `(conversation_id, turn_id)` from baggage keys `igm.conversation_id` / `igm.turn_id`, `""` when absent. |
+| `current_turn(ctx=None)` | `(conversation_id, turn_id)` from baggage keys `stss.conversation_id` / `stss.turn_id`, `""` when absent. |
 | `bind_turn(conversation_id, turn_id)` | Context manager: sets the baggage (and `turn.id` / `conversation.id` on the current span, which started before the IDs were known) for the block. |
 | `attached(ctx)` | Makes an extracted context current for the block, so its baggage reaches child spans and logs (`start_as_current_span(context=...)` alone would only parent the span). Used by `AgentWorker`. |
-| `start_turn(conversation_id, turn_id, **fields)` | Starts a turn (invalid or missing turn ID → new UUID; invalid conversation ID → `""`) and yields a `Turn`, or joins the turn already bound (`entry=False`, no records). Logs `turn_started` and, on exit, `turn_completed` with `outcome` and `duration_ms` on logger `igm.turn` (`event_category = turn`), unless the turn was marked `deferred`. An exception sets outcome `error` unless the code already set one. |
+| `start_turn(conversation_id, turn_id, **fields)` | Starts a turn (invalid or missing turn ID → new UUID; invalid conversation ID → `""`) and yields a `Turn`, or joins the turn already bound (`entry=False`, no records). Logs `turn_started` and, on exit, `turn_completed` with `outcome` and `duration_ms` on logger `stss.turn` (`event_category = turn`), unless the turn was marked `deferred`. An exception sets outcome `error` unless the code already set one. |
 | `record_turn_completed(conversation_id, turn_id, outcome, duration_ms, **fields)` | Logs `turn_completed` for a deferred turn, from the worker that finished it (possibly another replica). Nothing is logged for an invalid turn ID. |
 | `Turn` | `conversation_id`, `turn_id`, `outcome` (`completed`, `blocked_input`, `censored_output`, `killed`, `error`), `entry`, `deferred` (set by `agent_app` once the request is queued). |
 | `TurnSpanProcessor` | Copies the baggage onto every span at start (`turn.id`, `conversation.id`). |
@@ -1174,13 +1174,13 @@ The documents index definition, the one contract between the two ingestion paths
 `name` set), `vector_dimensions()` (of `contentVector`), `index_name(name)` (Azure's naming rule,
 checked before any request, `IndexNameError`), `SEARCH_API_VERSION` (`2024-07-01`) and
 `create_index`. CLI for operators, who hold a role that may manage indexes:
-`SEARCH_ENDPOINT=... python -m igm_shared.doc_index hr-docs [NAME ...]` (`make doc-index`);
+`SEARCH_ENDPOINT=... python -m stss_shared.doc_index hr-docs [NAME ...]` (`make doc-index`);
 `SEARCH_API_KEY` if set, else an Entra token from `azure_auth.credential()`. No service uses it
 at runtime.
 
 ## Kill switch in the services
 
-The package [`igm_kill_switch`](kill_switch/README.md) (in `backend/kill_switch/`) is the
+The package [`stss_kill_switch`](kill_switch/README.md) (in `backend/kill_switch/`) is the
 in-process half of the kill switch; APIM enforces the same state inline on `/supervisor/*`,
 `/openai/*` and the outbound facades (global, route `*:<facade>`, and the calling agent, which
 APIM resolves from the token's client ID; on `/mcp` the client is the agents app, so only global
@@ -1235,7 +1235,7 @@ A global kill matches at every point. Each refusal logs the security event
 
 The 503 body shows only the incident: `{"error": "kill_switch", "message": "This assistant is
 temporarily disabled. Please try again later.", "incident_id": "..."}` with headers
-`Retry-After: 300` and `X-IGM-Kill-Switch: engaged` (plus `X-Turn-Id` from `agent_app`).
+`Retry-After: 300` and `X-STSS-Kill-Switch: engaged` (plus `X-Turn-Id` from `agent_app`).
 
 **Inside the handlers.** The specialists' bus handlers catch every exception, so a
 `KillSwitchEngaged` from `McpClient` or `AoaiClient`, or an MCP 503 (`httpx.HTTPStatusError`),
@@ -1257,7 +1257,7 @@ The services label all their telemetry with the turn so the curator in
 ```
 SPA        X-Conversation-Id (chat), X-Turn-Id (message task ID)
 APIM       validates both (regex), new GUID for a bad/missing X-Turn-Id, deletes `baggage`
-Supervisor start_turn() in POST /a2a/tasks: baggage igm.turn_id / igm.conversation_id;
+Supervisor start_turn() in POST /a2a/tasks: baggage stss.turn_id / stss.conversation_id;
            turn_started; X-Turn-Id response header (202 and HTTPException errors);
            turn marked deferred once queued (no turn_completed here)
   | Service Bus inbox message               application property `baggage` (inject)
@@ -1276,7 +1276,7 @@ In every service, inside a turn:
   `AppDependencies` `Properties`;
 - **log records** get `turn_id`, `conversation_id` and `trace_id` (`TurnLogFilter`): `AppTraces`
   `Properties`, and console lines in `ContainerAppConsoleLogs_CL` read
-  `INFO igm.turn [turn=<id> trace=<id>]: Turn <id> started`;
+  `INFO stss.turn [turn=<id> trace=<id>]: Turn <id> started`;
 - only the **entry agent** (the supervisor) writes `turn_started` (intake) and `turn_completed`
   (intake for a request refused before it was queued, else its inbox worker). The specialists and
   MCP never call `start_turn` and have no HTTP task endpoint, so they add spans and logs to the
@@ -1498,12 +1498,12 @@ redacted prompt), `<sub>: replied to task ...` (redacted answer), `Session ... d
 ## Telemetry contract
 
 Application Insights is workspace-based, so all of this is queryable in Log Analytics
-(`log-igmpilot`). Azure Monitor alerts, the workbook and Sentinel rules in
+(`log-stsspilot`). Azure Monitor alerts, the workbook and Sentinel rules in
 `infra/modules/monitoring` depend on these names; change both sides together.
 
-**Role names** (`AppRoleName`): `igm-pilot.supervisor`, `igm-pilot.specialist-hr`,
-`igm-pilot.specialist-research`, `igm-pilot.mcp-server`, and the memory job's
-`igm-pilot.memory-builder`.
+**Role names** (`AppRoleName`): `stss-pilot.supervisor`, `stss-pilot.specialist-hr`,
+`stss-pilot.specialist-research`, `stss-pilot.mcp-server`, and the memory job's
+`stss-pilot.memory-builder`.
 
 **Metrics** (`AppMetrics.Name`, dimensions in `Properties`):
 
@@ -1531,7 +1531,7 @@ MCP server's `tool_<name>`.
 
 - `event_category = conversation`: `caller_oid` and `prompt_redacted` (intake), or `task_id`,
   `caller_oid` and `answer_redacted` (`Task <id> answered`, inbox worker).
-- `event_category = turn` (logger `igm.turn`, supervisor only): `event_type` `turn_started` or
+- `event_category = turn` (logger `stss.turn`, supervisor only): `event_type` `turn_started` or
   `turn_completed`, `turn_id`, `conversation_id`, `agent`, `caller_oid`, `client_ip`;
   `turn_completed` adds `outcome` and `duration_ms`, and `task_id` when the inbox worker logs it
   (`duration_ms` then runs from acceptance to the stored answer). The audit envelope curator
@@ -1552,8 +1552,8 @@ MCP server's `tool_<name>`.
 | `outbound_blocked` | MCP `web_search` (outbound check) | `tool`, `rule`, `query_length` |
 | `rate_limited` | `rate_limiter` (INFO level) | — |
 | `secret_access_denied` | MCP `key_vault` tool | `secret_name` |
-| `kill_switch_blocked` | `igm_kill_switch.guards` at every choke point | `enforcement_point`, `enforcing_agent`, `scope`, `target`, `incident_id`, `kill_reason` |
-| `kill_switch_state_changed` | `igm_kill_switch.enforcer`, once per new state version a replica reads (WARNING with kills, INFO without) | `enforcing_agent`, `version`, `previous_version`, `kills`, `incident_ids`, `state_updated_at` |
+| `kill_switch_blocked` | `stss_kill_switch.guards` at every choke point | `enforcement_point`, `enforcing_agent`, `scope`, `target`, `incident_id`, `kill_reason` |
+| `kill_switch_state_changed` | `stss_kill_switch.enforcer`, once per new state version a replica reads (WARNING with kills, INFO without) | `enforcing_agent`, `version`, `previous_version`, `kills`, `incident_ids`, `state_updated_at` |
 
 `claimed_caller_oid` is what the message body claims; it is untrusted.
 
@@ -1562,7 +1562,7 @@ for either ID outside a turn or span.
 
 ## Configuration (environment variables)
 
-Read by `igm_shared.config.Settings` unless noted. "Azure" lists where Terraform
+Read by `stss_shared.config.Settings` unless noted. "Azure" lists where Terraform
 (`infra/modules/container_apps`) sets it: "agents" = the three agent apps (one `for_each` over
 the `supervisor` and `specialist` entries of `infra/agents.yaml`), "MCP" = the MCP app, "job" =
 the memory job, "all" = all of them; "—" = not set (the default applies). `{gw}` is the APIM
@@ -1572,12 +1572,12 @@ gateway URL (see [APIM outbound facades](#apim-outbound-facades)).
 | --- | --- | --- | --- |
 | `AZURE_TENANT_ID` | empty | Token validation, OBO, managed identity. **Empty = local dev mode** (no signature checks, no OBO, plain task tokens). | all |
 | `AZURE_CLIENT_ID` | empty | User-assigned managed identity client ID (`DefaultAzureCredential`). | all |
-| `API_AUDIENCE` | `api://igm-pilot-agents` | Accepted audience; `{API_AUDIENCE}/.default` is the managed identity scope for APIM `/openai`. MCP sets it to `api://igm-pilot-mcp`. | all |
+| `API_AUDIENCE` | `api://stss-pilot-agents` | Accepted audience; `{API_AUDIENCE}/.default` is the managed identity scope for APIM `/openai`. MCP sets it to `api://stss-pilot-mcp`. | all |
 | `API_CLIENT_ID` | empty | Accepted audience for v2 tokens (the app's client ID). | agents, MCP |
 | `AGENTS_APP_CLIENT_ID` | empty | Client ID used for the OBO exchange. Required with a tenant. | agents |
 | `AZURE_CLIENT_SECRET` | empty | OBO client secret (local dev only; Azure uses the federated credential). | — |
-| `MCP_API_SCOPE` | `api://igm-pilot-mcp/tool_access` | OBO target scope. | agents |
-| `MCP_API_AUDIENCE` | `api://igm-pilot-mcp` | Audience the workers (inbox and specialists) accept for task tokens. | agents |
+| `MCP_API_SCOPE` | `api://stss-pilot-mcp/tool_access` | OBO target scope. | agents |
+| `MCP_API_AUDIENCE` | `api://stss-pilot-mcp` | Audience the workers (inbox and specialists) accept for task tokens. | agents |
 | `MCP_API_CLIENT_ID` | empty | Same, v2 form. | agents |
 | `TASK_TOKEN_KEYS` | `{}` | Agent → Key Vault key ID (JSON: `supervisor`, `hr`, `research`). | agents: `{gw}/keyvault/keys/task-token-<agent>` |
 | `TASK_MAX_AGE_SECONDS` | `240` | Workers (specialists and the inbox) drop older tasks. | — |
@@ -1626,18 +1626,18 @@ gateway URL (see [APIM outbound facades](#apim-outbound-facades)).
 | `MEMORY_CANDIDATES` / `MEMORY_ITEMS` / `MEMORY_HALF_LIFE_DAYS` | `20` / `5` / `30` | Memory: search candidates per turn; items per destination; time-decay half-life (days). | — |
 | `RATE_LIMIT_PER_MINUTE` | `60` | Token bucket refill. | — |
 | `RATE_LIMIT_BURST` | `10` | Token bucket size. | — |
-| `APIM_INSTANCE_NAME` | `apim-igmpilot` | Defined in `Settings`, not used. | — |
+| `APIM_INSTANCE_NAME` | `apim-stsspilot` | Defined in `Settings`, not used. | — |
 | `APP_INSIGHTS_CONNECTION_STRING` | — | Read by `agent_app`, the MCP app and the memory job (`os.environ`); enables export. | all |
-| `PHOENIX_COLLECTOR_ENDPOINT` / `PHOENIX_API_KEY` / `PHOENIX_PROJECT_NAME` | — / — / `igm-agents` | [`eval_tracing`](#eval_tracing) (`os.environ`): agent workflow traces to Phoenix, only when endpoint and key are both set. | agents, when Phoenix export is on (`phoenix_url` and its API key secret set; the key as a Key Vault secret reference) |
+| `PHOENIX_COLLECTOR_ENDPOINT` / `PHOENIX_API_KEY` / `PHOENIX_PROJECT_NAME` | — / — / `stss-agents` | [`eval_tracing`](#eval_tracing) (`os.environ`): agent workflow traces to Phoenix, only when endpoint and key are both set. | agents, when Phoenix export is on (`phoenix_url` and its API key secret set; the key as a Key Vault secret reference) |
 | `OTEL_SDK_DISABLED` | — | `true` skips telemetry setup (set by `tests/conftest.py`). | — |
 
-Kill switch, read by `igm_kill_switch.enforcer.KillSwitchSettings.from_env()` (`os.environ`, once
+Kill switch, read by `stss_kill_switch.enforcer.KillSwitchSettings.from_env()` (`os.environ`, once
 per process; not part of `Settings`):
 
 | Variable | Default | Used for | Azure |
 | --- | --- | --- | --- |
 | `KILL_SWITCH_STATE_URL` | empty | Where the state is read: `https://<apim>/governance/kill-switch`, or `file:///path.json` for local drills. **Empty = kill switch disabled** (nothing is ever killed). | all: `{APIM gateway}/governance/kill-switch` |
-| `KILL_SWITCH_TOKEN_SCOPE` | empty | Scope of the managed identity token sent with the state request; empty = no `Authorization` header. | all: `api://igm-pilot-agents/.default` |
+| `KILL_SWITCH_TOKEN_SCOPE` | empty | Scope of the managed identity token sent with the state request; empty = no `Authorization` header. | all: `api://stss-pilot-agents/.default` |
 | `KILL_SWITCH_REFRESH_SECONDS` | `5` | How long a read state is reused; bounds how long a replica keeps serving after a kill. | — (default) |
 | `KILL_SWITCH_MAX_STALE_SECONDS` | `60` | How long the last good state is used while reads fail; after that, or if it was never read, fail closed. | — (default) |
 | `KILL_SWITCH_FAIL_MODE` | `closed` | `open` keeps serving (last good state, or nothing killed) when the state cannot be read; any other value fails closed with a synthetic global kill. | — (default) |
@@ -1673,7 +1673,7 @@ the `supervisor-inbox`, `supervisor-replies`, `hr` and `research` subscriptions.
 `TASK_STORE_ENDPOINT` empty to keep task state in the supervisor process (run one supervisor
 only). If you point a local stack at the deployed namespace, the deployed agents compete for the
 same subscriptions: a request taken by a deployed supervisor is answered into the deployed task
-store, and the local `GET` never sees it. `igm_shared` imports `igm_kill_switch`, so both
+store, and the local `GET` never sees it. `stss_shared` imports `stss_kill_switch`, so both
 packages must be installed (the kill switch tests add `backend/kill_switch` to `sys.path`
 themselves).
 
@@ -1683,7 +1683,7 @@ service at one file and engage kills with the CLI (refresh 5 s by default):
 ```bash
 export KILL_SWITCH_STATE_URL=file:///tmp/kill-switch.json
 cd backend/kill_switch
-python -m igm_kill_switch --file /tmp/kill-switch.json engage agent hr --reason drill
+python -m stss_kill_switch --file /tmp/kill-switch.json engage agent hr --reason drill
 ```
 
 With an `https://` URL and no token scope, the request goes out without a token; APIM answers
@@ -1728,14 +1728,14 @@ four, plus the audit envelope curator image `audit/turn-curator` (built from
 (`memory_job/Dockerfile`, context `backend/`) and the kill-switch job image `jobs/kill-switch`
 (`kill_switch/Dockerfile`, context `backend/`, the kill switch package only), tagged `latest` and
 the git short SHA; `make rollout` then rolls all four container apps (and the jobs
-`caj-igmpilot-turn-curator`, `caj-igmpilot-memory-builder` and, if it exists,
-`caj-igmpilot-kill-switch`) to `latest` with a fresh revision suffix. Terraform already keeps one
+`caj-stsspilot-turn-curator`, `caj-stsspilot-memory-builder` and, if it exists,
+`caj-stsspilot-kill-switch`) to `latest` with a fresh revision suffix. Terraform already keeps one
 replica of each agent (`min_replicas = 1`); `make min-replicas` sets the same for the specialists
 by hand. One image by hand:
 
 ```bash
 az acr build \
-  --registry crigmpilot \
+  --registry crstsspilot \
   --image "agents/supervisor:latest" \
   --file backend/agents/supervisor/Dockerfile \
   backend/
@@ -1743,10 +1743,10 @@ az acr build \
 
 | Image | Dockerfile | Container App |
 | --- | --- | --- |
-| `agents/supervisor` | `backend/agents/supervisor/Dockerfile` | `ca-igmpilot-supervisor` |
-| `agents/hr` | `backend/agents/specialist_hr/Dockerfile` | `ca-igmpilot-hr` |
-| `agents/research` | `backend/agents/specialist_research/Dockerfile` | `ca-igmpilot-research` |
-| `mcp-server` | `backend/mcp_server/Dockerfile` | `ca-igmpilot-mcp` |
+| `agents/supervisor` | `backend/agents/supervisor/Dockerfile` | `ca-stsspilot-supervisor` |
+| `agents/hr` | `backend/agents/specialist_hr/Dockerfile` | `ca-stsspilot-hr` |
+| `agents/research` | `backend/agents/specialist_research/Dockerfile` | `ca-stsspilot-research` |
+| `mcp-server` | `backend/mcp_server/Dockerfile` | `ca-stsspilot-mcp` |
 
 - `--file` is resolved from the **current directory**, not from the build context.
 - In zsh, write the image as `"${name}:latest"`: an unbraced `"$1:latest"` applies the `:l`
@@ -1763,13 +1763,13 @@ suffix; it pulls whatever `latest` points to at that moment:
 
 ```bash
 az containerapp update \
-  -n ca-igmpilot-supervisor \
-  -g rg-igm-architecture-design \
-  --image "crigmpilot.azurecr.io/agents/supervisor:latest" \
+  -n ca-stsspilot-supervisor \
+  -g rg-stss-architecture-design \
+  --image "crstsspilot.azurecr.io/agents/supervisor:latest" \
   --revision-suffix "rel$(date +%m%d%H%M)"
 ```
 
-Check the build time first (`az acr repository show --name crigmpilot --image
+Check the build time first (`az acr repository show --name crstsspilot --image
 "agents/supervisor:latest" --query lastUpdateTime -o tsv`).
 
 ## Testing
@@ -1826,7 +1826,7 @@ Top level (`tests/`, 686):
 | `test_telemetry.py` | 8 | 2.8 | Tracer provider, resource, trace/log/metric exporters, the shared credential by default. |
 | `test_delegation.py` | 6 | 2.9 | Policy allow/deny, invalid policy. |
 | `test_agent_registry.py` | 45 | 2.11 | `infra/agents.yaml` rules (one supervisor; specialists have route, labels, user group; at most one `route_fallback`; code for every agent); `AGENT_LABEL_POLICY`, `AGENT_REGISTRY` and `DELEGATION_POLICY` built as Terraform does match the `config.py` defaults; `registry.py` (sorted specialists, display names, unreadable registry → no specialists); the router prompt lists every specialist, a new one is routable; the `GET /governance/agents` policy; agent cards from the registry; API Center limits; `calls` (known values, at most 20 calling `mcp`, the code uses what it declares, Terraform grants only declared calls, every agent reads the kill switch). |
-| `test_people_access.py` | 44 | 2.12 | People files (`infra/env/*/people/`: required files, named users or known teams, no duplicates or emails, least-privilege directory roles, CODEOWNERS, `members.tfvars` retired, `make access-plan` applies only merged files); the APIM fragment `igm-platform-access` (well formed, 403 with a `detail`, ignores the `User` role, after `validate-jwt`; the agents app does not require assignment); the access review (findings, report, Graph batches of 20, retries after `Retry-After`, next pages). |
+| `test_people_access.py` | 44 | 2.12 | People files (`infra/env/*/people/`: required files, named users or known teams, no duplicates or emails, least-privilege directory roles, CODEOWNERS, `members.tfvars` retired, `make access-plan` applies only merged files); the APIM fragment `stss-platform-access` (well formed, 403 with a `detail`, ignores the `User` role, after `validate-jwt`; the agents app does not require assignment); the access review (findings, report, Graph batches of 20, retries after `Retry-After`, next pages). |
 | `test_aoai_client.py` | 18 | 3.1 | Chat, embed, errors, managed identity mode, no subscription key header, fallback model (on 404/429/5xx and timeouts; not on 400/401/403; both down; none configured). |
 | `test_mcp_client.py` | 9 | 3.2 | Tools, call tool, OBO, no user-token fallback. |
 | `test_key_vault.py` | 6 | 3.3 | `KeyVaultClient`: credential token used, no token → no call, 404, no vault URL. |
@@ -1838,7 +1838,7 @@ Top level (`tests/`, 686):
 | `test_task_store.py` | 7 | 3.12 | Table Storage REST: upsert with a storage token, keys escaped, load, missing → `None`, errors raise, long answers clipped; pending task goes stale. |
 | `test_apim_outbound_policy.py` | 6 | 3.13 | `passthrough.xml`: renders to well-formed XML, validates the caller's token for the backend audience (v1 and v2 issuers), only listed callers pass, token forwarded unchanged, kill switch before and after authentication, Terraform passes every template variable. |
 | `test_ingest_docs.py` | 46 | 3.14 | Event-driven doc ingestion (Azure Function, queue trigger): queue message → blob event (Event Grid or CloudEvents, plain or base64) → the blob's current state → upsert or delete by `source_blob` (idempotent, order-independent), ACL fails closed, transient errors raised for a queue retry, APIM `/blob` and `/search` requests. |
-| `test_doc_index.py` | 20 | 3.15 | The documents index definition (`igm_shared.doc_index`), shared by both ingestion paths: fields, vector size, own copy per index, one schema file, packaged; index names; create/update PUT; CLI. |
+| `test_doc_index.py` | 20 | 3.15 | The documents index definition (`stss_shared.doc_index`), shared by both ingestion paths: fields, vector size, own copy per index, one schema file, packaged; index names; create/update PUT; CLI. |
 | `test_supervisor.py` | 29 | 4.1–4.2 | Health; aggregated answer through POST + inbox + GET (routing and aggregation use `managed_identity=True`), each specialist's reply returned for the history, unreported groups stay unknown; routing failure fails closed; no answer at all (routing or every specialist failed) fails the task, a denial is still an answer; general questions answered by the supervisor and kept as its own reply, an unknown route is general, route parsing, a specialist wins over general, a killed general route declines; no results, aggregation failure, missing access, missing access plus another failure, partial denial described plainly. |
 | `test_specialist_hr.py` | 6 | 4.3–4.4 | Health, no HTTP task endpoint, bus answer, document groups reported, MCP error, empty search. |
 | `test_specialist_research.py` | 5 | 4.5–4.6 | Health, no HTTP task endpoint, bus answer, grounded answer with sources, empty results. |
@@ -1861,7 +1861,7 @@ Kill switch ([`tests/kill_switch/`](tests/kill_switch), 169, `test.sh` 7.1):
 | `test_manifest.py` | 42 | Packaged manifest loads, schema file current, manifest matches the code (MCP tool names, delegation targets, `general` as a direct route, default deployments, the APIM outbound facades of `apim_outbound.tf` and the route `passthrough.xml` checks), facade kills only as `*:<facade>`, facade callers enforce agent kills at `apim.outbound`, model fallbacks (the chat model's is the configured fallback, Phoenix's falls back to the eval deployment, a fallback must be another model of the same kind), known targets accepted and unknown ones rejected, inconsistent manifests, a direct route shadowing an agent and unknown fields rejected. |
 | `test_enforcer.py` | 16 | Disabled without URL, file state (missing file, kill, release), HTTP state (managed identity token, cache for the refresh interval, last good state while fresh, fail closed when stale, never read or invalid, `KILL_SWITCH_FAIL_MODE=open`, no retry within the interval), `kill_switch_state_changed` once per version, `kill_switch_blocked`, `enforce_http` 503, `this_agent`. |
 | `test_controller.py` | 17 | File store (engage/release, unknown target, conflict), APIM named value store (ETag, conflict retried, long-running update), operator identity, verification (per-scope probes, 503 detection, waiting for a version), CLI (global needs confirmation, unknown target, release not engaged, verify). |
-| `test_automation.py` | 15 | Automatic containment (`igm_kill_switch.automation`) through the CLI: with `KILL_SWITCH_AUTOMATION_ALLOWED`, only listed kills, never global or supervisor, never releases, an engaged kill not rewritten, the reason must mark it automatic, rate limited, status still works; an operator's session is unrestricted. |
+| `test_automation.py` | 15 | Automatic containment (`stss_kill_switch.automation`) through the CLI: with `KILL_SWITCH_AUTOMATION_ALLOWED`, only listed kills, never global or supervisor, never releases, an engaged kill not rewritten, the reason must mark it automatic, rate limited, status still works; an operator's session is unrestricted. |
 | `test_choke_points.py` | 18 | Every choke point: `/a2a/tasks` 503 without queuing, another agent's kill still serves, `AGENT_ROLE` over the card name, a kill engaged after acceptance stops the inbox worker, a kill raised mid-request fails the task, `AoaiClient` model/agent kills, `McpClient` route kill for one agent only, fan-out skips killed targets, worker refuses killed agent and route, MCP `/tools/call` 503 for a tool or agent `mcp`, `web_search` model kill. |
 | `test_apim_policies.py` | 8 | APIM policy XML well formed, the fragment uses the named values Terraform creates and the documented variables, its scopes match Python, the named value encoding round-trips, the governance policy never includes the fragment. |
 | `test_audit_envelope.py` | 14 | With the audit envelope: refused turns have outcome `killed` under the gateway's turn ID, `X-Turn-Id` on the 503, `kill_switch_*` events are security-category and stamped with the turn (also across Service Bus), other outcomes not mislabelled. |
@@ -1887,7 +1887,7 @@ whole-suite run and CI (`ci.yml`) run them all. Lint and format: `ruff check bac
 
 ## Troubleshooting
 
-Start with the logs: `az containerapp logs show -n <app> -g rg-igm-architecture-design --tail 100`
+Start with the logs: `az containerapp logs show -n <app> -g rg-stss-architecture-design --tail 100`
 (live, needs a running replica), or Log Analytics (`AppTraces`, `ContainerAppConsoleLogs_CL`).
 
 | Symptom | Likely cause |
@@ -1897,7 +1897,7 @@ Start with the logs: `az containerapp logs show -n <app> -g rg-igm-architecture-
 | `GET /a2a/tasks/{id}` answers 404 for a task just submitted | Another user's token, or a different replica with the in-process store (`TASK_STORE_ENDPOINT` empty with more than one replica). |
 | Task `failed` with "I encountered an issue..." | The task was stale or its token was refused, or the handler raised (the supervisor logs `supervisor: task <id> failed`); or no answer came at all: every specialist failed (`Specialist <name> failed (...): <error>`), or routing failed (`Routing failed, not answering`, e.g. both chat models killed or unavailable), or the general answer failed. |
 | Answer "...you lack permission or access to the HR assistant..." | The delegation policy refused every specialist the question needed: the user is not in that agent's user group (`delegation_denied` event). |
-| 403 from APIM `/supervisor` with a JSON `detail` | The platform access gate `igm-platform-access`: the user is in no agent user group or environment group (`infra/env/<stage>/people/`), or signed in before being added (sign in again). |
+| 403 from APIM `/supervisor` with a JSON `detail` | The platform access gate `stss-platform-access`: the user is in no agent user group or environment group (`infra/env/<stage>/people/`), or signed in before being added (sign in again). |
 | A follow-up question loses the earlier conversation's facts | Expected with `CONTEXT_SHORT_MEMORY_TOKENS=0` (the default) for *other* conversations; within one conversation only the last `CONTEXT_CURRENT_TURNS` turns are used, and only pieces the destination may receive (`labels.may_receive`). |
 | `Timed out waiting for specialist response`, no `<sub>: received task` from the specialist | The specialist has no running replica, or its worker cannot open sessions (look for `could not open a Service Bus session`). |
 | 403 from an APIM facade (`/keyvault`, `/tables`, `/mcp`, ...) | The caller's client ID is not in that facade's caller list (`infra/apim_outbound.tf`); 401 means the token's audience or issuer does not match the backend. |
@@ -1912,7 +1912,7 @@ Start with the logs: `az containerapp logs show -n <app> -g rg-igm-architecture-
 | 500 with `Name or service not known` in `content_safety` | `CONTENT_SAFETY_ENDPOINT` does not resolve (needs the account's custom subdomain). |
 | `SessionLockLostError` | A held session outlived its lock without renewal (fixed by `AutoLockRenewer`). |
 | No data in Application Insights | `APP_INSIGHTS_CONNECTION_STRING` missing, or an old image; data takes a few minutes to appear. Exporter 401/403: the identity lacks Monitoring Metrics Publisher on App Insights (local auth is disabled, so the connection string alone is refused), or the role is still propagating; locally, your `az login` needs that role. |
-| 503 `{"error": "kill_switch", ...}` with `X-IGM-Kill-Switch: engaged` | A kill is engaged (APIM or the service). `make kill-switch-status` (or `python -m igm_kill_switch status`) lists them; the `kill_switch_blocked` event names the point and scope. |
+| 503 `{"error": "kill_switch", ...}` with `X-STSS-Kill-Switch: engaged` | A kill is engaged (APIM or the service). `make kill-switch-status` (or `python -m stss_kill_switch status`) lists them; the `kill_switch_blocked` event names the point and scope. |
 | Everything refused, kill reason `Kill switch state unavailable (fail closed)`, no kill engaged | The service cannot read the state: `KILL_SWITCH_STATE_URL` wrong, APIM governance API returns 401/403/5xx (no `KILL_SWITCH_TOKEN_SCOPE`, or the identity has no app role on the agents app, so the platform access gate answers 403, e.g. MCP without `KillSwitch.Read`), or the named value is not valid. Look for `Kill switch state could not be read` in the console logs. |
 | Specialist error `Disabled by kill switch (...)` | A fan-out (`fan_out`) or worker (`agent_worker`) kill, or a model/route kill raised inside the handler. |
 | Research specialist error `Server error '500 ...'` while `gpt-4.1-mini` (or `WEB_SEARCH_AGENT_MODEL`) is killed | The `mcp.web_search` model check raises inside `/tools/call`, which returns 500, not 503 (see [Known gaps](#known-gaps)). The MCP logs have the `kill_switch_blocked` event. |

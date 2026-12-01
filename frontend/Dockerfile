@@ -9,7 +9,7 @@ COPY . .
 # build arguments (setting them as runtime environment has no effect).
 ARG VITE_AAD_TENANT_ID=""
 ARG VITE_AAD_CLIENT_ID=""
-ARG VITE_API_SCOPE="api://igm-pilot-agents/agent_access"
+ARG VITE_API_SCOPE="api://stss-pilot-agents/agent_access"
 ARG VITE_API_BASE_URL="/supervisor"
 ENV VITE_AAD_TENANT_ID=$VITE_AAD_TENANT_ID \
     VITE_AAD_CLIENT_ID=$VITE_AAD_CLIENT_ID \

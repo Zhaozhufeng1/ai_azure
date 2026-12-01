@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from igm_shared.content_safety import ModerationResult, ModerationSeverity
+from stss_shared.content_safety import ModerationResult, ModerationSeverity
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +26,7 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     os.environ["APIM_BASE_URL"] = "http://test-apim:9000"
     os.environ["AOAI_CHAT_DEPLOYMENT"] = "gpt-4o"
     os.environ["AOAI_API_VERSION"] = "2024-06-01"
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
@@ -56,8 +56,8 @@ class TestSupervisorA2ATasks:
         Service Bus is the conftest FakeInbox: drain() runs the supervisor's
         real handler in a real InboxWorker.
         """
-        from igm_shared.auth import CallerContext, validate_token
-        from igm_shared.rate_limiter import check_rate_limit
+        from stss_shared.auth import CallerContext, validate_token
+        from stss_shared.rate_limiter import check_rate_limit
 
         from tests.conftest import user_token
 
@@ -84,8 +84,8 @@ class TestSupervisorA2ATasks:
             approved=True, severity=ModerationSeverity.SAFE, reason="", categories=[]
         )
         self._patchers = [
-            patch("igm_shared.agent_app.moderate_text", AsyncMock(return_value=safe)),
-            patch("igm_shared.task_intake.moderate_text", AsyncMock(return_value=safe)),
+            patch("stss_shared.agent_app.moderate_text", AsyncMock(return_value=safe)),
+            patch("stss_shared.task_intake.moderate_text", AsyncMock(return_value=safe)),
             patch("agents.supervisor.app.AoaiClient"),
             patch("agents.supervisor.app.WorkflowOrchestrator"),
         ]
@@ -166,7 +166,7 @@ class TestSupervisorA2ATasks:
         import asyncio
 
         from agents.supervisor.app import handle_inbox_task
-        from igm_shared.message_bus import TaskMessage
+        from stss_shared.message_bus import TaskMessage
 
         self._mock_aoai.chat.side_effect = ["hr, research", "Combined."]
         self._mock_orchestrator.fan_out.return_value = {
@@ -219,7 +219,7 @@ class TestSupervisorA2ATasks:
         import asyncio
 
         from agents.supervisor.app import handle_inbox_task
-        from igm_shared.message_bus import TaskMessage
+        from stss_shared.message_bus import TaskMessage
 
         self._mock_aoai.chat.side_effect = ["hr", "Combined."]
         self._mock_orchestrator.fan_out.return_value = {
@@ -251,7 +251,7 @@ class TestSupervisorA2ATasks:
         import asyncio
 
         from agents.supervisor.app import handle_inbox_task
-        from igm_shared.message_bus import TaskMessage
+        from stss_shared.message_bus import TaskMessage
 
         task = TaskMessage(
             task_id="t-fail",
@@ -316,7 +316,7 @@ class TestSupervisorA2ATasks:
         import asyncio
 
         from agents.supervisor.app import handle_inbox_task
-        from igm_shared.message_bus import TaskMessage
+        from stss_shared.message_bus import TaskMessage
 
         self._mock_aoai.chat.side_effect = ["general", "Hello! How can I help?"]
         task = TaskMessage(
@@ -378,8 +378,8 @@ class TestSupervisorA2ATasks:
 
     def test_general_route_killed_declines(self) -> None:
         """Kill switch route supervisor:general: a plain decline, no LLM answer."""
-        from igm_kill_switch import KillSwitchEngaged
-        from igm_kill_switch.state import Kill
+        from stss_kill_switch import KillSwitchEngaged
+        from stss_kill_switch.state import Kill
 
         self._mock_aoai.chat.side_effect = ["general"]
         killed = KillSwitchEngaged(Kill(scope="route", target="supervisor:general"), "general")

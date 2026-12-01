@@ -4,14 +4,14 @@ Runs as a scheduled Container Apps job (infra/modules/audit_envelope). Each run:
 
   1. Picks the window [now - lag - catchup, now - lag). The lag lets the
      slowest sources (platform logs and metrics) arrive first.
-  2. Runs the workspace function IgmTurnEnvelopes(start, end) (from
+  2. Runs the workspace function StssTurnEnvelopes(start, end) (from
      infra/modules/audit_envelope/kql/turn_envelopes.kql) for that window, minus the turns
-     already in IgmTurnEnvelope_CL. So a failed or skipped run is caught up by
+     already in StssTurnEnvelope_CL. So a failed or skipped run is caught up by
      the next one, and a window is never written twice once it is queryable.
   3. Trims list columns that would exceed Log Analytics' column size limit.
   4. Uploads the envelopes through the Logs Ingestion API (data collection
-     rule -> custom table IgmTurnEnvelope_CL), where Sentinel and the
-     IgmTurnEnvelope function read them.
+     rule -> custom table StssTurnEnvelope_CL), where Sentinel and the
+     StssTurnEnvelope function read them.
   5. Copies the stored envelopes of rated turns into their rating records
      (feedback_traces.py), when FEEDBACK_TABLE_ENDPOINT is set.
   6. Copies the ratings to the eval platform as Phoenix trace annotations
@@ -26,8 +26,8 @@ Settings (environment):
     LOG_ANALYTICS_WORKSPACE_ID  workspace (customer) ID to query
     LOGS_INGESTION_ENDPOINT     data collection endpoint URL
     DCR_IMMUTABLE_ID            data collection rule immutable ID
-    DCR_STREAM_NAME             default Custom-IgmTurnEnvelope_CL
-    ENVELOPE_FUNCTION           default IgmTurnEnvelopes
+    DCR_STREAM_NAME             default Custom-StssTurnEnvelope_CL
+    ENVELOPE_FUNCTION           default StssTurnEnvelopes
     LAG_MINUTES                 default 15
     CATCHUP_MINUTES             default 120
     AZURE_CLIENT_ID             the job's user-assigned managed identity
@@ -47,10 +47,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger("igm.turn_curator")
+logger = logging.getLogger("stss.turn_curator")
 
 CURATOR_VERSION = "1.1"
-TABLE = "IgmTurnEnvelope_CL"
+TABLE = "StssTurnEnvelope_CL"
 
 # Log Analytics truncates a column value above 32 KB; stay under it.
 MAX_COLUMN_BYTES = 30_000
@@ -194,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
             lag=timedelta(minutes=int(os.environ.get("LAG_MINUTES", "15"))),
             catchup=timedelta(minutes=int(os.environ.get("CATCHUP_MINUTES", "120"))),
         )
-    function = os.environ.get("ENVELOPE_FUNCTION", "IgmTurnEnvelopes")
+    function = os.environ.get("ENVELOPE_FUNCTION", "StssTurnEnvelopes")
     query = build_query(start, end, function)
 
     rows = query_envelopes(os.environ["LOG_ANALYTICS_WORKSPACE_ID"], query, start)

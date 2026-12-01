@@ -2,10 +2,10 @@
 
 - Accepts the user prompt (from the chatbot, via APIM) asynchronously: POST
   /a2a/tasks queues it on Service Bus and returns 202; GET /a2a/tasks/{id}
-  returns the answer (igm_shared.agent_app, task_intake).
+  returns the answer (stss_shared.agent_app, task_intake).
 - Its inbox worker takes the queued request off the supervisor-inbox subscription.
 - Builds short-term context per destination from the caller's own labelled
-  history (igm_shared.context): each specialist, and the aggregation, gets
+  history (stss_shared.context): each specialist, and the aggregation, gets
   its own standalone rewrite of the message, from the pieces it may receive.
 - Uses the LLM to decide which specialist(s) to delegate to: hr (internal
   policy), research (complex or current questions), or none, in which case it
@@ -29,18 +29,18 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from igm_kill_switch import KillSwitchEngaged, enforce, this_agent
-from igm_shared import context, conversation_store, eval_tracing, registry
-from igm_shared.a2a import AgentCard, AgentSkill
-from igm_shared.agent_app import create_agent_app
-from igm_shared.aoai_client import AoaiClient
-from igm_shared.clock import today_line
-from igm_shared.config import get_settings
-from igm_shared.labels import AGGREGATION, USER, Labels, destination, may_send
-from igm_shared.message_bus import TaskMessage, WorkflowOrchestrator
-from igm_shared.task_intake import InboxWorker
-from igm_shared.telemetry import add_span_attributes, get_tracer, security_event
-from igm_shared.turn_context import current_turn
+from stss_kill_switch import KillSwitchEngaged, enforce, this_agent
+from stss_shared import context, conversation_store, eval_tracing, registry
+from stss_shared.a2a import AgentCard, AgentSkill
+from stss_shared.agent_app import create_agent_app
+from stss_shared.aoai_client import AoaiClient
+from stss_shared.clock import today_line
+from stss_shared.config import get_settings
+from stss_shared.labels import AGGREGATION, USER, Labels, destination, may_send
+from stss_shared.message_bus import TaskMessage, WorkflowOrchestrator
+from stss_shared.task_intake import InboxWorker
+from stss_shared.telemetry import add_span_attributes, get_tracer, security_event
+from stss_shared.turn_context import current_turn
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ def _router_system() -> str:
 
 
 GENERAL_SYSTEM = (
-    "You are the IGM assistant answering a simple general question directly. "
+    "You are the STSS assistant answering a simple general question directly. "
     "Answer briefly and accurately from general knowledge and the conversation "
     "context. Do not invent company-internal facts (policies, people, figures): if "
     "the question needs them, say the HR assistant can answer HR policy questions. "

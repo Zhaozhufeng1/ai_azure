@@ -40,10 +40,10 @@ class TestContract:
 
     @pytest.mark.asyncio
     async def test_kill_switch_events_are_security_category(self, kill, caplog) -> None:
-        from igm_kill_switch import KillSwitchEngaged, enforce
+        from stss_kill_switch import KillSwitchEngaged, enforce
 
         kill(("agent", "hr"))
-        with caplog.at_level(logging.INFO, logger="igm.security"):
+        with caplog.at_level(logging.INFO, logger="stss.security"):
             with pytest.raises(KillSwitchEngaged):
                 await enforce("test", agent="hr")
         types = {r.event_type: r.event_category for r in caplog.records}
@@ -57,7 +57,7 @@ class TestContract:
 
 @pytest.fixture
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     for name, value in {
         "AZURE_TENANT_ID": "",
@@ -75,7 +75,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def records(caplog: pytest.LogCaptureFixture):
     """Captured turn and security records, stamped by the audit envelope's log filter."""
-    from igm_shared.turn_context import TurnLogFilter
+    from stss_shared.turn_context import TurnLogFilter
 
     turn_filter = TurnLogFilter()
     caplog.handler.addFilter(turn_filter)
@@ -91,10 +91,10 @@ def _events(records: pytest.LogCaptureFixture, event_type: str) -> list[logging.
 
 def _client(agent: str = "supervisor"):
     from fastapi.testclient import TestClient
-    from igm_shared.a2a import AgentCard
-    from igm_shared.agent_app import create_agent_app
-    from igm_shared.auth import CallerContext, validate_token
-    from igm_shared.rate_limiter import check_rate_limit
+    from stss_shared.a2a import AgentCard
+    from stss_shared.agent_app import create_agent_app
+    from stss_shared.auth import CallerContext, validate_token
+    from stss_shared.rate_limiter import check_rate_limit
 
     from tests.conftest import user_token
 
@@ -158,7 +158,7 @@ class TestKilledTurns:
         kill(("model", "gpt-5-mini"))
 
         async def handler(task) -> dict:
-            from igm_kill_switch import enforce
+            from stss_kill_switch import enforce
 
             await enforce("aoai_client", model="gpt-5-mini")
             return {"content": "unreachable"}
@@ -182,10 +182,10 @@ class TestKilledTurns:
         assert completed.turn_id and blocked.turn_id == completed.turn_id
 
     def test_open_scope_turn_completes(self, kill, records, monkeypatch) -> None:
-        from igm_shared.content_safety import ModerationResult
+        from stss_shared.content_safety import ModerationResult
 
         monkeypatch.setattr(
-            "igm_shared.task_intake.moderate_text",
+            "stss_shared.task_intake.moderate_text",
             AsyncMock(return_value=ModerationResult(approved=True)),
         )
         kill(("agent", "hr"))  # another agent
@@ -197,13 +197,13 @@ class TestKilledTurns:
         assert not _events(records, "kill_switch_blocked")
 
     def test_content_safety_block_not_reported_as_killed(self, kill, records, monkeypatch) -> None:
-        from igm_shared.content_safety import ModerationResult, ModerationSeverity
+        from stss_shared.content_safety import ModerationResult, ModerationSeverity
 
         kill(("agent", "hr"))
         blocked = ModerationResult(
             approved=False, severity=ModerationSeverity.HIGH, categories=["Hate"], reason="no"
         )
-        monkeypatch.setattr("igm_shared.agent_app.moderate_text", AsyncMock(return_value=blocked))
+        monkeypatch.setattr("stss_shared.agent_app.moderate_text", AsyncMock(return_value=blocked))
         resp, _ = self._ask(AsyncMock(), TURN_HEADERS)
         assert resp.status_code == 400
         [completed] = _events(records, "turn_completed")
@@ -222,9 +222,9 @@ class TestKilledTurns:
 class TestKilledDelegations:
     @pytest.mark.asyncio
     async def test_fan_out_blocks_are_stamped_with_the_turn(self, kill, records, monkeypatch):
-        from igm_shared.config import get_settings
-        from igm_shared.message_bus import WorkflowOrchestrator
-        from igm_shared.turn_context import bind_turn
+        from stss_shared.config import get_settings
+        from stss_shared.message_bus import WorkflowOrchestrator
+        from stss_shared.turn_context import bind_turn
 
         monkeypatch.setenv("SERVICE_BUS_CONNECTION_STRING", "Endpoint=sb://x/")
         get_settings.cache_clear()
@@ -240,8 +240,8 @@ class TestKilledDelegations:
     @pytest.mark.asyncio
     async def test_specialist_block_carries_the_turn_over_service_bus(self, kill, records):
         """The turn travels as message baggage; the specialist's refusal joins its envelope."""
-        from igm_shared.message_bus import AgentWorker, TaskMessage
-        from igm_shared.turn_context import bind_turn
+        from stss_shared.message_bus import AgentWorker, TaskMessage
+        from stss_shared.turn_context import bind_turn
         from opentelemetry.propagate import inject
 
         kill(("agent", "hr"))

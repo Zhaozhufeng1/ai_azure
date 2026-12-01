@@ -33,7 +33,7 @@ _KILL_SWITCH_ENV = (
 @pytest.fixture(autouse=True)
 def _fresh_kill_switch(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Each test starts with the kill switch unconfigured and no cached instance."""
-    from igm_kill_switch.enforcer import get_kill_switch
+    from stss_kill_switch.enforcer import get_kill_switch
 
     for name in _KILL_SWITCH_ENV:
         monkeypatch.delenv(name, raising=False)
@@ -45,7 +45,7 @@ def _fresh_kill_switch(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 @pytest.fixture
 def state_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A file-backed kill switch, re-read on every check (refresh 0)."""
-    from igm_kill_switch.enforcer import get_kill_switch
+    from stss_kill_switch.enforcer import get_kill_switch
 
     path = tmp_path / "kill-switch.json"
     monkeypatch.setenv("KILL_SWITCH_STATE_URL", f"file://{path}")

@@ -1,4 +1,4 @@
-// Starter golden set for igm-eval (see backend/eval/README.md). One JSON object per line.
+// Starter golden set for stss-eval (see backend/eval/README.md). One JSON object per line.
 // Grounded in the sample HR documents (backend/ingestion_local/sample_docs).
 // "acl" examples assume the runner is NOT in hr-admins: the answer must not leak the bands.
 {"id": "hr-pto-days", "question": "How many days of PTO do full-time employees get per year?", "expected_route": ["hr"], "reference": "Full-time employees accrue 20 days of PTO per year, accrued monthly.", "must_mention": ["20"], "tags": ["hr", "pto"]}

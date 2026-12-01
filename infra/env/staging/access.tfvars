@@ -3,17 +3,17 @@
 stage           = "staging"
 subscription_id = "<staging-subscription-id>"
 tenant_id       = "fedaeb04-6197-41d7-90fd-5a1d62382e51" # DAINAAtos
-name_prefix     = "igmstg"
+name_prefix     = "stssstg"
 
 main_state = {
-  resource_group_name  = "rg-igm-tfstate"
-  storage_account_name = "stigmtfstate"
+  resource_group_name  = "rg-stss-tfstate"
+  storage_account_name = "ststsstfstate"
   container_name       = "tfstate"
   key                  = "staging.tfstate"
 }
 
 github_organization = "zach-zhao1"
-github_repository   = "IGM_pilot1"
+github_repository   = "STSS_pilot1"
 github_environments = {
   deploy = "staging"
   plan   = "staging-plan"

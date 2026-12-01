@@ -1,8 +1,8 @@
-// IgmTurnEnvelopes(start:datetime, end:datetime)
+// StssTurnEnvelopes(start:datetime, end:datetime)
 //
 // One Unified Audit Envelope per conversation turn that ended in [start, end).
 // Saved as a workspace function by infra/modules/audit_envelope; the curator job
-// runs it and stores the rows in IgmTurnEnvelope_CL. Same columns as that
+// runs it and stores the rows in StssTurnEnvelope_CL. Same columns as that
 // table (see backend/audit_envelope/schema/envelope.schema.json).
 //
 // Correlation:
@@ -50,10 +50,10 @@ let windows = turns | project TurnId, From = StartedAt - skew, To = EndedAt + sk
 // Container app short name ("hr") of an App Insights role.
 let appOf = (role: string) {
     case(
-        role == "igm-pilot.supervisor", "supervisor",
-        role == "igm-pilot.specialist-hr", "hr",
-        role == "igm-pilot.specialist-research", "research",
-        role == "igm-pilot.mcp-server", "mcp",
+        role == "stss-pilot.supervisor", "supervisor",
+        role == "stss-pilot.specialist-hr", "hr",
+        role == "stss-pilot.specialist-research", "research",
+        role == "stss-pilot.mcp-server", "mcp",
         "")
 };
 // ---- exact: the agent trace (every span of the turn's trace) ----
@@ -69,7 +69,7 @@ let spans = union
     | extend Attributes = bag_remove_keys(Properties, dynamic(["_MS.ResourceAttributeId", "turn.id", "conversation.id"]));
 let agentTrace = spans
     | summarize
-        Agents = make_set_if(Role, Role startswith "igm-pilot."),
+        Agents = make_set_if(Role, Role startswith "stss-pilot."),
         Apps = make_set_if(appOf(Role), isnotempty(appOf(Role))),
         SpanCount = count(),
         FailedSpanCount = countif(Success == false),

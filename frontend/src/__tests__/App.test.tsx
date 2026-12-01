@@ -77,7 +77,7 @@ describe("App — 5.1 App renders", () => {
 
   it("renders the header with the app title", () => {
     render(<App />);
-    const headings = screen.getAllByText("IGM Pilot");
+    const headings = screen.getAllByText("STSS Pilot");
     expect(headings.length).toBeGreaterThanOrEqual(1);
     // The <h1> in the header should always be present
     expect(headings[0]).toBeInTheDocument();
@@ -85,7 +85,7 @@ describe("App — 5.1 App renders", () => {
 
   it("renders the welcome screen when no messages exist", () => {
     render(<App />);
-    expect(screen.getByText("Welcome to IGM Pilot")).toBeInTheDocument();
+    expect(screen.getByText("Welcome to STSS Pilot")).toBeInTheDocument();
     expect(screen.getByText(/Ask questions about HR policies/)).toBeInTheDocument();
   });
 

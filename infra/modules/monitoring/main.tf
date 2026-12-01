@@ -27,7 +27,7 @@ variable "llm_token_budget_per_hour" { type = number }
 resource "azurerm_monitor_action_group" "main" {
   name                = "${var.name_prefix}-monitoring-ag"
   resource_group_name = var.resource_group_name
-  short_name          = "igm-monitor"
+  short_name          = "stss-monitor"
   email_receiver {
     name          = "notify"
     email_address = var.contact_emails[0]
@@ -456,7 +456,7 @@ resource "azurerm_sentinel_alert_rule_scheduled" "waf_blocked_spike" {
 }
 
 # --- Log Search Alerts on application telemetry ---
-# Metric names and fields come from igm_shared/telemetry.py.
+# Metric names and fields come from stss_shared/telemetry.py.
 
 locals {
   app_alerts = {
@@ -622,13 +622,13 @@ resource "azurerm_monitor_metric_alert" "servicebus_backlog" {
 }
 
 # --- Sentinel: application security rules ---
-# Built on security events from igm_shared.telemetry.security_event() (AppTraces).
+# Built on security events from stss_shared.telemetry.security_event() (AppTraces).
 # Entities map the caller (Entra object ID) and IP so incidents link to them.
 
 locals {
   sentinel_app_rules = {
     task_token_tampering = {
-      display_name = "IGM: Task token tampering"
+      display_name = "STSS: Task token tampering"
       description  = "A specialist could not open a sealed task token: tampering, replay or a forged Service Bus message. Any occurrence is suspicious."
       severity     = "High"
       frequency    = "PT5M"
@@ -642,7 +642,7 @@ locals {
       KQL
     }
     gateway_bypass = {
-      display_name = "IGM: Supervisor called around APIM"
+      display_name = "STSS: Supervisor called around APIM"
       description  = "Repeated calls to the supervisor's public ingress without APIM's gateway token."
       severity     = "Medium"
       frequency    = "PT5M"
@@ -656,7 +656,7 @@ locals {
       KQL
     }
     token_rejections = {
-      display_name = "IGM: Burst of rejected tokens"
+      display_name = "STSS: Burst of rejected tokens"
       description  = "Many invalid, expired or app-only tokens from one IP: token guessing or replay."
       severity     = "Medium"
       frequency    = "PT5M"
@@ -670,7 +670,7 @@ locals {
       KQL
     }
     delegation_denials = {
-      display_name = "IGM: Repeated delegation denials"
+      display_name = "STSS: Repeated delegation denials"
       description  = "A user repeatedly asks for specialists their groups do not allow: probing for access."
       severity     = "Medium"
       frequency    = "PT15M"
@@ -684,7 +684,7 @@ locals {
       KQL
     }
     outbound_blocked = {
-      display_name = "IGM: Query to the web blocked"
+      display_name = "STSS: Query to the web blocked"
       description  = "The outbound check stopped a web search query that held a restricted term, personal data or an amount: internal content nearly left the tenant. Review the user's recent turns."
       severity     = "Medium"
       frequency    = "PT15M"
@@ -698,7 +698,7 @@ locals {
       KQL
     }
     harmful_content = {
-      display_name = "IGM: Repeated harmful content from a user"
+      display_name = "STSS: Repeated harmful content from a user"
       description  = "Content Safety blocked several prompts or tool inputs from the same user: possible abuse or jailbreak attempts."
       severity     = "Medium"
       frequency    = "PT15M"
@@ -713,7 +713,7 @@ locals {
       KQL
     }
     rate_limit_abuse = {
-      display_name = "IGM: Sustained rate limiting of a user"
+      display_name = "STSS: Sustained rate limiting of a user"
       description  = "A user hit the per-user rate limit many times: scripted use or denial of wallet."
       severity     = "Low"
       frequency    = "PT15M"
@@ -727,7 +727,7 @@ locals {
       KQL
     }
     secret_access_denied = {
-      display_name = "IGM: Repeated Key Vault secret access denials"
+      display_name = "STSS: Repeated Key Vault secret access denials"
       description  = "A user repeatedly asks the MCP key_vault tool for secrets their groups may not read: probing for credentials."
       severity     = "Medium"
       frequency    = "PT15M"
@@ -741,7 +741,7 @@ locals {
       KQL
     }
     openai_unauthorized = {
-      display_name = "IGM: Unauthorized Azure OpenAI callers"
+      display_name = "STSS: Unauthorized Azure OpenAI callers"
       description  = "APIM rejected many /openai calls with 403: a valid tenant token without the Agent role or a user scope is trying to use the models."
       severity     = "Medium"
       frequency    = "PT5M"
@@ -794,12 +794,12 @@ resource "azurerm_sentinel_alert_rule_scheduled" "app" {
 }
 
 # --- Shared KQL ---
-# The Python apps report as AppRoleName "igm-pilot.<service>" (service.namespace
-# + service.name in igm_shared/telemetry.py); APIM as "apim-<prefix> <region>".
-# Security events are AppTraces written by igm_shared.telemetry.security_event().
+# The Python apps report as AppRoleName "stss-pilot.<service>" (service.namespace
+# + service.name in stss_shared/telemetry.py); APIM as "apim-<prefix> <region>".
+# Security events are AppTraces written by stss_shared.telemetry.security_event().
 
 locals {
-  app_role_prefix = "igm-pilot."
+  app_role_prefix = "stss-pilot."
   apim_role       = "apim-${var.name_prefix}"
 
   kql_security_events = <<-KQL
@@ -819,7 +819,7 @@ locals {
 resource "azurerm_log_analytics_saved_search" "agent_traces" {
   name                       = "${var.name_prefix}-agent-traces"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "Agent Logs"
   query                      = <<-QUERY
     AppTraces
@@ -832,7 +832,7 @@ resource "azurerm_log_analytics_saved_search" "agent_traces" {
 resource "azurerm_log_analytics_saved_search" "conversations" {
   name                       = "${var.name_prefix}-conversations"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "Agent Conversations (redacted)"
   query                      = <<-QUERY
     AppTraces
@@ -850,7 +850,7 @@ resource "azurerm_log_analytics_saved_search" "conversations" {
 resource "azurerm_log_analytics_saved_search" "security_events" {
   name                       = "${var.name_prefix}-security-events"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "Application Security Events"
   query                      = <<-QUERY
     ${local.kql_security_events}
@@ -862,7 +862,7 @@ resource "azurerm_log_analytics_saved_search" "security_events" {
 resource "azurerm_log_analytics_saved_search" "token_usage" {
   name                       = "${var.name_prefix}-token-usage"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "Token Consumption by Agent"
   query                      = <<-QUERY
     AppMetrics
@@ -877,7 +877,7 @@ resource "azurerm_log_analytics_saved_search" "token_usage" {
 resource "azurerm_log_analytics_saved_search" "waf_activity" {
   name                       = "${var.name_prefix}-waf-activity"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "WAF Blocked & Rate Limited Requests"
   query                      = <<-QUERY
     AzureDiagnostics
@@ -890,7 +890,7 @@ resource "azurerm_log_analytics_saved_search" "waf_activity" {
 resource "azurerm_log_analytics_saved_search" "frontdoor_traffic" {
   name                       = "${var.name_prefix}-frontdoor-traffic"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "Front Door Traffic Overview"
   query                      = <<-QUERY
     AzureDiagnostics
@@ -906,7 +906,7 @@ resource "azurerm_log_analytics_saved_search" "frontdoor_traffic" {
 resource "azurerm_log_analytics_saved_search" "apim_errors" {
   name                       = "${var.name_prefix}-apim-errors"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "APIM Errors (4xx & 5xx)"
   query                      = <<-QUERY
     AppRequests
@@ -920,7 +920,7 @@ resource "azurerm_log_analytics_saved_search" "apim_errors" {
 resource "azurerm_log_analytics_saved_search" "apim_latency" {
   name                       = "${var.name_prefix}-apim-latency"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "APIM Slow Requests (>3s)"
   query                      = <<-QUERY
     AppRequests
@@ -934,7 +934,7 @@ resource "azurerm_log_analytics_saved_search" "apim_latency" {
 resource "azurerm_log_analytics_saved_search" "apim_traffic" {
   name                       = "${var.name_prefix}-apim-traffic"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "APIM Traffic by API"
   query                      = <<-QUERY
     AppRequests
@@ -947,7 +947,7 @@ resource "azurerm_log_analytics_saved_search" "apim_traffic" {
 resource "azurerm_log_analytics_saved_search" "apim_auth_failures" {
   name                       = "${var.name_prefix}-apim-auth-failures"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Pilot"
+  category                   = "STSS Pilot"
   display_name               = "APIM Auth Failures (401/403)"
   query                      = <<-QUERY
     AppRequests
@@ -1022,12 +1022,12 @@ locals {
   ]
 }
 
-resource "azurerm_application_insights_workbook" "igm_operations" {
+resource "azurerm_application_insights_workbook" "stss_operations" {
   # Stable GUID: uuid() would replace the workbook on every apply.
-  name                = uuidv5("url", "https://igm-pilot/${var.name_prefix}/workbook/operations")
+  name                = uuidv5("url", "https://stss-pilot/${var.name_prefix}/workbook/operations")
   resource_group_name = var.resource_group_name
   location            = var.location
-  display_name        = "IGM Pilot Operations Dashboard"
+  display_name        = "STSS Pilot Operations Dashboard"
   source_id           = lower(var.log_analytics_id)
   data_json = jsonencode({
     version = "Notebook/1.0"
@@ -1035,7 +1035,7 @@ resource "azurerm_application_insights_workbook" "igm_operations" {
       [{
         type    = 1
         name    = "header"
-        content = { json = "## IGM Pilot Operations\nAgent health, LLM usage, specialist outcomes and security events (app telemetry, APIM and Sentinel)." }
+        content = { json = "## STSS Pilot Operations\nAgent health, LLM usage, specialist outcomes and security events (app telemetry, APIM and Sentinel)." }
       }],
       [for i, p in local.workbook_panels : {
         type = 3
@@ -1061,7 +1061,7 @@ resource "azurerm_application_insights_workbook" "igm_operations" {
 
 # --- Dashboard ---
 
-resource "azurerm_portal_dashboard" "igm_operations" {
+resource "azurerm_portal_dashboard" "stss_operations" {
   name                = "${var.name_prefix}-operations-dashboard"
   resource_group_name = var.resource_group_name
   location            = var.location
@@ -1078,8 +1078,8 @@ resource "azurerm_portal_dashboard" "igm_operations" {
               settings = {
                 content = {
                   settings = {
-                    content  = "# IGM Pilot\n## Operations Dashboard\n\n**Environment:** Pilot\n**Resource Group:** ${var.resource_group_name}"
-                    title    = "IGM Pilot Overview"
+                    content  = "# STSS Pilot\n## Operations Dashboard\n\n**Environment:** Pilot\n**Resource Group:** ${var.resource_group_name}"
+                    title    = "STSS Pilot Overview"
                     subtitle = "Real-time monitoring"
                   }
                 }
@@ -1114,7 +1114,7 @@ resource "azurerm_portal_dashboard" "igm_operations" {
   })
 }
 
-resource "azurerm_log_analytics_query_pack" "igm" {
+resource "azurerm_log_analytics_query_pack" "stss" {
   name                = "${var.name_prefix}-query-pack"
   resource_group_name = var.resource_group_name
   location            = var.location
@@ -1231,11 +1231,11 @@ locals {
   }
 }
 
-resource "azurerm_log_analytics_query_pack_query" "igm" {
+resource "azurerm_log_analytics_query_pack_query" "stss" {
   for_each = local.pack_queries
 
-  name          = uuidv5("url", "https://igm-pilot/${var.name_prefix}/query/${each.key}")
-  query_pack_id = azurerm_log_analytics_query_pack.igm.id
+  name          = uuidv5("url", "https://stss-pilot/${var.name_prefix}/query/${each.key}")
+  query_pack_id = azurerm_log_analytics_query_pack.stss.id
   display_name  = each.value.display_name
   categories    = each.value.categories
   description   = each.value.description
@@ -1287,6 +1287,6 @@ output "action_group_id" { value = azurerm_monitor_action_group.main.id }
 output "sentinel_workspace_id" {
   value = azurerm_sentinel_log_analytics_workspace_onboarding.sentinel.workspace_id
 }
-output "workbook_id" { value = azurerm_application_insights_workbook.igm_operations.id }
-output "dashboard_id" { value = azurerm_portal_dashboard.igm_operations.id }
-output "query_pack_id" { value = azurerm_log_analytics_query_pack.igm.id }
+output "workbook_id" { value = azurerm_application_insights_workbook.stss_operations.id }
+output "dashboard_id" { value = azurerm_portal_dashboard.stss_operations.id }
+output "query_pack_id" { value = azurerm_log_analytics_query_pack.stss.id }

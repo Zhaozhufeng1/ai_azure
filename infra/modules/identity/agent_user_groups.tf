@@ -3,7 +3,7 @@
 # DELEGATION_POLICY from these IDs ({"hr": ["<hr group>"], ...}), which the
 # supervisor checks before publishing a task and the specialist checks again
 # with the groups from the verified user token. A user in no agent user group
-# (and no environment group) is refused by APIM (fragment igm-platform-access);
+# (and no environment group) is refused by APIM (fragment stss-platform-access);
 # one in the HR group only gets nothing delegated to research (fail closed).
 # Members may be users or team groups (nested): the groups claim is transitive.
 #
@@ -44,8 +44,8 @@ resource "azuread_application_app_role" "user" {
   role_id              = uuid()
   allowed_member_types = ["User"]
   value                = "User"
-  display_name         = "IGM chatbot user"
-  description          = "Signs in to the IGM chatbot. Delegation is decided by the agent user groups."
+  display_name         = "STSS chatbot user"
+  description          = "Signs in to the STSS chatbot. Delegation is decided by the agent user groups."
 
   lifecycle {
     ignore_changes = [role_id]

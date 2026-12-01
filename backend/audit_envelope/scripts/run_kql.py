@@ -30,7 +30,7 @@ END = "// ---- turn events (end) ----"
 
 SYNTHETIC_EVENTS = """let turnEvents = AppTraces
     | where TimeGenerated between (rowsFrom .. rowsTo)
-    | where AppRoleName == "igm-pilot.supervisor"
+    | where AppRoleName == "stss-pilot.supervisor"
     | where tostring(Properties.event_category) == "conversation" and Message startswith "Task "
     | extend TurnId = OperationId,
              EventType = iff(Message endswith " answered", "turn_completed", "turn_started")

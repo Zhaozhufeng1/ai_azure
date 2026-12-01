@@ -17,21 +17,21 @@ variable "location" {
 variable "resource_group_name" {
   type        = string
   description = "Existing resource group to deploy into (user is Owner here)."
-  default     = "rg-igm-architecture-design"
+  default     = "rg-stss-architecture-design"
 }
 
 variable "name_prefix" {
   type        = string
   description = "Short prefix used to name resources."
-  default     = "igmpilot"
+  default     = "stsspilot"
 }
 
 variable "tags" {
   type        = map(string)
   description = "Tags applied to all resources."
   default = {
-    costCenter = "igm-pilot1"
-    project    = "igm-pilot1"
+    costCenter = "stss-pilot1"
+    project    = "stss-pilot1"
     env        = "pilot"
     owner      = "zach.zhao"
   }
@@ -128,7 +128,7 @@ variable "aoai_embedding_model" {
 variable "memory_job_image" {
   type        = string
   description = "Container image of the long-term memory job (backend/memory_job)."
-  default     = "crigmpilot.azurecr.io/jobs/memory-builder:latest"
+  default     = "crstsspilot.azurecr.io/jobs/memory-builder:latest"
 }
 
 variable "memory_job_schedule" {
@@ -166,25 +166,25 @@ variable "doc_ingest_blob_suffixes" {
 variable "supervisor_image" {
   type        = string
   description = "Container image for the supervisor agent."
-  default     = "crigmpilot.azurecr.io/agents/supervisor:latest"
+  default     = "crstsspilot.azurecr.io/agents/supervisor:latest"
 }
 
 variable "research_image" {
   type        = string
   description = "Container image for the research specialist agent."
-  default     = "crigmpilot.azurecr.io/agents/research:latest"
+  default     = "crstsspilot.azurecr.io/agents/research:latest"
 }
 
 variable "hr_image" {
   type        = string
   description = "Container image for the HR specialist agent."
-  default     = "crigmpilot.azurecr.io/agents/hr:latest"
+  default     = "crstsspilot.azurecr.io/agents/hr:latest"
 }
 
 variable "mcp_image" {
   type        = string
   description = "Container image for the MCP server."
-  default     = "crigmpilot.azurecr.io/mcp-server:latest"
+  default     = "crstsspilot.azurecr.io/mcp-server:latest"
 }
 
 variable "delegation_policy" {
@@ -224,15 +224,15 @@ variable "azure_ad_groups" {
   description = "Azure AD groups for RBAC-based access control (Contributor on the resource group). Members are set in infra/access (env/<stage>/people/env/<key>.yaml). Members may also use the platform's APIs (the APIM gate, apim_platform_access.tf)."
   default = {
     developers = {
-      display_name = "igm-pilot-developers"
+      display_name = "stss-pilot-developers"
       description  = "Developers with Contributor access to the resource group"
     }
     operators = {
-      display_name = "igm-pilot-operators"
+      display_name = "stss-pilot-operators"
       description  = "Operators with Contributor access to the resource group"
     }
     admins = {
-      display_name = "igm-pilot-admins"
+      display_name = "stss-pilot-admins"
       description  = "Admins with Contributor access to the resource group"
     }
   }
@@ -244,12 +244,12 @@ variable "azure_ad_groups" {
 # access review (scripts/access_review.py) finds the platform's groups by it.
 variable "group_name_prefix" {
   type        = string
-  default     = "igm-pilot-"
+  default     = "stss-pilot-"
   description = "Prefix of every Entra group's display name (ends with a hyphen)."
 
   validation {
     condition     = can(regex("^[a-z0-9]+(-[a-z0-9]+)*-$", var.group_name_prefix))
-    error_message = "group_name_prefix must be lower-case words joined by hyphens, ending with a hyphen (e.g. igm-pilot-)."
+    error_message = "group_name_prefix must be lower-case words joined by hyphens, ending with a hyphen (e.g. stss-pilot-)."
   }
 }
 
@@ -263,12 +263,12 @@ variable "document_groups" {
   description = "Entra groups for HR document ACLs. Keys are the group names in backend/ingestion_local/sample_docs/manifest.json. Grants document access only (no Azure RBAC)."
   default = {
     "hr-admins" = {
-      display_name = "igm-pilot-hr-admins"
+      display_name = "stss-pilot-hr-admins"
       description  = "Read access to all HR documents, including confidential ones (compensation bands, termination process)"
       sensitivity  = "restricted"
     }
     "people-managers" = {
-      display_name = "igm-pilot-people-managers"
+      display_name = "stss-pilot-people-managers"
       description  = "Read access to manager HR documents (termination process)"
       sensitivity  = "confidential"
     }
@@ -339,7 +339,7 @@ variable "content_safety_key" {
 
 variable "preauthorize_azure_cli" {
   type        = bool
-  description = "Pre-authorize the Azure CLI for the agents API scope, so `az account get-access-token --resource api://igm-pilot-agents` works (operators, Phase 6 smoke tests). Set false in production if not needed."
+  description = "Pre-authorize the Azure CLI for the agents API scope, so `az account get-access-token --resource api://stss-pilot-agents` works (operators, Phase 6 smoke tests). Set false in production if not needed."
   default     = true
 }
 
@@ -376,7 +376,7 @@ variable "entra_owner_ids" {
 variable "kill_switch_job_image" {
   type        = string
   description = "Container image of the kill-switch job (backend/kill_switch/Dockerfile)."
-  default     = "crigmpilot.azurecr.io/jobs/kill-switch:latest"
+  default     = "crstsspilot.azurecr.io/jobs/kill-switch:latest"
 }
 
 variable "kill_switch_automation_enabled" {
@@ -443,13 +443,13 @@ variable "phoenix_export_enabled" {
 variable "phoenix_image" {
   type        = string
   description = "Phoenix image (backend/eval/phoenix)."
-  default     = "crigmpilot.azurecr.io/eval/phoenix:latest"
+  default     = "crstsspilot.azurecr.io/eval/phoenix:latest"
 }
 
 variable "phoenix_project_name" {
   type        = string
   description = "Phoenix project the agents' traces go to."
-  default     = "igm-agents"
+  default     = "stss-agents"
 }
 
 variable "phoenix_postgres_sku" {

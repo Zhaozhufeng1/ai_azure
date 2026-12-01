@@ -32,7 +32,7 @@ import time
 from dataclasses import dataclass
 
 import httpx
-from igm_shared.config import get_settings
+from stss_shared.config import get_settings
 
 from . import key_vault
 

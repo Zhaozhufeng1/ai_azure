@@ -50,7 +50,7 @@ Other demos: [kill switch](kill-switch-demo-runbook.md),
 | 4 | Every release is scored against the tests, and a bad release is stopped | Phoenix → Datasets → Experiments | Per-question scores with the judge's reasons; two releases side by side |
 | 5 | A fix is proven, not assumed | Phoenix → experiment comparison | The 👎 question failing before the fix and passing after (or narrated) |
 | 6 | Production answers are judged continuously | Phoenix → Traces, filtered | Real turns marked `helpful` / `unhelpful` and `grounded` / `ungrounded`, no 👎 needed |
-| 7 | Stakeholders see quality over time | Azure portal → workbook **IGM agent evals** | Scores per release, judged production turns, daily ratings |
+| 7 | Stakeholders see quality over time | Azure portal → workbook **STSS agent evals** | Scores per release, judged production turns, daily ratings |
 | 8 (opt.) | The data is protected | Phoenix → a trace; Entra sign-in | Redacted values, no user identities, role-based access |
 
 Key points to make:
@@ -77,23 +77,23 @@ What feeds Phoenix, and from where each act reads (dev names):
     │                                                  │ the agents' workflow spans, redacted
     │                                                  ▼ OTLP, inside the environment     Act 1
     │                                        ┌──────────────────────────────────────────────┐
-    │                                        │ Phoenix ca-igmpilot-phoenix, project         │
-    │                                        │ igm-agents; store psql-igmpilot-phoenix      │
+    │                                        │ Phoenix ca-stsspilot-phoenix, project         │
+    │                                        │ stss-agents; store psql-stsspilot-phoenix      │
     │                                        │ traces · sessions · annotations · datasets · │
     │                                        │ experiments                                  │
     │                                        └──────────────────────────────────────────────┘
     │ PUT /conversations/{id}/turns/{turn}/feedback    ▲ user_feedback          ▲ datasets,
     ▼                                                  │ annotation    Act 2    │ experiments,
- supervisor feedback store (stigmpilotstate,           │                        │ annotations
- table + container feedback) ──► curator job caj-igmpilot-turn-curator          │ Acts 3-6
+ supervisor feedback store (ststsspilotstate,           │                        │ annotations
+ table + container feedback) ──► curator job caj-stsspilot-turn-curator          │ Acts 3-6
                                  (every 10 min, turns ≥ 15 min old)             │
                                                                                 │
  Operator: make eval-feedback-dataset | eval-experiment | eval-annotate ────────┘
-   (python -m igm_eval; asks the agents through APIM /supervisor; the LLM judge on
-    gpt-5-mini-eval through APIM /openai) ──► App Insights ──► workbook IGM agent evals  Act 7
+   (python -m stss_eval; asks the agents through APIM /supervisor; the LLM judge on
+    gpt-5-mini-eval through APIM /openai) ──► App Insights ──► workbook STSS agent evals  Act 7
 
- People: Front Door + WAF ──► ca-igmpilot-phoenix-edge ──► Phoenix (Entra sign-in,
-         app registration igmpilot-phoenix: Phoenix.Viewer / Member / Admin)          Act 8
+ People: Front Door + WAF ──► ca-stsspilot-phoenix-edge ──► Phoenix (Entra sign-in,
+         app registration stsspilot-phoenix: Phoenix.Viewer / Member / Admin)          Act 8
 ```
 
 ## The one constraint: rating lag
@@ -124,16 +124,16 @@ Say this up front if the audience asks to see their own rating arrive.
 Have three browser windows open, arranged so you can switch with one click:
 
 1. **The chatbot** (SPA through Front Door,
-   `https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net/`), signed in as the demo account.
+   `https://afd-stsspilot-g0ewhucug2fbfvc0.a02.azurefd.net/`), signed in as the demo account.
 2. **Phoenix** (`terraform -chdir=infra output -raw phoenix_url`), signed in with Entra as
    the presenter, with these tabs:
-   - project `igm-agents` → **Traces**;
-   - project `igm-agents` → **Sessions**;
+   - project `stss-agents` → **Traces**;
+   - project `stss-agents` → **Sessions**;
    - **Datasets** → `golden` → Experiments;
    - **Datasets** → `demo-thumbs-down`;
    - the seeded 👎 trace (see [Seed ratings](#seed-ratings-t-45-min)).
-3. **Azure portal**, resource group `rg-igm-architecture-design` → **Workbooks** →
-   **IGM agent evals**.
+3. **Azure portal**, resource group `rg-stss-architecture-design` → **Workbooks** →
+   **STSS agent evals**.
 
 Phoenix shows every dev user's turns, not only yours: spans carry no user identity, by design.
 Before the demo, check that the recent traces hold only sample-document questions you are
@@ -238,7 +238,7 @@ In the chatbot, signed in as the demo account:
 Terminal (off screen):
 
 ```bash
-cd ~/repos/IGM_SAE/IGM_pilot1
+cd ~/repos/STSS_SAE/STSS_pilot1
 source .venv/bin/activate
 make kill-switch-status
 
@@ -257,7 +257,7 @@ In the browser windows:
 - **Phoenix → Datasets → `golden` → Experiments:** `demo-release-1` and `demo-release-2`
   are listed.
 - **Phoenix → Datasets → `demo-thumbs-down`:** the example has its reference answer.
-- **Workbook IGM agent evals:** the panels have data. Set the time range to cover the
+- **Workbook STSS agent evals:** the panels have data. Set the time range to cover the
   day-before runs.
 - **Chatbot:** start a **new chat**, ready for Act 1.
 
@@ -358,7 +358,7 @@ score the answers."
    trace. **Say:** "Every score can be traced back to the exact steps the assistant took."
 4. **Say:** "Each score has a threshold. If the average falls below it, the release is
    stopped. For example, 95% of questions answered, 90% routed correctly, no forbidden facts
-   at all." The thresholds are in [Evaluators](../../backend/eval/README.md#the-runner-igm-eval).
+   at all." The thresholds are in [Evaluators](../../backend/eval/README.md#the-runner-stss-eval).
 5. Open `demo-thumbs-down` → **Experiments** → `demo-release-1`: the 👎 question scored low
    on `correctness`. **Say:** "This release would not have passed."
 
@@ -402,7 +402,7 @@ can turn it into a test case exactly as we did with the 👎."
 **Say:** "Not everyone wants to read traces. This is the view for product owners and
 management."
 
-Azure portal → workbook **IGM agent evals**:
+Azure portal → workbook **STSS agent evals**:
 
 | Panel | Say |
 | --- | --- |
@@ -458,11 +458,11 @@ access is limited to people allowed to read those documents.
 | Symptom | Do |
 | --- | --- |
 | The Phoenix URL doesn't open at the venue | The venue's network blocks it: switch to a hotspot, or present the Phoenix acts from screenshots taken in rehearsal. A 403 from the edge means the request did not come through Front Door: use the `phoenix_url` output, not the container app's address |
-| Phoenix sign-in is refused | The account has no `Phoenix.*` role: add it under `phoenix:` in `infra/env/dev/people/app-roles.yaml`, open a pull request, merge, then `make access-plan && make access-apply`. Admin consent may be needed once on the `igmpilot-phoenix` app registration |
+| Phoenix sign-in is refused | The account has no `Phoenix.*` role: add it under `phoenix:` in `infra/env/dev/people/app-roles.yaml`, open a pull request, merge, then `make access-plan && make access-apply`. Admin consent may be needed once on the `stsspilot-phoenix` app registration |
 | The live question's trace isn't in Phoenix | Refresh after 30 s. If it's still missing, check the time filter. Then show the T-45 seed trace instead, and afterwards check that the agents' `PHOENIX_API_KEY` secret resolves (Container App → Secrets) |
 | The trace shows only `supervisor` | A specialist runs an image without the trace marking. Show the day-before trace, and run `make acr-build rollout` after the demo |
 | `route` went only to `hr` | The router is an LLM and chose one specialist. Fine for the demo. Show a day-before trace that went to both |
-| The seeded 👎 has no `user_feedback` after 35 min | Start the curator now: `az containerapp job start -n caj-igmpilot-turn-curator -g rg-igm-architecture-design`. The rating's `phoenix_status` should go from `pending` to `synced`. Meanwhile, show the day-before 👎 trace |
+| The seeded 👎 has no `user_feedback` after 35 min | Start the curator now: `az containerapp job start -n caj-stsspilot-turn-curator -g rg-stss-architecture-design`. The rating's `phoenix_status` should go from `pending` to `synced`. Meanwhile, show the day-before 👎 trace |
 | `make eval-feedback-dataset` finds 0 turns | The ratings haven't synced yet (above), or they're older than `DAYS` |
 | An experiment shows `blocked` answers | Content Safety refused a test question. Rephrase it in the dataset |
 | `acl-comp-bands` fails | The operator who ran the experiment is in `hr-admins`, so the bands were shown correctly. Re-run it from another account |

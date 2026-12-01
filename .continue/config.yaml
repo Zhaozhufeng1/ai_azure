@@ -1,4 +1,4 @@
-name: IGM Pilot (Project)
+name: STSS Pilot (Project)
 version: 1.2.0
 schema: v1
 
@@ -7,7 +7,7 @@ models:
     provider: openai
     model: DeepSeek-V4-Flash
     apiKey: "{{AZURE_OPENAI_API_KEY}}"
-    apiBase: "https://igm-sae-pilot1-resource.services.ai.azure.com/openai/v1/"
+    apiBase: "https://stss-sae-pilot1-resource.services.ai.azure.com/openai/v1/"
     roles:
       - chat
       - edit
@@ -24,7 +24,7 @@ models:
     provider: openai
     model: Kimi-K2.7-Code
     apiKey: "{{AZURE_OPENAI_API_KEY}}"
-    apiBase: "https://igm-sae-pilot1-resource.services.ai.azure.com/openai/v1/"
+    apiBase: "https://stss-sae-pilot1-resource.services.ai.azure.com/openai/v1/"
     roles:
       - chat
       - edit

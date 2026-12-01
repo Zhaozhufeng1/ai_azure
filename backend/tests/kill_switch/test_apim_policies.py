@@ -12,8 +12,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-from igm_kill_switch.controller import KILL_SWITCH_HEADER, NAMED_VALUE
-from igm_kill_switch.state import Kill, KillState
+from stss_kill_switch.controller import KILL_SWITCH_HEADER, NAMED_VALUE
+from stss_kill_switch.state import Kill, KillState
 
 INFRA = Path(__file__).resolve().parents[3] / "infra" / "modules" / "kill_switch"
 FRAGMENT = INFRA / "policies" / "kill_switch_fragment.xml"
@@ -75,5 +75,5 @@ def test_governance_policy_never_includes_the_fragment() -> None:
     root = ET.parse(GOVERNANCE).getroot()
     fragments = [f.get("fragment-id") for f in root.iter("include-fragment")]
     assert fragments == ["${platform_access_fragment}"]
-    assert "igm-kill-switch" not in GOVERNANCE.read_text()
+    assert "stss-kill-switch" not in GOVERNANCE.read_text()
     assert "kill_switch_fragment" not in GOVERNANCE.read_text()

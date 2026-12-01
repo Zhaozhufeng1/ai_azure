@@ -125,7 +125,7 @@ resource "azapi_resource" "supervisor_tasks" {
   parent_id = "${azapi_resource.state.id}/tableServices/default"
 }
 
-# Conversation history per user (igm_shared/conversation_store.py): written by
+# Conversation history per user (stss_shared/conversation_store.py): written by
 # the supervisor's inbox worker, read and deleted through the supervisor's
 # owner-only /conversations routes. One partition per user (Entra object ID).
 resource "azapi_resource" "conversations" {
@@ -135,7 +135,7 @@ resource "azapi_resource" "conversations" {
 }
 
 # Answer ratings, kept after the user deletes the conversation
-# (igm_shared/feedback_store.py): one row per rated turn and user (the rating,
+# (stss_shared/feedback_store.py): one row per rated turn and user (the rating,
 # the user, the question and answer) in this table, and the turn's workflow
 # (<oid>/<turn>.record.json, written by the supervisor) and audit envelope
 # (<oid>/<turn>.trace.json, written by the turn curator) in the container.

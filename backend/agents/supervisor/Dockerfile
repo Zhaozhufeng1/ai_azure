@@ -1,5 +1,5 @@
 # Build context must be the backend/ directory so the shared lib is available:
-#   docker build -f agents/supervisor/Dockerfile -t ca-igmpilot-supervisor backend/
+#   docker build -f agents/supervisor/Dockerfile -t ca-stsspilot-supervisor backend/
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 PORT=8080

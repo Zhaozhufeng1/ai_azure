@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://igm-pilot/audit/turn-envelope/1.0",
-  "title": "IGM Unified Audit Envelope (conversation turn)",
-  "description": "One record per conversation turn (one user prompt and its answer), stored in Log Analytics table IgmTurnEnvelope_CL. Built by infra/modules/audit_envelope/kql/turn_envelopes.kql and written by backend/audit_envelope/curator. Column types match infra/modules/audit_envelope (local.envelope_columns).",
+  "$id": "https://stss-pilot/audit/turn-envelope/1.0",
+  "title": "STSS Unified Audit Envelope (conversation turn)",
+  "description": "One record per conversation turn (one user prompt and its answer), stored in Log Analytics table StssTurnEnvelope_CL. Built by infra/modules/audit_envelope/kql/turn_envelopes.kql and written by backend/audit_envelope/curator. Column types match infra/modules/audit_envelope (local.envelope_columns).",
   "type": "object",
   "required": ["TimeGenerated", "SchemaVersion", "TurnId", "TraceId", "StartedAt", "EndedAt", "Outcome", "CuratedAt", "CuratorVersion"],
   "properties": {
@@ -26,7 +26,7 @@
       "description": "killed: refused by the kill switch (backend/kill_switch). incomplete: started but no completion record within 10 minutes (crashed replica, lost reply)."
     },
 
-    "Agents": { "type": "array", "items": { "type": "string" }, "description": "App Insights roles in the trace, e.g. igm-pilot.supervisor, igm-pilot.specialist-hr, igm-pilot.mcp-server." },
+    "Agents": { "type": "array", "items": { "type": "string" }, "description": "App Insights roles in the trace, e.g. stss-pilot.supervisor, stss-pilot.specialist-hr, stss-pilot.mcp-server." },
     "RoutedTo": { "type": "string", "description": "Specialists chosen by the supervisor's router, comma-separated." },
     "LlmCalls": { "type": "integer" },
     "PromptTokens": { "type": "integer" },
@@ -37,7 +37,7 @@
     "SecurityEventCount": { "type": "integer" },
     "ExceptionCount": { "type": "integer" },
 
-    "PromptRedacted": { "type": "string", "description": "User prompt after igm_shared.redaction." },
+    "PromptRedacted": { "type": "string", "description": "User prompt after stss_shared.redaction." },
     "AnswerRedacted": { "type": "string", "description": "Final answer after redaction (the censored text if Content Safety blocked it)." },
 
     "ToolCalls": {
@@ -67,7 +67,7 @@
         "message": { "type": "string" }, "properties": { "type": "object" } } }
     },
     "SecurityEvents": {
-      "type": "array", "maxItems": 50, "description": "igm_shared.telemetry.security_event records (event_category=security).",
+      "type": "array", "maxItems": 50, "description": "stss_shared.telemetry.security_event records (event_category=security).",
       "items": { "type": "object", "properties": {
         "time": { "type": "string" }, "role": { "type": "string" }, "eventType": { "type": "string" },
         "reason": { "type": "string" }, "severity": { "type": "integer" } } }

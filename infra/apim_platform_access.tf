@@ -2,7 +2,7 @@
 # The agents app does not require assignment (modules/identity/main.tf): on
 # Entra ID Free an app can only be assigned to users one by one, never to a
 # group. APIM decides who may use the APIs instead, with the policy fragment
-# igm-platform-access (modules/apim/policies/platform_access_fragment.xml),
+# stss-platform-access (modules/apim/policies/platform_access_fragment.xml),
 # included after validate-jwt by:
 #   agent.xml               /supervisor (the chatbot)
 #   governance.xml          GET /governance/kill-switch
@@ -37,8 +37,8 @@ resource "azurerm_api_management_named_value" "platform_user_groups" {
 
 resource "azurerm_api_management_policy_fragment" "platform_access" {
   api_management_id = module.apim.apim_id
-  name              = "igm-platform-access"
-  description       = "IGM platform access: an app role, or membership of an agent user or environment group (403 otherwise)."
+  name              = "stss-platform-access"
+  description       = "STSS platform access: an app role, or membership of an agent user or environment group (403 otherwise)."
   format            = "xml"
   value             = file("${path.module}/modules/apim/policies/platform_access_fragment.xml")
 

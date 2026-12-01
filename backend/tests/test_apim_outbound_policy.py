@@ -36,7 +36,7 @@ def _keyvault_policy() -> ET.Element:
         "keyvault",
         ["https://vault.azure.net", "https://vault.azure.net/"],
         ["client-hr", "client-mcp"],
-        "igm-kill-switch",
+        "stss-kill-switch",
     )
     return ET.fromstring(xml)
 

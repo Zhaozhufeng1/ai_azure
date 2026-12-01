@@ -1,4 +1,4 @@
-"""Agent workflow traces for Phoenix (igm_shared.eval_tracing).
+"""Agent workflow traces for Phoenix (stss_shared.eval_tracing).
 
 Spans are recorded with a private TracerProvider (not the global one) and
 exported through PhoenixSpanExporter into an in-memory exporter, so the
@@ -8,8 +8,8 @@ tests see exactly what Phoenix would receive.
 from __future__ import annotations
 
 import pytest
-from igm_shared import eval_tracing
-from igm_shared.turn_context import TurnSpanProcessor, bind_turn
+from stss_shared import eval_tracing
+from stss_shared.turn_context import TurnSpanProcessor, bind_turn
 from opentelemetry import context
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
@@ -31,7 +31,7 @@ def recorded(monkeypatch) -> tuple[TracerProvider, InMemorySpanExporter, InMemor
     phoenix = InMemorySpanExporter()
     app_insights = InMemorySpanExporter()
     provider.add_span_processor(
-        SimpleSpanProcessor(eval_tracing.PhoenixSpanExporter(phoenix, project="igm-test"))
+        SimpleSpanProcessor(eval_tracing.PhoenixSpanExporter(phoenix, project="stss-test"))
     )
     provider.add_span_processor(SimpleSpanProcessor(eval_tracing.without_content(app_insights)))
     return provider, phoenix, app_insights
@@ -63,7 +63,7 @@ class TestWhatPhoenixReceives:
             with provider.get_tracer("t").start_as_current_span("s") as span:
                 eval_tracing.mark(span, eval_tracing.CHAIN)
         resource = phoenix.get_finished_spans()[0].resource.attributes
-        assert resource["openinference.project.name"] == "igm-test"
+        assert resource["openinference.project.name"] == "stss-test"
         assert resource["service.name"] == "test"
 
     def test_text_redacted_at_the_source(self, recorded) -> None:
@@ -129,7 +129,7 @@ class TestWhatPhoenixReceives:
         assert root.attributes["agent.name"] == "supervisor"
         # Phoenix sessions are conversations; the bus session is kept apart.
         assert root.attributes["session.id"] == "conv-1"
-        assert root.attributes["igm.bus_session.id"] == "bus-session"
+        assert root.attributes["stss.bus_session.id"] == "bus-session"
         assert "caller.oid" not in root.attributes and "caller.groups" not in root.attributes
         assert spans["llm.chat"].parent.span_id == root.context.span_id
 
@@ -231,6 +231,6 @@ class TestSettings:
 
 def test_no_context_leak() -> None:
     """bind_turn in these tests detaches its context."""
-    from igm_shared.turn_context import current_turn
+    from stss_shared.turn_context import current_turn
 
     assert current_turn(context.get_current()) == ("", "")

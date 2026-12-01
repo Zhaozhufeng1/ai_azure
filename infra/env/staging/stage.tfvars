@@ -2,7 +2,7 @@
 #
 # NOT READY TO APPLY:
 #   - Replace the <...> placeholders (subscription, resource group).
-#   - The Entra identifier URIs (api://igm-pilot-agents, api://igm-pilot-mcp)
+#   - The Entra identifier URIs (api://stss-pilot-agents, api://stss-pilot-mcp)
 #     and the group names are still fixed in the modules. They are unique per
 #     tenant, so a second stage in the same tenant fails until they are derived
 #     from name_prefix.
@@ -15,12 +15,12 @@
 subscription_id     = "<staging-subscription-id>"
 tenant_id           = "fedaeb04-6197-41d7-90fd-5a1d62382e51" # DAINAAtos
 location            = "eastus"
-resource_group_name = "<rg-igm-staging>"
-name_prefix         = "igmstg" # Globally unique names: st<prefix>docs, cr<prefix>, kv-<prefix>, apim-<prefix>
+resource_group_name = "<rg-stss-staging>"
+name_prefix         = "stssstg" # Globally unique names: st<prefix>docs, cr<prefix>, kv-<prefix>, apim-<prefix>
 
 tags = {
-  costCenter = "igm-pilot1"
-  project    = "igm-pilot1"
+  costCenter = "stss-pilot1"
+  project    = "stss-pilot1"
   env        = "staging"
   owner      = "zach.zhao"
 }
@@ -31,11 +31,11 @@ tags = {
 entra_owner_ids = ["<operator-object-id>", "<ci-apply-identity-object-id>"]
 
 # --- Images ---
-supervisor_image = "crigmstg.azurecr.io/agents/supervisor:latest"
-research_image   = "crigmstg.azurecr.io/agents/research:latest"
-hr_image         = "crigmstg.azurecr.io/agents/hr:latest"
-mcp_image        = "crigmstg.azurecr.io/mcp-server:latest"
-memory_job_image = "crigmstg.azurecr.io/jobs/memory-builder:latest"
+supervisor_image = "crstssstg.azurecr.io/agents/supervisor:latest"
+research_image   = "crstssstg.azurecr.io/agents/research:latest"
+hr_image         = "crstssstg.azurecr.io/agents/hr:latest"
+mcp_image        = "crstssstg.azurecr.io/mcp-server:latest"
+memory_job_image = "crstssstg.azurecr.io/jobs/memory-builder:latest"
 
 # --- Models ---
 aoai_chat_model           = "gpt-6-luna"

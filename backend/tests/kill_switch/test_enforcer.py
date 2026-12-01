@@ -9,14 +9,14 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from igm_kill_switch.enforcer import (
+from stss_kill_switch.enforcer import (
     STATE_UNAVAILABLE,
     KillSwitch,
     KillSwitchEngaged,
     KillSwitchSettings,
     get_kill_switch,
 )
-from igm_kill_switch.guards import enforce, enforce_http, this_agent
+from stss_kill_switch.guards import enforce, enforce_http, this_agent
 
 STATE = {
     "version": 3,
@@ -34,7 +34,7 @@ def http_switch(
         KillSwitchSettings(state_url="https://apim/governance/kill-switch", **settings)  # type: ignore[arg-type]
     )
     patcher = patch(
-        "igm_kill_switch.enforcer.httpx.AsyncClient",
+        "stss_kill_switch.enforcer.httpx.AsyncClient",
         lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
     )
     patcher.start()
@@ -87,11 +87,11 @@ class TestHttpState:
             seen.append(request)
             return httpx.Response(200, json=STATE)
 
-        switch = http_switch(handler, token_scope="api://igm-pilot-agents/.default")
-        with patch("igm_shared.azure_auth.azure_token", AsyncMock(return_value="mi-token")) as tok:
+        switch = http_switch(handler, token_scope="api://stss-pilot-agents/.default")
+        with patch("stss_shared.azure_auth.azure_token", AsyncMock(return_value="mi-token")) as tok:
             with pytest.raises(KillSwitchEngaged):
                 await switch.check(agent="hr")
-        tok.assert_awaited_once_with("api://igm-pilot-agents/.default")
+        tok.assert_awaited_once_with("api://stss-pilot-agents/.default")
         assert seen[0].headers["Authorization"] == "Bearer mi-token"
 
     @pytest.mark.asyncio
@@ -169,7 +169,7 @@ class TestEvidence:
         monkeypatch.setenv("AGENT_ROLE", "hr")
         get_kill_switch.cache_clear()
         kill(("agent", "hr"), ("model", "gpt-5-mini"), version=4)
-        with caplog.at_level(logging.INFO, logger="igm.security"):
+        with caplog.at_level(logging.INFO, logger="stss.security"):
             for _ in range(3):
                 await get_kill_switch().check(agent="research")
         events = [r for r in caplog.records if r.event_type == "kill_switch_state_changed"]
@@ -187,7 +187,7 @@ class TestEvidence:
         monkeypatch.setenv("AGENT_ROLE", "supervisor")
         get_kill_switch.cache_clear()
         kill(("route", "supervisor:hr"))
-        with caplog.at_level(logging.INFO, logger="igm.security"):
+        with caplog.at_level(logging.INFO, logger="stss.security"):
             with pytest.raises(KillSwitchEngaged):
                 await enforce("fan_out", route="supervisor:hr", caller_oid="user-1")
         [event] = [r for r in caplog.records if r.event_type == "kill_switch_blocked"]
@@ -209,7 +209,7 @@ class TestGuards:
             await enforce_http("a2a_tasks", agent="supervisor")
         assert exc.value.status_code == 503
         assert exc.value.detail["incident_id"] == "INC42"
-        assert exc.value.headers["X-IGM-Kill-Switch"] == "engaged"
+        assert exc.value.headers["X-STSS-Kill-Switch"] == "engaged"
         # Scope and reason stay in the logs.
         assert "global" not in str(exc.value.detail)
 

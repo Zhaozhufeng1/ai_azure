@@ -13,7 +13,7 @@ APIM is on both sides in Azure:
 
 - **Inbound**: the specialists call MCP through the APIM facade `/mcp` (`MCP_SERVER_URL` on the
   agents is `{APIM gateway}/mcp`). APIM checks the kill switch (global, route `*:mcp`), validates
-  the token for the MCP API (audience `api://igm-pilot-mcp` or the MCP app's client ID, v1 or v2
+  the token for the MCP API (audience `api://stss-pilot-mcp` or the MCP app's client ID, v1 or v2
   issuer), admits it only if its `azp`/`appid` is the agents app (the OBO client the user's MCP
   token is issued to; anything else → 403), and forwards it unchanged. MCP then validates the
   token itself (see the pipeline below).
@@ -27,12 +27,12 @@ APIM is on both sides in Azure:
   identity's roles.
   Only Entra token requests, telemetry and the Bing search the Foundry agent runs bypass APIM.
 
-Deployed as the Container App `ca-igmpilot-mcp` with **external ingress**: the Consumption APIM
+Deployed as the Container App `ca-stsspilot-mcp` with **external ingress**: the Consumption APIM
 is not VNet-integrated, so it needs a public endpoint. The direct URL accepts the same tokens
 (MCP validates every call), but the specialists use APIM. Facades: `infra/apim_outbound.tf`,
 policy `infra/modules/apim/policies/passthrough.xml`. Shared code comes from
-[`igm_shared`](../README.md#shared-library-igm_shared) and
-[`igm_kill_switch`](../kill_switch/README.md).
+[`stss_shared`](../README.md#shared-library-stss_shared) and
+[`stss_kill_switch`](../kill_switch/README.md).
 
 Where it sits (context):
 
@@ -46,7 +46,7 @@ Chatbot -> Front Door -> APIM /supervisor -> supervisor (POST, then its Service 
                                           APIM /mcp  (the agents app's OBO token only)
                                                  |
                                                  v
-                                          MCP server  ca-igmpilot-mcp  (app.py)
+                                          MCP server  ca-stsspilot-mcp  (app.py)
                                                  |  MCP managed identity
       +--------------+-------------+-------------+--------------+
       v              v             v             v              v
@@ -60,13 +60,13 @@ Inside the server (modules):
 
 ```
 app.py   /healthz  /tools  /tools/call
-  |  igm_shared.auth.validate_user_token   igm_shared.rate_limiter.check_rate_limit
-  |  igm_kill_switch.enforce_http          igm_shared.content_safety.moderate_text
+  |  stss_shared.auth.validate_user_token   stss_shared.rate_limiter.check_rate_limit
+  |  stss_kill_switch.enforce_http          stss_shared.content_safety.moderate_text
   +-- tools/ai_search.py     _acl_filter -> OData on group_ids
   +-- tools/storage_docs.py  _is_authorized -> blob metadata group_ids
   +-- tools/key_vault.py     KEY_VAULT_SECRET_POLICY (secret -> groups)
   +-- tools/web_search.py    outbound_check.py (reads its term list via key_vault helpers)
-                             -> igm_kill_switch.enforce -> azure-ai-agents AgentsClient
+                             -> stss_kill_switch.enforce -> azure-ai-agents AgentsClient
 ```
 
 Request flow (`POST /tools/call`):
@@ -83,7 +83,7 @@ APIM /mcp  [KS] global, route *:mcp                              -> 503
      |
      v
 MCP server  POST /tools/call
-  validate_user_token (aud api://igm-pilot-mcp, delegated)       -> 401
+  validate_user_token (aud api://stss-pilot-mcp, delegated)       -> 401
   check_rate_limit                                               -> 429
   [KS] mcp.tools_call: global, agent mcp, route *:<tool>         -> 503
   moderate_text(arguments)                                       -> 200 {"error": ...}
@@ -97,11 +97,11 @@ MCP server  POST /tools/call
      +-- key_vault ----> Key Vault    /secrets/<name>                (MCP identity, secret policy)
      +-- web_search ---> outbound_check (terms from Key Vault, PII, amounts) -> 200 {"blocked"}
                          [KS] mcp.web_search: model WEB_SEARCH_AGENT_MODEL
-                         Foundry Agents API: agent igm-pilot-web-search + Bing grounding
+                         Foundry Agents API: agent stss-pilot-web-search + Bing grounding
                          (MCP identity; thread deleted after each search)
 
 Kill switch state, re-read at most every 5 s when a check needs it:
-  GET {APIM}/governance/kill-switch  Bearer <MCP identity token for api://igm-pilot-agents,
+  GET {APIM}/governance/kill-switch  Bearer <MCP identity token for api://stss-pilot-agents,
   KillSwitch.Read role>; unreadable for 60 s, or never read -> fail closed (everything 503)
 ```
 
@@ -131,8 +131,8 @@ the validated token.
 
 ### `POST /tools/call` pipeline
 
-1. `validate_user_token` (`igm_shared.auth`): signature, issuer, and audience in
-   `{API_AUDIENCE, API_CLIENT_ID}`, which for MCP are `api://igm-pilot-mcp` and the MCP app's
+1. `validate_user_token` (`stss_shared.auth`): signature, issuer, and audience in
+   `{API_AUDIENCE, API_CLIENT_ID}`, which for MCP are `api://stss-pilot-mcp` and the MCP app's
    client ID. A missing or invalid token → 401 and a `token_rejected` security event. A valid
    app-only token (no `scp`) → 401 and an `app_token_as_user` event. (APIM `/mcp` has already
    checked the audience and the client; MCP checks again, so a call to the public endpoint that
@@ -159,7 +159,7 @@ the validated token.
 ## Tools
 
 `ai_search`, `key_vault` and `storage_docs` call their configured endpoint with
-`Authorization: Bearer <MCP managed identity token>` (`igm_shared.azure_auth.azure_token(scope)`,
+`Authorization: Bearer <MCP managed identity token>` (`stss_shared.azure_auth.azure_token(scope)`,
 `DefaultAzureCredential`). In Azure that endpoint is the APIM facade, which forwards the token
 unchanged; locally it can be the service itself (same REST paths). There is no
 `Ocp-Apim-Subscription-Key`, and the MCP server does not use `APIM_BASE_URL`. Terraform (identity
@@ -189,7 +189,7 @@ The tools still apply the caller's ACLs (`group_ids`, `KEY_VAULT_SECRET_POLICY`)
   - `search.in` takes one comma-separated literal, so a group ID containing a comma is dropped and
     quotes are doubled (OData escaping).
 - **Result:** `{"results": [{"id", "title", "content", "score", "group_ids"}]}`. `group_ids` is
-  the document's ACL: the supervisor labels answers built from it (`igm_shared.labels`), so
+  the document's ACL: the supervisor labels answers built from it (`stss_shared.labels`), so
   restricted content is not reused where it must not go.
 - The index is built by [`../ingestion_local`](../ingestion_local/README.md); a missing index makes AI Search
   return 404, the tool raises, and the call fails with HTTP 500.
@@ -203,11 +203,11 @@ The tools still apply the caller's ACLs (`group_ids`, `KEY_VAULT_SECRET_POLICY`)
 - **Call:** Foundry Agents API at `FOUNDRY_PROJECT_ENDPOINT` (`azure-ai-agents`, async), which in
   Azure is the project endpoint rewritten onto the APIM facade
   (`{gw}/foundry/api/projects/<project>`; audience `https://ai.azure.com`), as the MCP managed
-  identity (the process-wide `igm_shared.azure_auth.async_credential()`, so the token cache is
+  identity (the process-wide `stss_shared.azure_auth.async_credential()`, so the token cache is
   shared across searches; no key). The identity
   has a custom role limited to agents/threads/runs/messages plus reading connections and
   deployments (no keys or connection secrets).
-- **Agent:** `igm-pilot-web-search`, created on first use with a `BingGroundingTool`
+- **Agent:** `stss-pilot-web-search`, created on first use with a `BingGroundingTool`
   (`BING_CONNECTION_ID`, 5 results) on `WEB_SEARCH_AGENT_MODEL`, then reused by name. An agent whose
   model or connection no longer matches the settings is deleted and recreated.
 - **Per search:** one thread + run (`create_thread_and_process_run`); the assistant's reply text and
@@ -255,7 +255,7 @@ The tools still apply the caller's ACLs (`group_ids`, `KEY_VAULT_SECRET_POLICY`)
   - `get_secret` → `{"secret_name", "value", "note"}`. A denied, missing (404) or not granted
     (403, from Key Vault or the APIM facade) secret returns the same `{"error": "Secret '...' not found or not accessible."}`, so
     names are not revealed;
-    a denial also emits a `secret_access_denied` security event (Sentinel rule "IGM: Repeated
+    a denial also emits a `secret_access_denied` security event (Sentinel rule "STSS: Repeated
     Key Vault secret access denials").
   - Missing `secret_name` or unknown action → `{"error": ...}`.
 - **Service-level control:** the MCP managed identity holds Key Vault Secrets User only on the
@@ -293,7 +293,7 @@ enforces two points ([enforcement points](../kill_switch/README.md#enforcement-p
 
 | Point | Where | Matches | Result |
 | --- | --- | --- | --- |
-| `mcp.tools_call` | `POST /tools/call`, after token and rate limit checks | global; agent `mcp`; route `*:<tool>` (route kills whose source is `*`, e.g. `*:web_search`) | HTTP 503 `{"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}`, headers `Retry-After: 300`, `X-IGM-Kill-Switch: engaged` |
+| `mcp.tools_call` | `POST /tools/call`, after token and rate limit checks | global; agent `mcp`; route `*:<tool>` (route kills whose source is `*`, e.g. `*:web_search`) | HTTP 503 `{"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}`, headers `Retry-After: 300`, `X-STSS-Kill-Switch: engaged` |
 | `mcp.web_search` | `web_search.run` | model `WEB_SEARCH_AGENT_MODEL` | `KillSwitchEngaged`, HTTP 500 |
 
 Every refusal logs the security event `kill_switch_blocked` (`enforcement_point`,
@@ -313,7 +313,7 @@ the specialist replies with that HTTP error.
 
 **State.** The server reads the state like every service (`KILL_SWITCH_STATE_URL`, set by
 Terraform to `{APIM gateway}/governance/kill-switch`), with a managed identity token for
-`KILL_SWITCH_TOKEN_SCOPE` (`api://igm-pilot-agents/.default`). APIM's platform access gate on
+`KILL_SWITCH_TOKEN_SCOPE` (`api://stss-pilot-agents/.default`). APIM's platform access gate on
 the governance API admits an app token only with an app role, so the MCP identity holds the
 `KillSwitch.Read` app role (Terraform `modules/identity`), which only lets it read the state:
 APIM `/openai` still answers 403 (no `Agent` role). The state is cached for `KILL_SWITCH_REFRESH_SECONDS` (5 s). If it cannot be read,
@@ -325,7 +325,7 @@ empty (local dev) nothing is ever killed.
 
 ## Access control
 
-- **Token:** the MCP accepts only tokens for its own API (`api://igm-pilot-mcp`). They are created
+- **Token:** the MCP accepts only tokens for its own API (`api://stss-pilot-mcp`). They are created
   by one OBO exchange of the user's token by the supervisor when it accepts the request (sealed
   into the inbox task, then re-sealed per specialist task and unsealed by the specialist). The
   specialists have no HTTP endpoint of their own, so there is no other source. The token still
@@ -361,7 +361,7 @@ Set by Terraform (`infra/modules/container_apps`, MCP app):
 | `APP_INSIGHTS_CONNECTION_STRING` | Telemetry export. |
 | `AGENT_ROLE` | `mcp`: the kill switch agent ID (also the fallback when unset). |
 | `KILL_SWITCH_STATE_URL` | `{APIM gateway}/governance/kill-switch` (empty = kill switch disabled). |
-| `KILL_SWITCH_TOKEN_SCOPE` | `api://igm-pilot-agents/.default` (the MCP identity's `KillSwitch.Read` role). |
+| `KILL_SWITCH_TOKEN_SCOPE` | `api://stss-pilot-agents/.default` (the MCP identity's `KillSwitch.Read` role). |
 
 `{gw}` is the APIM gateway URL; the facade URLs are the Terraform output `outbound_api_urls`.
 The MCP app gets no `APIM_BASE_URL`, `SERVICE_BUS_*` or `MCP_API_*` settings: it calls no LLM
@@ -374,7 +374,7 @@ Full list with defaults: [backend README](../README.md#configuration-environment
 
 ## Telemetry
 
-Role name `igm-pilot.mcp-server` in Application Insights (`setup_telemetry("mcp-server",
+Role name `stss-pilot.mcp-server` in Application Insights (`setup_telemetry("mcp-server",
 agent_type="mcp")`). Traces for every request and outgoing call, a `tool_<name>` span with
 `result.count` (length of a `results` list, so 0 for tools that return other keys), logs in
 `AppTraces`, and the security events `token_rejected`, `app_token_as_user`, `rate_limited`,
@@ -383,8 +383,8 @@ agent_type="mcp")`). Traces for every request and outgoing call, a `tool_<name>`
 
 **Conversation turns.** The MCP server does not call `start_turn` and writes no
 `turn_started` / `turn_completed` records; it joins the turn the supervisor started. The
-specialist's HTTPX instrumentation sends `traceparent` and `baggage` (`igm.turn_id`,
-`igm.conversation_id`) on `/tools/call` (APIM `/mcp` passes the headers through), and the FastAPI instrumentation makes that context
+specialist's HTTPX instrumentation sends `traceparent` and `baggage` (`stss.turn_id`,
+`stss.conversation_id`) on `/tools/call` (APIM `/mcp` passes the headers through), and the FastAPI instrumentation makes that context
 current for the request. So every MCP span gets `turn.id` / `conversation.id`
 (`TurnSpanProcessor`), every log record and security event gets `turn_id`, `conversation_id` and
 `trace_id` (`TurnLogFilter`), and console lines read `[turn=<id> trace=<id>]`. Calls without
@@ -402,7 +402,7 @@ uvicorn mcp_server.app:app --port 8200 --reload
 
 The kill switch is disabled while `KILL_SWITCH_STATE_URL` is empty. For a drill, set it to a file
 (`KILL_SWITCH_STATE_URL=file:///tmp/kill-switch.json`) and engage
-`python -m igm_kill_switch --file /tmp/kill-switch.json engage route '*:ai_search' --reason drill`;
+`python -m stss_kill_switch --file /tmp/kill-switch.json engage route '*:ai_search' --reason drill`;
 the next `/tools/call` for `ai_search` returns 503 within 5 s.
 
 Without `AZURE_TENANT_ID`, tokens are decoded without verification (dev mode), so any JWT with a
@@ -430,15 +430,15 @@ hand, from the repository root:
 
 ```bash
 az acr build \
-  --registry crigmpilot \
+  --registry crstsspilot \
   --image "mcp-server:latest" \
   --file backend/mcp_server/Dockerfile \
   backend/
 
 az containerapp update \
-  -n ca-igmpilot-mcp \
-  -g rg-igm-architecture-design \
-  --image "crigmpilot.azurecr.io/mcp-server:latest" \
+  -n ca-stsspilot-mcp \
+  -g rg-stss-architecture-design \
+  --image "crstsspilot.azurecr.io/mcp-server:latest" \
   --revision-suffix "rel$(date +%m%d%H%M)"
 ```
 

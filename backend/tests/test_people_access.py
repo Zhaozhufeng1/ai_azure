@@ -7,7 +7,7 @@ rules again at plan time (infra/access/people.tf, terraform_data.people_rules).
 
 The agents app does not require assignment (Entra ID Free cannot assign an app
 to a group), so APIM admits users by their groups: the fragment
-igm-platform-access, included after validate-jwt by every API that accepts a
+stss-platform-access, included after validate-jwt by every API that accepts a
 token for the agents app. These tests check the fragment and where it is
 included. The C# cannot run here.
 
@@ -203,8 +203,8 @@ class TestReviewedChanges:
 def _render(path: Path) -> str:
     """templatefile() with the fragment names Terraform passes."""
     text = path.read_text()
-    text = text.replace("${platform_access_fragment}", "igm-platform-access")
-    text = text.replace("${kill_switch_fragment}", "igm-kill-switch")
+    text = text.replace("${platform_access_fragment}", "stss-platform-access")
+    text = text.replace("${kill_switch_fragment}", "stss-kill-switch")
     text = text.replace("${registry_b64}", "e30=")
     return text.replace("$${", "${")
 
@@ -247,7 +247,7 @@ class TestPlatformAccessGate:
         jwt = tags.index("validate-jwt")
         assert children[jwt].get("output-token-variable-name") == "jwt"
         gate = children[jwt + 1]
-        assert gate.tag == "include-fragment" and gate.get("fragment-id") == "igm-platform-access"
+        assert gate.tag == "include-fragment" and gate.get("fragment-id") == "stss-platform-access"
 
     def test_agents_app_does_not_require_assignment(self) -> None:
         identity = (REPO / "infra" / "modules" / "identity" / "main.tf").read_text()
@@ -292,55 +292,55 @@ CAROL = {
 
 
 def _groups() -> list[Any]:
-    team = {"id": "t" * 8, "name": "igm-pilot-team-hr-london", "type": "group"}
+    team = {"id": "t" * 8, "name": "stss-pilot-team-hr-london", "type": "group"}
     return [
         ar.Group(
             id="g1",
-            name="igm-pilot-hr-agent-users",
+            name="stss-pilot-hr-agent-users",
             owners=[{"id": "o1", "name": "Owner"}],
             members=[{"id": ALICE["id"], "name": "Alice", "type": "user"}, team],
             users=[ALICE, BOB],
         ),
         ar.Group(
-            id="g2", name="igm-pilot-team-hr-london", owners=[], members=[], users=[BOB, CAROL]
+            id="g2", name="stss-pilot-team-hr-london", owners=[], members=[], users=[BOB, CAROL]
         ),
     ]
 
 
 class TestAccessReview:
     def test_users_are_indexed_across_groups(self) -> None:
-        review = ar.build_review(_groups(), {}, prefix="igm-pilot-", days=30, now=NOW)
+        review = ar.build_review(_groups(), {}, prefix="stss-pilot-", days=30, now=NOW)
         assert set(review.users) == {ALICE["id"], BOB["id"], CAROL["id"]}
         assert review.users[BOB["id"]].groups == [
-            "igm-pilot-hr-agent-users",
-            "igm-pilot-team-hr-london",
+            "stss-pilot-hr-agent-users",
+            "stss-pilot-team-hr-london",
         ]
 
     def test_findings(self) -> None:
         seen = {ALICE["id"]: "2026-11-20 09:00"}
-        review = ar.build_review(_groups(), seen, prefix="igm-pilot-", days=30, now=NOW)
+        review = ar.build_review(_groups(), seen, prefix="stss-pilot-", days=30, now=NOW)
         assert [u.name for u in review.disabled] == ["Carol"]
         assert [u.name for u in review.inactive] == ["Bob"]  # disabled Carol is reported once
         assert [u.name for u in review.guests] == ["Bob"]
-        assert [g.name for g in review.ownerless] == ["igm-pilot-team-hr-london"]
+        assert [g.name for g in review.ownerless] == ["stss-pilot-team-hr-london"]
 
     def test_unknown_activity_reports_nobody_inactive(self) -> None:
-        review = ar.build_review(_groups(), None, prefix="igm-pilot-", days=30, now=NOW)
+        review = ar.build_review(_groups(), None, prefix="stss-pilot-", days=30, now=NOW)
         assert review.inactive == []
         assert "Activity unknown" in ar.render_markdown(review)
 
     def test_report_and_snapshot(self) -> None:
-        review = ar.build_review(_groups(), {}, prefix="igm-pilot-", days=30, now=NOW)
+        review = ar.build_review(_groups(), {}, prefix="stss-pilot-", days=30, now=NOW)
         report = ar.render_markdown(review)
-        assert "igm-pilot-team-hr-london" in report  # the nested team is shown
+        assert "stss-pilot-team-hr-london" in report  # the nested team is shown
         assert "Generated 2026-11-23 06:00 UTC" in report
         snap = ar.snapshot(review)
         assert json.loads(json.dumps(snap))["groups"][0]["users"] == [ALICE["id"], BOB["id"]]
 
     def test_markdown_cells_are_escaped(self) -> None:
         odd = dict(ALICE, name="A | B")
-        group = ar.Group(id="g", name="igm-pilot-x", owners=[{"id": "o", "name": "O"}], users=[odd])
-        review = ar.build_review([group], {}, prefix="igm-pilot-", days=30, now=NOW)
+        group = ar.Group(id="g", name="stss-pilot-x", owners=[{"id": "o", "name": "O"}], users=[odd])
+        review = ar.build_review([group], {}, prefix="stss-pilot-", days=30, now=NOW)
         assert "A \\| B" in ar.render_markdown(review)
 
 
@@ -416,12 +416,12 @@ class TestGraphBatching:
                     self.calls.append(("list", 1))
                     return {
                         "value": [
-                            {"id": f"g{i}", "displayName": f"igm-pilot-{i}"} for i in range(7)
+                            {"id": f"g{i}", "displayName": f"stss-pilot-{i}"} for i in range(7)
                         ]
                     }
                 return super().__call__(*args)
 
         graph = Groups()
-        groups = ar.fetch_groups("igm-pilot-", rest=graph)
+        groups = ar.fetch_groups("stss-pilot-", rest=graph)
         assert len(groups) == 7
         assert graph.calls == [("list", 1), ("batch", 20), ("batch", 1)]  # not 1 + 21 calls

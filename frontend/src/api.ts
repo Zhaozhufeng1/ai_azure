@@ -35,7 +35,7 @@ type TurnResponse = {
 };
 
 // The old browser-only history (per tab); no longer used, removed on load.
-const LEGACY_PREFIX = "igm-conversations";
+const LEGACY_PREFIX = "stss-conversations";
 
 /** Remove the per-tab history left by earlier versions. */
 export function removeLegacyHistory() {

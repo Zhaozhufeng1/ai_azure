@@ -75,7 +75,7 @@ class TestLoadManifest:
 class TestDocIndex:
     """Documents index only: memory indexes are the memory job's (test_memory_job.py).
 
-    The index definition itself is igm_shared.doc_index (test_doc_index.py).
+    The index definition itself is stss_shared.doc_index (test_doc_index.py).
     """
 
     def test_no_memory_index_in_ingestion(self) -> None:

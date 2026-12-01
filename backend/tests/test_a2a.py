@@ -6,7 +6,7 @@ serialization and construction.
 
 from __future__ import annotations
 
-from igm_shared.a2a import (
+from stss_shared.a2a import (
     A2AClient,
     A2AMessage,
     A2ATaskRequest,

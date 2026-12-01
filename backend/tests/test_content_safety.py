@@ -9,7 +9,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from igm_shared.content_safety import ModerationResult, ModerationSeverity, moderate_text
+from stss_shared.content_safety import ModerationResult, ModerationSeverity, moderate_text
 
 
 def _make_mock_post(status_code: int = 200, json_data: dict | None = None) -> AsyncMock:
@@ -32,7 +32,7 @@ class TestModerateTextLocalDev:
         import os
 
         os.environ["CONTENT_SAFETY_ENDPOINT"] = ""
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
 
@@ -58,7 +58,7 @@ class TestModerateTextWithEndpoint:
 
         os.environ["CONTENT_SAFETY_ENDPOINT"] = "https://cs.example.com"
         os.environ["CONTENT_SAFETY_KEY"] = "cs-key"
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
 
@@ -185,7 +185,7 @@ class TestModerateTextWithEndpoint:
         import os
 
         os.environ["CONTENT_SAFETY_KEY"] = ""
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
 
@@ -194,7 +194,7 @@ class TestModerateTextWithEndpoint:
         mock_post = _make_mock_post()
 
         with (
-            patch("igm_shared.azure_auth._credential", credential),
+            patch("stss_shared.azure_auth._credential", credential),
             patch("httpx.AsyncClient") as mock_client,
         ):
             mock_instance = AsyncMock()

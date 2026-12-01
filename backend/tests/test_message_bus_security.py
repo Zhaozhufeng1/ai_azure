@@ -18,7 +18,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from igm_shared.message_bus import (
+from stss_shared.message_bus import (
     AgentWorker,
     MessageBusPublisher,
     TaskMessage,
@@ -39,13 +39,13 @@ SPAN_ID = 0x00F067AA0BA902B7
 def _setup_env(clean_env: None) -> None:  # noqa: ARG001
     os.environ["SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"] = "test-namespace.servicebus.windows.net"
     os.environ["SERVICE_BUS_TOPIC_NAME"] = "agent-tasks"
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
 
 def _set_policy(value: str) -> None:
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     os.environ["DELEGATION_POLICY"] = value
     get_settings.cache_clear()
@@ -96,7 +96,7 @@ async def _run_worker(
             return client
         return publisher_client
 
-    with patch("igm_shared.message_bus._get_servicebus_client", side_effect=get_client):
+    with patch("stss_shared.message_bus._get_servicebus_client", side_effect=get_client):
         worker = AgentWorker("hr", handler, poll_interval=0.1)
         running = asyncio.create_task(worker.start())
         await asyncio.sleep(0.5)
@@ -117,7 +117,7 @@ class TestTracePropagation:
         client.get_topic_sender = MagicMock(return_value=sender)
         parent = SpanContext(TRACE_ID, SPAN_ID, is_remote=False, trace_flags=TraceFlags(1))
 
-        with patch("igm_shared.message_bus._get_servicebus_client", return_value=client):
+        with patch("stss_shared.message_bus._get_servicebus_client", return_value=client):
             with trace.use_span(NonRecordingSpan(parent)):
                 async with MessageBusPublisher() as publisher:
                     await publisher.publish(_request({"prompt": "hi"}))
@@ -243,7 +243,7 @@ class TestOrchestratorDelegationPolicy:
         consumer_client = sb_consumer_client(receiver)
 
         with patch(
-            "igm_shared.message_bus._get_servicebus_client",
+            "stss_shared.message_bus._get_servicebus_client",
             side_effect=[publisher_client, consumer_client],
         ):
             await WorkflowOrchestrator().fan_out(
@@ -279,7 +279,7 @@ class TestOrchestratorDelegationPolicy:
         consumer_client = sb_consumer_client(receiver)
 
         with patch(
-            "igm_shared.message_bus._get_servicebus_client",
+            "stss_shared.message_bus._get_servicebus_client",
             side_effect=[publisher_client, consumer_client],
         ):
             result = await WorkflowOrchestrator().fan_out(
@@ -317,7 +317,7 @@ class TestOrchestratorDelegationPolicy:
         receiver.receive_messages.side_effect = [[reply_msg], []]
 
         with patch(
-            "igm_shared.message_bus._get_servicebus_client",
+            "stss_shared.message_bus._get_servicebus_client",
             side_effect=[publisher_client, sb_consumer_client(receiver)],
         ):
             result = await WorkflowOrchestrator().fan_out(
@@ -330,7 +330,7 @@ class TestOrchestratorDelegationPolicy:
     async def test_all_targets_denied_publishes_nothing(self) -> None:
         _set_policy("{}")
 
-        with patch("igm_shared.message_bus._get_servicebus_client") as get_client:
+        with patch("stss_shared.message_bus._get_servicebus_client") as get_client:
             result = await WorkflowOrchestrator().fan_out(prompt="hi", targets=["hr"])
 
         get_client.assert_not_called()
@@ -399,11 +399,11 @@ class TestOrchestratorTokenHandling:
 
         with (
             patch(
-                "igm_shared.message_bus._get_servicebus_client", side_effect=self._clients(sender)
+                "stss_shared.message_bus._get_servicebus_client", side_effect=self._clients(sender)
             ),
-            patch("igm_shared.message_bus.exchange_token", AsyncMock(return_value="mcp-token")),
-            patch("igm_shared.message_bus.seal", AsyncMock(return_value=sealed)) as seal_mock,
-            patch("igm_shared.message_bus.timedelta", side_effect=lambda **_: timedelta(0)),
+            patch("stss_shared.message_bus.exchange_token", AsyncMock(return_value="mcp-token")),
+            patch("stss_shared.message_bus.seal", AsyncMock(return_value=sealed)) as seal_mock,
+            patch("stss_shared.message_bus.timedelta", side_effect=lambda **_: timedelta(0)),
         ):
             await WorkflowOrchestrator().fan_out(
                 prompt="hi", targets=["hr"], bearer_token=user_token
@@ -425,11 +425,11 @@ class TestOrchestratorTokenHandling:
 
         with (
             patch(
-                "igm_shared.message_bus._get_servicebus_client", side_effect=self._clients(sender)
+                "stss_shared.message_bus._get_servicebus_client", side_effect=self._clients(sender)
             ),
-            patch("igm_shared.message_bus.exchange_token", exchange),
-            patch("igm_shared.message_bus.seal", AsyncMock(return_value=sealed)) as seal_mock,
-            patch("igm_shared.message_bus.timedelta", side_effect=lambda **_: timedelta(0)),
+            patch("stss_shared.message_bus.exchange_token", exchange),
+            patch("stss_shared.message_bus.seal", AsyncMock(return_value=sealed)) as seal_mock,
+            patch("stss_shared.message_bus.timedelta", side_effect=lambda **_: timedelta(0)),
         ):
             await WorkflowOrchestrator().fan_out(
                 prompt="hi", targets=["hr"], mcp_token="intake-mcp-token"
@@ -441,12 +441,12 @@ class TestOrchestratorTokenHandling:
 
     @pytest.mark.asyncio
     async def test_failed_exchange_publishes_nothing(self) -> None:
-        from igm_shared.obo import OboError
+        from stss_shared.obo import OboError
 
         with (
-            patch("igm_shared.message_bus._get_servicebus_client") as get_client,
+            patch("stss_shared.message_bus._get_servicebus_client") as get_client,
             patch(
-                "igm_shared.message_bus.exchange_token",
+                "stss_shared.message_bus.exchange_token",
                 AsyncMock(side_effect=OboError("AADSTS50013")),
             ),
         ):
@@ -459,12 +459,12 @@ class TestOrchestratorTokenHandling:
 
     @pytest.mark.asyncio
     async def test_failed_sealing_skips_that_target(self) -> None:
-        from igm_shared.task_token import TaskTokenError
+        from stss_shared.task_token import TaskTokenError
 
         with (
-            patch("igm_shared.message_bus._get_servicebus_client") as get_client,
+            patch("stss_shared.message_bus._get_servicebus_client") as get_client,
             patch(
-                "igm_shared.message_bus.seal",
+                "stss_shared.message_bus.seal",
                 AsyncMock(side_effect=TaskTokenError("No task token key configured for 'hr'")),
             ),
         ):
@@ -483,7 +483,7 @@ class TestErrorLogging:
     async def test_worker_logs_handler_error(self, caplog: pytest.LogCaptureFixture) -> None:
         handler = AsyncMock(return_value={"error": "Search 404: index 'hr-docs' not found"})
 
-        with caplog.at_level(logging.WARNING, logger="igm_shared.message_bus"):
+        with caplog.at_level(logging.WARNING, logger="stss_shared.message_bus"):
             await _run_worker(
                 handler, _request({"prompt": "hi", "mcp_token": {"plain": _dev_token()}})
             )
@@ -492,13 +492,13 @@ class TestErrorLogging:
 
     @pytest.mark.asyncio
     async def test_orchestrator_logs_each_error(self, caplog: pytest.LogCaptureFixture) -> None:
-        from igm_shared.obo import OboError
+        from stss_shared.obo import OboError
 
         with (
-            caplog.at_level(logging.WARNING, logger="igm_shared.message_bus"),
-            patch("igm_shared.message_bus._get_servicebus_client"),
+            caplog.at_level(logging.WARNING, logger="stss_shared.message_bus"),
+            patch("stss_shared.message_bus._get_servicebus_client"),
             patch(
-                "igm_shared.message_bus.exchange_token",
+                "stss_shared.message_bus.exchange_token",
                 AsyncMock(side_effect=OboError("AADSTS50013")),
             ),
         ):
@@ -522,8 +522,8 @@ class TestWorkerObservability:
         tampered = {"alg": "RSA-OAEP-256+A256GCM", "wrapped_key": "x", "nonce": "x"}
 
         with (
-            caplog.at_level(logging.WARNING, logger="igm.security"),
-            patch("igm_shared.message_bus.record_task") as record_task,
+            caplog.at_level(logging.WARNING, logger="stss.security"),
+            patch("stss_shared.message_bus.record_task") as record_task,
         ):
             await _run_worker(handler, _request({"prompt": "hi", "mcp_token": tampered}))
 
@@ -536,7 +536,7 @@ class TestWorkerObservability:
     async def test_successful_task_records_outcome(self) -> None:
         handler = AsyncMock(return_value={"content": "ok"})
 
-        with patch("igm_shared.message_bus.record_task") as record_task:
+        with patch("stss_shared.message_bus.record_task") as record_task:
             await _run_worker(
                 handler, _request({"prompt": "hi", "mcp_token": {"plain": _dev_token()}})
             )

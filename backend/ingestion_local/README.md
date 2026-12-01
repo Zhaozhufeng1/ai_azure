@@ -7,8 +7,8 @@ tool), so **until ingestion has run, HR questions fail** (Phase 6 checks 6.10 an
 
 This is the operators' path, from the repo. It does not depend on the event-driven path
 ([`backend/ingest_docs`](../ingest_docs/README.md), an Azure Function), nor that one on this:
-their only contract is the documents index definition, `igm_shared.doc_index`
-([`../shared/igm_shared/data/doc_index_schema.json`](../shared/igm_shared/data/doc_index_schema.json)).
+their only contract is the documents index definition, `stss_shared.doc_index`
+([`../shared/stss_shared/data/doc_index_schema.json`](../shared/stss_shared/data/doc_index_schema.json)).
 
 ## Contents
 
@@ -17,7 +17,7 @@ their only contract is the documents index definition, `igm_shared.doc_index`
 | [`ingest_local.py`](ingest_local.py) | The pipeline (CLI, below). |
 | [`sample_docs/manifest.json`](sample_docs/manifest.json) | One entry per document: `id`, `title`, `path`, `group_ids`. |
 | `sample_docs/handbook/`, `policies/`, `confidential/` | Four short Markdown HR documents. |
-| [`requirements.txt`](requirements.txt) | `httpx`, `pydantic`, `azure-identity`, `azure-search-documents`, `azure-storage-blob`. `ingest_local.py` also imports `igm_shared` (it adds `../shared` to `sys.path`) for `AoaiClient` and `Settings`. Importing it loads the whole package (`igm_shared/__init__.py` imports `agent_app`, `message_bus`, ...), so the shared library's dependencies **and the kill switch package `igm_kill_switch`** must be installed too (`make install`, or `pip install -e ../shared -e ../kill_switch`); otherwise the run stops with `ModuleNotFoundError`. |
+| [`requirements.txt`](requirements.txt) | `httpx`, `pydantic`, `azure-identity`, `azure-search-documents`, `azure-storage-blob`. `ingest_local.py` also imports `stss_shared` (it adds `../shared` to `sys.path`) for `AoaiClient` and `Settings`. Importing it loads the whole package (`stss_shared/__init__.py` imports `agent_app`, `message_bus`, ...), so the shared library's dependencies **and the kill switch package `stss_kill_switch`** must be installed too (`make install`, or `pip install -e ../shared -e ../kill_switch`); otherwise the run stops with `ModuleNotFoundError`. |
 
 ## What `ingest_local.py` does
 
@@ -37,7 +37,7 @@ operator (az login) / deploy.yml "ingest" job
 Steps:
 
 ```
-1. create_index           igm_shared.doc_index ──► AI Search    PUT /indexes/hr-docs
+1. create_index           stss_shared.doc_index ──► AI Search    PUT /indexes/hr-docs
                                                                 (direct: Entra token or api-key)
 2. upload_documents       load_manifest: manifest.json + DOCUMENT_GROUP_IDS
                             group names ──► object IDs ("public" kept; unmapped ──► exit 1)
@@ -63,7 +63,7 @@ Steps 2 and 3 first load the manifest and resolve its group names to Entra objec
 uploaded.
 
 1. **Create/update the index** (`create_index`): `PUT {SEARCH_ENDPOINT}/indexes/{SEARCH_INDEX_NAME}?api-version=2024-07-01`
-   with its own copy of the shared definition (`igm_shared.doc_index.create_index`). Prints
+   with its own copy of the shared definition (`stss_shared.doc_index.create_index`). Prints
    `created` (201) or `updated` (204).
 2. **Upload documents** (`upload_documents`): for each manifest entry, read the file, request an
    embedding through APIM (`AoaiClient.embed`, deployment `AOAI_EMBEDDING_DEPLOYMENT`), and upload
@@ -84,7 +84,7 @@ uploaded.
      process, `AoaiClient.embed` checks the same kill switch only if `KILL_SWITCH_STATE_URL` is set
      in your environment (`make ingest_local` does not set it), and with no `AGENT_ROLE` only global and
      model kills apply. If you set it, also set `KILL_SWITCH_TOKEN_SCOPE`
-     (`api://igm-pilot-agents/.default`), or the state cannot be read and every embedding is
+     (`api://stss-pilot-agents/.default`), or the state cannot be read and every embedding is
      refused (fail closed).
    - Each vector must have as many dimensions as `contentVector` in the shared definition (1536);
      a mismatch is reported (check `AOAI_EMBEDDING_DEPLOYMENT`) and treated as a missing embedding.
@@ -126,10 +126,10 @@ Run from `backend/ingestion_local` (the Makefile does `cd backend/ingestion_loca
 `--doc-index NAME` creates or updates only the documents index `NAME` (the name is checked first:
 lowercase letters, digits and single dashes, at most 128 characters) and exits; it is not
 combinable with `--all`/`--create-index`. `make doc-index DOC_INDEX=<name>` (required, no
-default) does the same without this folder: `python -m igm_shared.doc_index NAME`.
+default) does the same without this folder: `python -m stss_shared.doc_index NAME`.
 
 The schema is a template: each index gets its own copy, read from the file for that index,
-with only `name` set (`igm_shared.doc_index.index_schema`).
+with only `name` set (`stss_shared.doc_index.index_schema`).
 
 **Documents only.** Ingestion never creates or writes a long-term memory index: that is the memory
 job ([`../memory_job/`](../memory_job/README.md): `make memory-index` creates the index, a scheduled
@@ -139,7 +139,7 @@ Add `--allow-missing-embeddings` to accept documents without vectors (keyword se
 instead of failing. Add `--allow-unmapped-groups` to upload manifest group names that
 `DOCUMENT_GROUP_IDS` does not map (local dev only: a name matches no real user).
 
-`make ingest_local` installs `requirements.txt` (not `igm_shared` or `igm_kill_switch`: run
+`make ingest_local` installs `requirements.txt` (not `stss_shared` or `stss_kill_switch`: run
 `make install` once first), then runs `python ingest_local.py --all` with
 `SEARCH_ENDPOINT`, `APIM_BASE_URL`, `STORAGE_DOCS_ENDPOINT` and `DOCUMENT_GROUP_IDS` taken from
 the Terraform outputs (`search_endpoint`, `apim_gateway_url`,
@@ -149,8 +149,8 @@ read-only and is what `scripts/test.sh` check 6.10 runs.
 
 ## Index schema
 
-Defined once in [`igm_shared/data/doc_index_schema.json`](../shared/igm_shared/data/doc_index_schema.json)
-and read through `igm_shared.doc_index` (test-plan 3.15):
+Defined once in [`stss_shared/data/doc_index_schema.json`](../shared/stss_shared/data/doc_index_schema.json)
+and read through `stss_shared.doc_index` (test-plan 3.15):
 
 | Field | Type | Attributes |
 | --- | --- | --- |
@@ -183,8 +183,8 @@ to the blob metadata.
 | Termination Process (Managers Only) | `hr-term-process-001` | `people-managers`, `hr-admins` |
 
 The manifest names groups; tokens carry group **object IDs**. Terraform creates one Entra
-security group per name (`document_groups` in `infra/variables.tf`: `igm-pilot-hr-admins`,
-`igm-pilot-people-managers`) and outputs `document_group_ids`, a JSON map of name → object ID.
+security group per name (`document_groups` in `infra/variables.tf`: `stss-pilot-hr-admins`,
+`stss-pilot-people-managers`) and outputs `document_group_ids`, a JSON map of name → object ID.
 Ingestion reads it as `DOCUMENT_GROUP_IDS` and stores the **object IDs** in Search and in the blob
 metadata; `public` is kept as is. A group name with no mapping stops ingestion (exit 1), because
 an ACL holding a name would silently match nobody.
@@ -205,12 +205,12 @@ Environment (exported, or filled from Terraform outputs by `make ingest_local`; 
 
 | Variable | Needed for |
 | --- | --- |
-| `SEARCH_ENDPOINT` | Required (e.g. `https://srch-igmpilot.search.windows.net`). |
+| `SEARCH_ENDPOINT` | Required (e.g. `https://srch-stsspilot.search.windows.net`). |
 | `SEARCH_INDEX_NAME` | Optional, default `hr-docs`. |
 | `SEARCH_API_KEY` | Optional: admin key instead of Entra auth, for AI Search only (the service allows both; Storage has no key option). |
 | `APIM_BASE_URL`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Embeddings through APIM (token only, no subscription key). |
 | `API_AUDIENCE` | Scope of the token requested for APIM (`{API_AUDIENCE}/.default`). |
-| `STORAGE_DOCS_ENDPOINT` | Blob upload (e.g. `https://stigmpilotdocs.blob.core.windows.net/`; the account's own endpoint, not the APIM `/blob` facade the MCP server uses). |
+| `STORAGE_DOCS_ENDPOINT` | Blob upload (e.g. `https://ststsspilotdocs.blob.core.windows.net/`; the account's own endpoint, not the APIM `/blob` facade the MCP server uses). |
 | `DOCUMENT_GROUP_IDS` | Required for the sample manifest: JSON map of group name → Entra object ID (Terraform output `document_group_ids`). Read from the environment directly, not through `Settings`. |
 
 Permissions for the identity running it (`az login`):
@@ -219,7 +219,7 @@ Permissions for the identity running it (`az login`):
   Contributor** (upload). The access configuration grants both to every operator
   (`infra/env/<stage>/people/operators.yaml`, `infra/access/people.tf`) and to the GitHub deploy identity
   (`infra/access/github.tf`). Alternatively set `SEARCH_API_KEY`
-  (`az search admin-key show --service-name srch-igmpilot -g rg-igm-architecture-design`).
+  (`az search admin-key show --service-name srch-stsspilot -g rg-stss-architecture-design`).
 - Storage: **Storage Blob Data Contributor** on the docs account (an operator role of the access
   configuration: `people/operators.yaml`; also held by the GitHub deploy identity). There is no key
   alternative.

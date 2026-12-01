@@ -8,8 +8,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from igm_kill_switch.cli import main
-from igm_kill_switch.controller import (
+from stss_kill_switch.cli import main
+from stss_kill_switch.controller import (
     ApimStore,
     ConflictError,
     Controller,
@@ -21,10 +21,10 @@ from igm_kill_switch.controller import (
     summarize,
     wait_for_version,
 )
-from igm_kill_switch.manifest import load_manifest
-from igm_kill_switch.state import Kill, KillState, KillStateError
+from stss_kill_switch.manifest import load_manifest
+from stss_kill_switch.state import Kill, KillState, KillStateError
 
-GW = "https://apim-igmpilot.azure-api.net"
+GW = "https://apim-stsspilot.azure-api.net"
 
 
 @pytest.fixture
@@ -169,7 +169,7 @@ class TestVerification:
         def handler(request: httpx.Request) -> httpx.Response:
             assert "Authorization" not in request.headers
             if "/openai/" in request.url.path:
-                return httpx.Response(503, headers={"X-IGM-Kill-Switch": "engaged"})
+                return httpx.Response(503, headers={"X-STSS-Kill-Switch": "engaged"})
             if "/backend-down/" in request.url.path:
                 return httpx.Response(503)  # a 503 from elsewhere is not the kill switch
             return httpx.Response(401)

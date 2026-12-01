@@ -22,7 +22,7 @@
     eval_deployment instead when phoenix_deployment is killed (before the
     kill check, so no 503) or answers 429 / 5xx (one retry in <backend>), as
     long as eval_deployment is not killed itself. The response then carries
-    X-IGM-Model-Fallback: <eval_deployment>, and App Insights a trace record.
+    X-STSS-Model-Fallback: <eval_deployment>, and App Insights a trace record.
     Phoenix itself has no fallback setting, and picks its model in the UI.
   - Authenticates to Azure OpenAI using APIM's system-assigned managed identity,
     the only identity with an Azure OpenAI role (local auth is disabled).
@@ -134,7 +134,7 @@
         <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
           <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
           <audiences>
-            <audience>api://igm-pilot-agents</audience>
+            <audience>api://stss-pilot-agents</audience>
             <!-- Entra v2 tokens carry the client ID as aud. -->
             <audience>{{agents-app-client-id}}</audience>
           </audiences>
@@ -155,7 +155,7 @@
     <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" output-token-variable-name="jwt">
       <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
       <audiences>
-        <audience>api://igm-pilot-agents</audience>
+        <audience>api://stss-pilot-agents</audience>
         <!-- Entra v2 tokens carry the client ID as aud. -->
         <audience>{{agents-app-client-id}}</audience>
       </audiences>
@@ -206,11 +206,11 @@
 %{ if phoenix_principal_id != "" ~}
     <choose>
       <when condition="@(context.Variables.ContainsKey(&quot;aoaiFellBack&quot;))">
-        <set-header name="X-IGM-Model-Fallback" exists-action="override">
+        <set-header name="X-STSS-Model-Fallback" exists-action="override">
           <value>${eval_deployment}</value>
         </set-header>
         <!-- APIM trace severities: verbose, information, error. -->
-        <trace source="igm-model-fallback" severity="information">
+        <trace source="stss-model-fallback" severity="information">
           <message>@(&quot;${phoenix_deployment} -&gt; ${eval_deployment}: &quot; + (string)context.Variables[&quot;aoaiFellBack&quot;])</message>
           <metadata name="model_fallback_reason" value="@((string)context.Variables[&quot;aoaiFellBack&quot;])" />
         </trace>

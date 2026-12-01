@@ -11,7 +11,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from igm_shared.key_vault import KeyVaultClient
+from stss_shared.key_vault import KeyVaultClient
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +21,7 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
 
     os.environ["KEY_VAULT_URL"] = "https://test-vault.vault.azure.net"
     os.environ["AZURE_CLIENT_ID"] = "test-msi-client-id"
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
@@ -50,7 +50,7 @@ class TestKeyVaultClientGetSecret:
         """get_secret should call the vault with the credential's token."""
         patcher, get = _vault(_response(200, {"value": "my-secret-value"}))
         try:
-            with patch("igm_shared.key_vault._vault_token", AsyncMock(return_value="tok-abc")):
+            with patch("stss_shared.key_vault._vault_token", AsyncMock(return_value="tok-abc")):
                 result = await KeyVaultClient().get_secret("web-search-api-key")
         finally:
             patcher.stop()
@@ -65,7 +65,7 @@ class TestKeyVaultClientGetSecret:
         """get_secret should return None (and not call the vault) without a token."""
         patcher, get = _vault()
         try:
-            with patch("igm_shared.key_vault._vault_token", AsyncMock(return_value=None)):
+            with patch("stss_shared.key_vault._vault_token", AsyncMock(return_value=None)):
                 result = await KeyVaultClient().get_secret("web-search-api-key")
         finally:
             patcher.stop()
@@ -78,7 +78,7 @@ class TestKeyVaultClientGetSecret:
         """get_secret should return None if the secret doesn't exist."""
         patcher, _ = _vault(_response(404))
         try:
-            with patch("igm_shared.key_vault._vault_token", AsyncMock(return_value="tok-abc")):
+            with patch("stss_shared.key_vault._vault_token", AsyncMock(return_value="tok-abc")):
                 result = await KeyVaultClient().get_secret("nonexistent-secret")
         finally:
             patcher.stop()
@@ -91,7 +91,7 @@ class TestKeyVaultClientGetSecret:
         import os
 
         os.environ["KEY_VAULT_URL"] = ""
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
 
@@ -122,7 +122,7 @@ class TestKeyVaultClientListSecrets:
         )
         patcher, _ = _vault(listing)
         try:
-            with patch("igm_shared.key_vault._vault_token", AsyncMock(return_value="tok-abc")):
+            with patch("stss_shared.key_vault._vault_token", AsyncMock(return_value="tok-abc")):
                 secrets = await KeyVaultClient().list_secrets()
         finally:
             patcher.stop()
@@ -138,7 +138,7 @@ class TestKeyVaultClientListSecrets:
         import os
 
         os.environ["KEY_VAULT_URL"] = ""
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
 

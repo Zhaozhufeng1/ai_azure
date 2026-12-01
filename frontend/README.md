@@ -1,4 +1,4 @@
-# Frontend — IGM Pilot Chatbot
+# Frontend — STSS Pilot Chatbot
 
 A single-page **React 18 + TypeScript** chat app built with **Vite**. Users sign in with
 **Entra ID through MSAL** (OIDC, redirect flow); the SPA then gets an access token for the agents
@@ -6,7 +6,7 @@ API and sends each question to the **supervisor agent**. The supervisor accepts 
 (`202 Accepted`) and answers it asynchronously, routing it to the HR and research specialists; the
 SPA polls for the answer (see [API](#api)).
 
-In Azure the SPA is a static website (storage account `stigmpilotweb`, container `$web`) served
+In Azure the SPA is a static website (storage account `ststsspilotweb`, container `$web`) served
 through **Azure Front Door + WAF**. Front Door also routes `/supervisor/*` to the APIM `supervisor`
 API, so the browser calls the API on the **same origin** (no CORS; the APIM API has no CORS policy,
 so a cross-origin call would be blocked) and never holds an APIM subscription key (the API is
@@ -25,27 +25,27 @@ API and `policies/agent.xml`), `infra/modules/identity` (the app registrations).
 
 ```
                  login.microsoftonline.com  (MSAL redirect sign-in; token for
-                          ▲                  api://igm-pilot-agents/agent_access)
+                          ▲                  api://stss-pilot-agents/agent_access)
                           │
- Browser (SPA) ───────────┴──▶ Front Door afd-igmpilot, endpoint afd-igmpilot
-                               WAF policy wafigmpilot (Standard, Prevention, custom rules only:
+ Browser (SPA) ───────────┴──▶ Front Door afd-stsspilot, endpoint afd-stsspilot
+                               WAF policy wafstsspilot (Standard, Prevention, custom rules only:
                                scanner paths/agents, path traversal, SQLi, XSS, unused methods,
                                per-IP rate limits: 600/min on /supervisor/*, 2000/min overall)
                                HTTP -> HTTPS redirect; HTTPS only to both origins; no caching
           ┌────────────────────────┴──────────────────────────┐
-          │ route afd-igmpilot-web-route: /*                  │ route afd-igmpilot-default-route:
+          │ route afd-stsspilot-web-route: /*                  │ route afd-stsspilot-default-route:
           ▼                                                   ▼ /supervisor/*
- Storage static website stigmpilotweb ($web)     APIM apim-igmpilot, API `supervisor`
+ Storage static website ststsspilotweb ($web)     APIM apim-stsspilot, API `supervisor`
  index.html (also the 404 document), assets      (subscription_required = false; agent.xml):
  (the built SPA, uploaded by make deploy-frontend  1. kill switch fragment (global / supervisor)
   or deploy.yml)                                    2. validate-jwt (aud agents app)
-                                                    3. platform access gate igm-platform-access
+                                                    3. platform access gate stss-platform-access
                                                     4. X-Gateway-Authorization (APIM's identity),
                                                        X-User-Id (oid), X-Turn-Id /
                                                        X-Conversation-Id checked
                                                               │
                                                               ▼
-                                                 Container App ca-igmpilot-supervisor
+                                                 Container App ca-stsspilot-supervisor
                                                    POST /a2a/tasks           -> 202 + task ID
                                                    GET  /a2a/tasks/{id}      <- polled
                                                    /conversations[...]       history, ratings
@@ -76,7 +76,7 @@ index.html  <div id="root">  ── loads src/main.tsx
          │                rateAnswer, getMemorySetting, setMemorySetting, accountKey
          │
          ├─ header.header
-         │  ├─ ☰ sidebar toggle, "IGM Pilot"
+         │  ├─ ☰ sidebar toggle, "STSS Pilot"
          │  ├─ AuthenticatedTemplate:   user name, "+ New Chat", "Sign out" (logoutRedirect)
          │  └─ UnauthenticatedTemplate: "Sign in" (loginRedirect(loginRequest))
          └─ div.layout
@@ -142,7 +142,7 @@ itself is not stored by the app.
 
 | Path | Purpose |
 | --- | --- |
-| `index.html` | HTML shell: `<div id="root">`, loads `/src/main.tsx`, title "IGM Pilot Chatbot" |
+| `index.html` | HTML shell: `<div id="root">`, loads `/src/main.tsx`, title "STSS Pilot Chatbot" |
 | `src/main.tsx` | Entry point: renders `<App />` inside `<MsalProvider instance={msalInstance}>` (React `StrictMode`), imports `styles.css` |
 | `src/authConfig.ts` | MSAL configuration: `msalInstance` (`PublicClientApplication`), `loginRequest` (scopes), `apiScope`, `apiBaseUrl` |
 | `src/api.ts` | `useChatApi()` hook: token acquisition, `POST {apiBaseUrl}/a2a/tasks` with the turn headers (`X-Turn-Id`, `X-Conversation-Id`), polling `GET {apiBaseUrl}/a2a/tasks/{id}` for the answer and the memories it used, error mapping, conversation history from `{apiBaseUrl}/conversations` (list, open, delete, clear), the memory setting (`{apiBaseUrl}/memory/settings`); `Message`, `Answer`, `ConversationSummary` and `Conversation` types |
@@ -184,7 +184,7 @@ itself is not stored by the app.
   (`scope=all`). Deleting removes it from the user's history; the audit envelope keeps its own
   record. Only the signed-in user's conversations are ever returned (the server keys them by the
   token's object ID). Nothing is kept in the browser: the per-tab history of earlier versions
-  (`igm-conversations*` in `sessionStorage`) is removed on load. The supervisor uses the user's
+  (`stss-conversations*` in `sessionStorage`) is removed on load. The supervisor uses the user's
   own history as context on the server (follow-up questions; plan
   `docs/plans/conversation-history-and-memory.md`, phases 2 and 3): the browser sends only the
   new message and the conversation ID.
@@ -221,7 +221,7 @@ cp .env.example .env.local
 | --- | --- | --- | --- |
 | `VITE_AAD_TENANT_ID` | `authConfig.ts` (authority `https://login.microsoftonline.com/<tenant>`) | Entra tenant ID | `az account show --query tenantId -o tsv`, or `var.tenant_id` in Terraform |
 | `VITE_AAD_CLIENT_ID` | `authConfig.ts` (`auth.clientId`) | Client ID of the SPA app registration `<prefix>-frontend` | `terraform -chdir=infra output -raw frontend_app_id` |
-| `VITE_API_SCOPE` | `authConfig.ts` (`loginRequest.scopes`) | `api://igm-pilot-agents/agent_access` | `terraform -chdir=infra output -raw agent_access_scope` |
+| `VITE_API_SCOPE` | `authConfig.ts` (`loginRequest.scopes`) | `api://stss-pilot-agents/agent_access` | `terraform -chdir=infra output -raw agent_access_scope` |
 | `VITE_API_BASE_URL` | `authConfig.ts` (`apiBaseUrl`) | `/supervisor` | Fixed. Falls back to `/supervisor` only when the variable is **undefined** (`??`); an empty value means the root path |
 
 All four values are public (they end up in the JavaScript bundle); none of them is a secret.
@@ -235,7 +235,7 @@ Example `.env.local` for the deployed environment:
 ```bash
 VITE_AAD_TENANT_ID=<tenant-id>
 VITE_AAD_CLIENT_ID=<frontend_app_id output>
-VITE_API_SCOPE=api://igm-pilot-agents/agent_access
+VITE_API_SCOPE=api://stss-pilot-agents/agent_access
 VITE_API_BASE_URL=/supervisor
 ```
 
@@ -254,14 +254,14 @@ Configured in `src/authConfig.ts`:
 
 Flow:
 
-1. **Sign in**: `instance.loginRedirect({ scopes: [api://igm-pilot-agents/agent_access] })`.
+1. **Sign in**: `instance.loginRedirect({ scopes: [api://stss-pilot-agents/agent_access] })`.
    No consent prompt: `agent_access` is an admin-consent scope, but Terraform pre-authorizes the
    frontend app for it (`azuread_application_pre_authorized.frontend_obo`). The agents app
    does not require assignment (on Entra ID Free an app cannot be assigned to a group), so any
    user in the tenant can sign in and get a token. APIM decides instead: its platform access
-   fragment (`igm-platform-access`) admits only users whose `groups` claim contains an agent user
+   fragment (`stss-platform-access`) admits only users whose `groups` claim contains an agent user
    group or an environment group (members in `infra/env/<stage>/people/`); anyone else gets 403
-   with a JSON `detail` ("You do not have access to the IGM assistant yet. ..."), which the
+   with a JSON `detail` ("You do not have access to the STSS assistant yet. ..."), which the
    chatbot shows. Which specialists a user may reach is still decided by the agent user groups.
 2. **Token per call**: `useChatApi().getToken()` calls `acquireTokenSilent({ scopes, account:
    accounts[0] })` before the POST and again before every poll. MSAL returns the cached token or
@@ -368,7 +368,7 @@ no turn headers. The turn lasts until the answer is stored, not until the POST r
 the `X-Turn-Id` of the `202` (else keeps its own) as the answer's turn: the history saves the
 answer under it, and the answer is rated by it. It does not show it; to find a turn for
 support, take `X-Turn-Id` from the POST in the browser's developer tools (Network tab) and query
-`IgmTurnTimeline("<id>")` in Log Analytics.
+`StssTurnTimeline("<id>")` in Log Analytics.
 
 Behind those calls (all server side, for orientation): APIM checks the kill switch, validates the
 token and adds `X-Gateway-Authorization` and `X-User-Id`. On the POST the supervisor checks the
@@ -397,13 +397,13 @@ SPA's own requests do not trigger) would show as `[object Object]`.
 | --- | --- | --- | --- |
 | 400 | Supervisor POST: prompt blocked by Content Safety (nothing is queued) | `{"detail": {"error": "content_safety", "message": "...", "categories": {...}}}` | The Content Safety reason (`detail.message`) |
 | 401 | APIM `validate-jwt` (missing, expired or wrong-audience token), or the supervisor's own checks | APIM: `{"error": "Unauthorized", "requestId": "..."}`; supervisor: `{"detail": "..."}` | `Request failed: 401`, or the supervisor's `detail` |
-| 403 | APIM platform access gate (`igm-platform-access`): the user is in no agent user group and no environment group | `{"detail": "You do not have access to the IGM assistant yet. Ask the owner of your team, or the platform team, to add you to an agent user group."}` | That message |
+| 403 | APIM platform access gate (`stss-platform-access`): the user is in no agent user group and no environment group | `{"detail": "You do not have access to the STSS assistant yet. Ask the owner of your team, or the platform team, to add you to an agent user group."}` | That message |
 | 403 | Other APIM policy | `{"error": "Forbidden", ...}` | `Request failed: 403` |
-| 403 | Front Door WAF (`wafigmpilot`): a custom rule matched, or the client IP passed a rate limit (600 requests/min to `/supervisor/*`, 2000/min to the endpoint) | WAF block page, not JSON | `Request failed: 403` |
+| 403 | Front Door WAF (`wafstsspilot`): a custom rule matched, or the client IP passed a rate limit (600 requests/min to `/supervisor/*`, 2000/min to the endpoint) | WAF block page, not JSON | `Request failed: 403` |
 | 404 | `/supervisor` not routed (wrong origin, see [Troubleshooting](#troubleshooting)) | static-site `index.html` or APIM error | `Request failed: 404` |
 | 404 | Supervisor poll: no such task, or the task belongs to another user | `{"detail": "Task not found"}` | `Task not found` |
 | 429 | Supervisor per-user rate limit on the POST (`Retry-After: 60`) | `{"detail": "Rate limit exceeded. Please try again later."}` | That message |
-| 503 | **Kill switch at APIM**: global kill or the supervisor agent killed ([`backend/kill_switch`](../backend/kill_switch/README.md)), on the POST or on a poll. Headers `X-IGM-Kill-Switch: engaged`, `Retry-After: 300` | `{"error": "Service disabled", "requestId": "..."}` (no `detail`) | `Request failed: 503` |
+| 503 | **Kill switch at APIM**: global kill or the supervisor agent killed ([`backend/kill_switch`](../backend/kill_switch/README.md)), on the POST or on a poll. Headers `X-STSS-Kill-Switch: engaged`, `Retry-After: 300` | `{"error": "Service disabled", "requestId": "..."}` (no `detail`) | `Request failed: 503` |
 | 503 | **Kill switch in the supervisor POST**: it refused the request itself before queuing it, for example when it cannot read the kill switch state (fails closed). Same headers, plus `X-Turn-Id` | `{"detail": {"error": "kill_switch", "message": "This assistant is temporarily disabled. Please try again later.", "incident_id": "..."}}` | `This assistant is temporarily disabled. Please try again later.` |
 | 503 | Supervisor could not queue the task (Service Bus, token exchange, Key Vault or task store failure) on the POST, or could not read the task store on a poll | `{"detail": "I encountered an issue while processing your request. Please try again later."}` | That message |
 | 5xx | Supervisor or APIM failure (APIM masks details) | `{"error": "Request failed", "requestId": "..."}` or plain text | `Request failed: <status>` |
@@ -494,7 +494,7 @@ This runs `make frontend-build`, then:
 
 ```bash
 az storage blob upload-batch \
-  --account-name stigmpilotweb \
+  --account-name ststsspilotweb \
   --auth-mode login \
   -s frontend/dist \
   -d '$web' \
@@ -504,7 +504,7 @@ az storage blob upload-batch \
 Prerequisites:
 
 1. **`frontend/.env.local`** with the deployed values (see [Configuration](#configuration)).
-2. **`az login`** as a user with **Storage Blob Data Contributor** on `stigmpilotweb`. The
+2. **`az login`** as a user with **Storage Blob Data Contributor** on `ststsspilotweb`. The
    access configuration grants it to every operator in
    `infra/env/<stage>/people/operators.yaml` (`azurerm_role_assignment.operator["frontend_blob:<id>"]`
    in `infra/access/people.tf`, applied with `make access-plan` / `make access-apply`), and to the
@@ -522,17 +522,17 @@ Prerequisites:
    the Azure CLI signed in there, with data-plane access to the account.
 
 **Use the Front Door URL** (`terraform -chdir=infra output -raw frontdoor_url`, currently
-`https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net`). The static website URL
-(`https://stigmpilotweb.z13.web.core.windows.net/`) serves the same files, but it has no
+`https://afd-stsspilot-g0ewhucug2fbfvc0.a02.azurefd.net`). The static website URL
+(`https://ststsspilotweb.z13.web.core.windows.net/`) serves the same files, but it has no
 `/supervisor` route, so sign-in works and every chat request fails. Front Door also applies the
-WAF policy (`wafigmpilot`, Standard SKU, Prevention mode) to all paths and redirects HTTP to
+WAF policy (`wafstsspilot`, Standard SKU, Prevention mode) to all paths and redirects HTTP to
 HTTPS; it forwards to both origins over HTTPS only. Managed WAF rule sets need the Premium SKU,
 so the policy has custom rules only (`infra/modules/waf`): scanner paths and agents, path
 traversal, SQL injection and XSS patterns, methods other than GET, HEAD, POST, PUT, PATCH,
 DELETE and OPTIONS, and per-client-IP rate limits (`supervisor_rate_limit_per_minute` 600 on
 `/supervisor/*`, `chatbot_rate_limit_per_minute` 2000 on the endpoint); a block is a `403`.
 The policy also covers Phoenix's Front Door endpoint when Phoenix is deployed. Front Door access
-and WAF logs go to Log Analytics (`ds-igmpilot-frontdoor`).
+and WAF logs go to Log Analytics (`ds-stsspilot-frontdoor`).
 
 Caching is not enabled on the Front Door routes, so uploaded files are served immediately;
 hard-refresh the browser if it still shows the old version.
@@ -586,7 +586,7 @@ In `scripts/test.sh` the frontend is covered by:
 ## Docker
 
 `frontend/Dockerfile` builds an nginx image of the SPA (`make images` tags it
-`igmpilot-frontend:<tag>`):
+`stsspilot-frontend:<tag>`):
 
 - `VITE_*` values are baked in at **build** time; pass them as `--build-arg`. Build args become
   environment variables, which take precedence over `.env` files in Vite, even when empty, so
@@ -599,7 +599,7 @@ In `scripts/test.sh` the frontend is covered by:
 - Sign-in still needs `VITE_AAD_TENANT_ID` / `VITE_AAD_CLIENT_ID` and `http://localhost:5173`
   registered as a redirect URI (it is in the `frontend_redirect_uris` default).
 
-`make images` also builds a local `igmpilot-frontend:<tag>` image; nothing in Azure runs it, since
+`make images` also builds a local `stsspilot-frontend:<tag>` image; nothing in Azure runs it, since
 production uses the static website.
 
 ## Troubleshooting
@@ -607,21 +607,21 @@ production uses the static website.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `AADSTS50011` redirect URI mismatch on sign-in | Page origin not registered | Add it to `frontend_redirect_uris` in `infra/env/<stage>/stage.tfvars`, then `make tf-plan` and `make tf-apply` |
-| The chatbot shows "You do not have access to the IGM assistant yet ..." (APIM 403) | APIM's platform access gate: the user is in no agent user group and no environment group (or in more than 200 groups, so the token has no `groups` claim), or signed in before being added | Add the user (`- id: <object ID>`, `name: <display name>`) to `infra/env/<stage>/people/agent-users/<agent>.yaml` in a pull request, merge, then `make access-plan` and `make access-apply` (the access configuration, `infra/access`; operators only), then sign in again |
-| `Request failed: 403` and no JSON `detail` | Front Door's WAF blocked the request: a custom rule (scanner path or user agent, path traversal in the URL, an SQL injection or XSS pattern in the query string; the prompt in the POST body is not inspected) or the per-IP rate limit; or another APIM policy | The Front Door WAF log in Log Analytics (diagnostic setting `ds-igmpilot-frontdoor`, category `FrontDoorWebApplicationFirewallLog`) names the rule; after a rate-limit block, wait a minute |
+| The chatbot shows "You do not have access to the STSS assistant yet ..." (APIM 403) | APIM's platform access gate: the user is in no agent user group and no environment group (or in more than 200 groups, so the token has no `groups` claim), or signed in before being added | Add the user (`- id: <object ID>`, `name: <display name>`) to `infra/env/<stage>/people/agent-users/<agent>.yaml` in a pull request, merge, then `make access-plan` and `make access-apply` (the access configuration, `infra/access`; operators only), then sign in again |
+| `Request failed: 403` and no JSON `detail` | Front Door's WAF blocked the request: a custom rule (scanner path or user agent, path traversal in the URL, an SQL injection or XSS pattern in the query string; the prompt in the POST body is not inspected) or the per-IP rate limit; or another APIM policy | The Front Door WAF log in Log Analytics (diagnostic setting `ds-stsspilot-frontdoor`, category `FrontDoorWebApplicationFirewallLog`) names the rule; after a rate-limit block, wait a minute |
 | `AADSTS65001` consent error | Frontend app not pre-authorized for `agent_access` (the scope needs admin consent otherwise) | Check `azuread_application_pre_authorized.frontend_obo` was applied |
 | Every chat request fails with `Request failed: 404` | Opened the static website URL, or `npm run preview`, which have no `/supervisor` route | Use the Front Door URL (or `npm run dev` locally) |
 | `Request failed: 401` | Token missing, expired, or for the wrong audience; or a stale build with old `VITE_*` values | Sign out and in; check `VITE_API_SCOPE` and rebuild |
 | Blank page or MSAL `invalid_request` | `VITE_AAD_TENANT_ID` / `VITE_AAD_CLIENT_ID` empty in the build | Fill `.env.local` (for the Docker image: `--build-arg`), rebuild, redeploy |
-| `make deploy-frontend`: "You do not have the required permissions" | No Storage Blob Data Contributor on `stigmpilotweb` | Add yourself to `infra/env/<stage>/people/operators.yaml` in a pull request, merge, `make access-plan` and `make access-apply`, wait a few minutes |
+| `make deploy-frontend`: "You do not have the required permissions" | No Storage Blob Data Contributor on `ststsspilotweb` | Add yourself to `infra/env/<stage>/people/operators.yaml` in a pull request, merge, `make access-plan` and `make access-apply`, wait a few minutes |
 | Upload or Storage Explorer fails with `KeyBasedAuthenticationNotPermitted` | Account keys and SAS are disabled on every storage account | Use Entra: `--auth-mode login`, or sign Storage Explorer in with Entra |
 | Every answer is empty | An SPA build from before the asynchronous API: it expects the answer in the POST, which now returns `202` with empty `content` | Redeploy the current SPA (`make deploy-frontend`, or the `deploy.yml` workflow) |
-| "The request took too long to complete. Please try again." | The answer was not ready within the SPA's 6 minutes (or the supervisor's 600 s): the inbox worker is down or backed up, or the task message was lost | Check the supervisor logs for the task (`AppTraces`, "Task ... queued", "Task ... answered") and the `supervisor-inbox` subscription (active and dead-lettered messages); `IgmTurnTimeline("<X-Turn-Id>")` |
+| "The request took too long to complete. Please try again." | The answer was not ready within the SPA's 6 minutes (or the supervisor's 600 s): the inbox worker is down or backed up, or the task message was lost | Check the supervisor logs for the task (`AppTraces`, "Task ... queued", "Task ... answered") and the `supervisor-inbox` subscription (active and dead-lettered messages); `StssTurnTimeline("<X-Turn-Id>")` |
 | `Task not found` | The poll is for a task the signed-in user does not own (another user's ID, or the account changed mid-request), or the record does not exist: locally, without `TASK_STORE_ENDPOINT`, records live in the supervisor process and are lost on restart | Ask again; in Azure check that `TASK_STORE_ENDPOINT` is set (records are not deleted, so an old task of the same user is still found) |
 | "I encountered an issue while processing your request. Please try again later." as an **error** (not an answer) | The POST could not queue the task (503: Service Bus, OBO, Key Vault or task store), a poll could not read the task store (503), or the queued task failed | Supervisor logs: "Task not accepted: ...", "Task ... status unavailable", or the task's failure |
 | "This assistant is temporarily unavailable. Please try again later." | The kill switch stopped the queued task in the supervisor's inbox worker | As for the 503 kill switch rows: `make kill-switch-status` |
-| Error "I encountered an issue while processing your request" right after a normal wait | No answer came (server side): routing failed, or every specialist failed: a specialist or MCP error, a timeout, or a kill switch on a specialist, tool or model (on 2026-11-01 the MCP server failing closed caused exactly this) | Check the supervisor and specialist logs (Log Analytics `AppTraces`, "Routing failed", "Specialist ... failed", `kill_switch_blocked`), or the turn's `IgmTurnTimeline` (outcome `error`) |
+| Error "I encountered an issue while processing your request" right after a normal wait | No answer came (server side): routing failed, or every specialist failed: a specialist or MCP error, a timeout, or a kill switch on a specialist, tool or model (on 2026-11-01 the MCP server failing closed caused exactly this) | Check the supervisor and specialist logs (Log Analytics `AppTraces`, "Routing failed", "Specialist ... failed", `kill_switch_blocked`), or the turn's `StssTurnTimeline` (outcome `error`) |
 | History disappeared | It is on the server, per user: 30 days in the sidebar, 90 in "Older conversations" | Older than 90 days (purged), or deleted. "History is unavailable" in the sidebar: the supervisor's `/conversations` returned an error (check its logs and the `conversations` table role) |
-| `Request failed: 503` on every message | A kill switch is engaged at APIM (global or agent `supervisor`): response header `X-IGM-Kill-Switch: engaged` | Intended containment; operators check `make kill-switch-status` and release it when approved |
+| `Request failed: 503` on every message | A kill switch is engaged at APIM (global or agent `supervisor`): response header `X-STSS-Kill-Switch: engaged` | Intended containment; operators check `make kill-switch-status` and release it when approved |
 | "This assistant is temporarily disabled. Please try again later." | The supervisor refused the request (kill switch), often because it cannot read the kill switch state and fails closed | See [Troubleshooting](../backend/kill_switch/README.md#troubleshooting) in the kill switch README |
-| Need to trace one answer server side | — | Copy `X-Turn-Id` from the request in the browser's Network tab; `IgmTurnTimeline("<id>")` in Log Analytics (live) or `IgmTurnEnvelope \| where TurnId == "<id>"` (stored 15–25 min later) |
+| Need to trace one answer server side | — | Copy `X-Turn-Id` from the request in the browser's Network tab; `StssTurnTimeline("<id>")` in Log Analytics (live) or `StssTurnEnvelope \| where TurnId == "<id>"` (stored 15–25 min later) |

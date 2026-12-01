@@ -22,7 +22,7 @@ the plan; the plan text above it is the design rationale, kept as written.
 Browser (chatbot)
   │ POST /a2a/tasks, GET|DELETE /conversations, GET|PUT /memory/settings
   ▼
-APIM /supervisor ──► Supervisor (ca-igmpilot-supervisor)
+APIM /supervisor ──► Supervisor (ca-stsspilot-supervisor)
                      ├─ inbox worker (task_intake.py) ─► answer_with_memory (app.py):
                      │    context.load ──► current conversation, summaries*, memories
                      │    context.assemble per destination (labels.may_receive)
@@ -34,14 +34,14 @@ APIM /supervisor ──► Supervisor (ca-igmpilot-supervisor)
                      └─ /conversations, /memory/settings routes (agent_app.py)
                           │ APIM /tables                │ APIM /search
                           ▼                             ▼
-            Table Storage stigmpilotstate     AI Search index user-lt-memory
+            Table Storage ststsspilotstate     AI Search index user-lt-memory
             table conversations               (memory_index_name; created by
             c| t| r| s|* p|memory rows         make memory-index, not Terraform)
             (PartitionKey = oid)                        ▲ upsert, delete_orphans
                           ▲ read, mark built            │
-                          └──── Memory job caj-igmpilot-memory-builder ────┘
+                          └──── Memory job caj-stsspilot-memory-builder ────┘
                                 (memory_job.py build; daily 02:30 UTC,
-                                 identity id-igmpilot-memory-builder,
+                                 identity id-stsspilot-memory-builder,
                                  through APIM /tables, /search, /openai,
                                  /content-safety)
 
@@ -163,7 +163,7 @@ As built (routes in `agent_app.py`; the plan had `/conversations/older`):
 
 ```
 Browser (any device)                  Supervisor (via APIM /supervisor)    Table Storage
-                                                                           (stigmpilotstate,
+                                                                           (ststsspilotstate,
                                                                             via APIM /tables)
 POST /a2a/tasks  ──────────────────►  queue the task (202, then poll)
                                       inbox worker finishes the turn ───►  conversations: turn +
@@ -190,7 +190,7 @@ DELETE /conversations?scope=all ───►  Forget everything: all history and
 
 ### Storage: table `conversations`
 
-In `stigmpilotstate` (no shared keys, private, through the APIM `/tables`
+In `ststsspilotstate` (no shared keys, private, through the APIM `/tables`
 facade, like `supervisortasks`). One partition per user.
 
 | Row | RowKey | Properties |
@@ -218,7 +218,7 @@ allows 64 KiB per property).
 | Inbox worker (`task_intake.py`) | After `completed`: stamp labels (1.2, 1.4), append the turn and agent replies |
 | `agent_app.py` (entry agent) | The four routes above; `require_gateway` + `validate_token`, owner only |
 | APIM | None: the `/supervisor` catch-all operations and `agent.xml` cover the new paths |
-| Terraform | `modules/core`: table `conversations`. `modules/identity`: supervisor Storage Table Data Contributor on that table only. `modules/container_apps`: `CONVERSATION_STORE_TABLE` and the window settings. Table-service diagnostics to `log-igmpilot` (H4) |
+| Terraform | `modules/core`: table `conversations`. `modules/identity`: supervisor Storage Table Data Contributor on that table only. `modules/container_apps`: `CONVERSATION_STORE_TABLE` and the window settings. Table-service diagnostics to `log-stsspilot` (H4) |
 | Supervisor | Daily purge of conversations older than 90 days (a background task; idempotent, so every replica may run it). Moved from the curator job, which has its own identity and no access to the table |
 | Frontend | Sidebar from the API (30 days), "Older conversations" view (30-90), select / delete / Clear via the API, refresh after each answer. `sessionStorage` history (and the per-tab fix) removed |
 | Docs | `frontend/README.md`, `backend/README.md`, `infra/README.md`, `test-plan.md` |
@@ -329,7 +329,7 @@ Where the implementation is more specific than, or differs from, the plan above:
 | L4 term list (P3) | Key Vault secret named by `outbound_terms_secret`, **not managed by Terraform** (the CI apply identity has no secrets role, and a managed secret would put the list in state). HR creates it with `az keyvault secret set`; setting the variable grants MCP read on it and enables it. JSON list of strings, whole words, any case, cached 5 minutes. Unreadable with nothing cached: every web query blocked |
 | L4 patterns | Email, phone, US SSN, IBAN, amounts of 1,000 or more (`$85,000`, `120000 EUR`, `95k USD`). Years and small prices pass |
 | L4 message (P4), override (P5) | As recommended; no override |
-| L5 | Sentinel rule "IGM: Query to the web blocked" on `outbound_blocked` and `context_withheld`. The weekly sampled report waits for phase 3 |
+| L5 | Sentinel rule "STSS: Query to the web blocked" on `outbound_blocked` and `context_withheld`. The weekly sampled report waits for phase 3 |
 | Frontend | No change |
 | Group overage | Not handled yet: a user in more than 200 groups gets no `groups` claim, so the rule sees no groups and withholds every grouped piece (fails closed). Graph lookup is a follow-up (section 6) |
 
@@ -362,7 +362,7 @@ At each turn (supervisor), per destination
 As built (`memory_builder.py`, `memory_store.py`, `context.py`):
 
 ```
-Memory job caj-igmpilot-memory-builder   (memory_job.py build; memory_job_schedule
+Memory job caj-stsspilot-memory-builder   (memory_job.py build; memory_job_schedule
   │                                       "30 2 * * *" UTC; ≤ 200 conversations/run)
   │ for each conversation 10-90 days old, of a user with p|memory on,
   │ not yet built for its latest turn:

@@ -1,4 +1,4 @@
-# Stage: dev (the pilot environment, rg-igm-architecture-design).
+# Stage: dev (the pilot environment, rg-stss-architecture-design).
 #
 # Every platform setting that differs between stages, committed and reviewed
 # in PRs. The only input of the platform plan, locally and in CI/CD:
@@ -13,12 +13,12 @@
 subscription_id     = "1129899c-6b1d-4702-8e91-d5aa8b9b91bc" # DAI NA SNDBX RDT
 tenant_id           = "fedaeb04-6197-41d7-90fd-5a1d62382e51" # DAINAAtos
 location            = "eastus"
-resource_group_name = "rg-igm-architecture-design"
-name_prefix         = "igmpilot"
+resource_group_name = "rg-stss-architecture-design"
+name_prefix         = "stsspilot"
 
 tags = {
-  costCenter = "igm-pilot1"
-  project    = "igm-pilot1"
+  costCenter = "stss-pilot1"
+  project    = "stss-pilot1"
   env        = "pilot"
   owner      = "zach.zhao"
 }
@@ -29,15 +29,15 @@ tags = {
 # *use* anything is in infra/access (env/dev/people/).
 entra_owner_ids = [
   "62f38d47-8715-47fa-8177-ecbf919d32b0", # zach (operator)
-  "68e040be-d1f7-4fac-8f70-0326ee620b4b", # igmpilot-github-terraform (CI apply)
+  "68e040be-d1f7-4fac-8f70-0326ee620b4b", # stsspilot-github-terraform (CI apply)
 ]
 
 # --- Images (deploy.yml rolls out the commit tag; Terraform keeps :latest) ---
-supervisor_image = "crigmpilot.azurecr.io/agents/supervisor:latest"
-research_image   = "crigmpilot.azurecr.io/agents/research:latest"
-hr_image         = "crigmpilot.azurecr.io/agents/hr:latest"
-mcp_image        = "crigmpilot.azurecr.io/mcp-server:latest"
-memory_job_image = "crigmpilot.azurecr.io/jobs/memory-builder:latest"
+supervisor_image = "crstsspilot.azurecr.io/agents/supervisor:latest"
+research_image   = "crstsspilot.azurecr.io/agents/research:latest"
+hr_image         = "crstsspilot.azurecr.io/agents/hr:latest"
+mcp_image        = "crstsspilot.azurecr.io/mcp-server:latest"
+memory_job_image = "crstsspilot.azurecr.io/jobs/memory-builder:latest"
 
 # --- Models ---
 aoai_chat_model           = "gpt-6-luna"
@@ -51,7 +51,7 @@ web_search_model_capacity = 10
 # --- Frontend ---
 # Local dev servers; the deployed SPA URLs are added by Terraform.
 frontend_redirect_uris = ["http://localhost:5173", "http://localhost:3000"]
-# Lets `az account get-access-token --resource api://igm-pilot-agents` work (testing).
+# Lets `az account get-access-token --resource api://stss-pilot-agents` work (testing).
 preauthorize_azure_cli = true
 
 # --- Cost and limits ---
@@ -77,7 +77,7 @@ memory_job_schedule = "30 2 * * *"
 # after `make access-apply` granted Sentinel the right to run the playbook.
 kill_switch_automation_enabled = true
 # Individual addresses (not a distribution list): only their answers count.
-# The Outlook connection con-igmpilot-office365 must be authorized once in the
+# The Outlook connection con-stsspilot-office365 must be authorized once in the
 # portal, or every approval fails and nothing is engaged.
 kill_switch_approvers = ["zach.zhao@atos.net"]
 

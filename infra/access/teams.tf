@@ -11,7 +11,7 @@
 # the file's owners plus the operators, so a team is never left without an
 # owner), never its members.
 #
-# Teams are named <group_name_prefix>team-<key> (igm-pilot-team-hr-london),
+# Teams are named <group_name_prefix>team-<key> (stss-pilot-team-hr-london),
 # under the same naming rules as the platform's groups
 # (modules/identity/group_rules.tf), and the access review reports them like
 # any other platform group (scripts/access_review.py).
@@ -20,7 +20,7 @@ locals {
   teams_doc = yamldecode(file("${local.people_dir}/teams.yaml"))
 
   # Until the platform state has the output (applied before this change).
-  group_name_prefix = try(local.t.group_name_prefix, "igm-pilot-")
+  group_name_prefix = try(local.t.group_name_prefix, "stss-pilot-")
 
   team_problems = flatten([for key, t in local.teams_doc : compact([
     !can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", key)) ? "team key \"${key}\" must be lower-case words joined by hyphens" : "",

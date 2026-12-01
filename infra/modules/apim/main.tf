@@ -44,7 +44,7 @@ resource "azurerm_api_management" "apim" {
   name                = "apim-${var.name_prefix}"
   location            = var.location
   resource_group_name = var.resource_group_name
-  publisher_name      = "IGM Pilot"
+  publisher_name      = "STSS Pilot"
   publisher_email     = "zach.zhao@atos.net"
   sku_name            = "Consumption_0"
 

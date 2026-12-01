@@ -9,7 +9,7 @@ the host's maxDequeueCount it moves to `doc-events-poison`
 (infra/modules/doc_ingest, host.json).
 
 Independent of the other ingestion code: the only contract is the documents
-index definition, igm_shared.doc_index (its fields and vector size). The
+index definition, stss_shared.doc_index (its fields and vector size). The
 index is created by operators (`make doc-index`), never by the Function.
 
 What one event does
@@ -59,7 +59,7 @@ from typing import Any, Protocol
 from urllib.parse import quote, unquote
 
 import httpx
-from igm_shared.doc_index import SEARCH_API_VERSION, vector_dimensions
+from stss_shared.doc_index import SEARCH_API_VERSION, vector_dimensions
 
 logger = logging.getLogger("ingest_docs")
 
@@ -73,7 +73,7 @@ PUBLIC_GROUP = "public"
 BLOB_CREATED = "Microsoft.Storage.BlobCreated"
 BLOB_DELETED = "Microsoft.Storage.BlobDeleted"
 
-# The index's vector size (igm_shared/data/doc_index_schema.json).
+# The index's vector size (stss_shared/data/doc_index_schema.json).
 DEFAULT_VECTOR_DIMENSIONS = vector_dimensions()
 # Whole document, one embedding (no chunking): text-embedding-3-small
 # takes 8,191 tokens, about 4 characters each in English.
@@ -263,7 +263,7 @@ TokenProvider = Callable[[str], Awaitable[str]]
 
 
 async def _default_token(scope: str) -> str:
-    from igm_shared.azure_auth import azure_token
+    from stss_shared.azure_auth import azure_token
 
     return await azure_token(scope)
 
@@ -469,7 +469,7 @@ class DocIngestor:
 
 def default_ingestor() -> DocIngestor:
     """The Function's ingestor: its managed identity, through the APIM facades."""
-    from igm_shared.aoai_client import AoaiClient
+    from stss_shared.aoai_client import AoaiClient
 
     settings = IngestSettings.from_env()
     return DocIngestor(

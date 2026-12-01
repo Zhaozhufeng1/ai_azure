@@ -14,7 +14,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pytest
 from azure.servicebus import NEXT_AVAILABLE_SESSION, ServiceBusReceiveMode
 from azure.servicebus.aio import AutoLockRenewer
-from igm_shared.message_bus import (
+from stss_shared.message_bus import (
     AgentWorker,
     MessageBusPublisher,
     SessionConsumer,
@@ -37,7 +37,7 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
 
     os.environ["SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"] = "test-namespace.servicebus.windows.net"
     os.environ["SERVICE_BUS_TOPIC_NAME"] = "agent-tasks"
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
@@ -82,7 +82,7 @@ class TestMessageBusPublisher:
         # get_topic_sender is synchronous in the Azure SDK
         mock_client.get_topic_sender = MagicMock(return_value=mock_sender)
 
-        with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
+        with patch("stss_shared.message_bus._get_servicebus_client", return_value=mock_client):
             task = _make_task()
             async with MessageBusPublisher() as publisher:
                 await publisher.publish(task)
@@ -112,7 +112,7 @@ class TestMessageBusPublisher:
         mock_client = AsyncMock()
         mock_client.get_topic_sender = MagicMock(return_value=mock_sender)
 
-        with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
+        with patch("stss_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with MessageBusPublisher() as publisher:
                 await publisher.publish(_make_task())
 
@@ -134,7 +134,7 @@ class TestSessionConsumer:
         mock_receiver = sb_receiver("test-session")
         mock_client = sb_consumer_client(mock_receiver)
 
-        with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
+        with patch("stss_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("supervisor-replies") as consumer:
                 session = await consumer.accept_session(session_id="test-session")
 
@@ -158,7 +158,7 @@ class TestSessionConsumer:
         unavailable = no_session_receiver()
         mock_client = sb_consumer_client(unavailable)
 
-        with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
+        with patch("stss_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("supervisor-replies") as consumer:
                 session = await consumer.accept_session(session_id="missing-session")
 
@@ -173,8 +173,8 @@ class TestSessionConsumer:
         mock_client = sb_consumer_client(broken)
 
         with (
-            caplog.at_level(logging.WARNING, logger="igm_shared.message_bus"),
-            patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client),
+            caplog.at_level(logging.WARNING, logger="stss_shared.message_bus"),
+            patch("stss_shared.message_bus._get_servicebus_client", return_value=mock_client),
         ):
             async with SessionConsumer("hr") as consumer:
                 session = await consumer.accept_next_session(max_wait_time=1.0)
@@ -189,7 +189,7 @@ class TestSessionConsumer:
         mock_receiver = sb_receiver("next-session")
         mock_client = sb_consumer_client(mock_receiver)
 
-        with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
+        with patch("stss_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("hr") as consumer:
                 session = await consumer.accept_next_session(max_wait_time=5.0)
 
@@ -212,7 +212,7 @@ class TestSessionConsumer:
 
         mock_client = sb_consumer_client(mock_receiver)
 
-        with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
+        with patch("stss_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("hr") as consumer:
                 # First accept the session
                 session = await consumer.accept_session(session_id="test-session")
@@ -240,7 +240,7 @@ class TestSessionConsumer:
 
         mock_client = sb_consumer_client(mock_receiver)
 
-        with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
+        with patch("stss_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("hr") as consumer:
                 session = await consumer.accept_session(session_id="test-session")
                 messages = await consumer.receive_messages(session)
@@ -260,7 +260,7 @@ class TestSessionConsumer:
 
         mock_client = sb_consumer_client(mock_receiver)
 
-        with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
+        with patch("stss_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("hr") as consumer:
                 session = await consumer.accept_session(session_id="test-session")
                 messages = await consumer.receive_messages(session)
@@ -275,7 +275,7 @@ class TestSessionConsumer:
         mock_receiver = sb_receiver("test-session")
         mock_client = sb_consumer_client(mock_receiver)
 
-        with patch("igm_shared.message_bus._get_servicebus_client", return_value=mock_client):
+        with patch("stss_shared.message_bus._get_servicebus_client", return_value=mock_client):
             async with SessionConsumer("hr") as consumer:
                 session = await consumer.accept_session(session_id="test-session")
                 await consumer.complete_message(sb_msg, session)
@@ -328,7 +328,7 @@ class TestAgentWorker:
             # Subsequent calls: publisher client
             return mock_publisher_client
 
-        with patch("igm_shared.message_bus._get_servicebus_client") as mock_get_client:
+        with patch("stss_shared.message_bus._get_servicebus_client") as mock_get_client:
             mock_get_client.side_effect = get_client_side_effect
 
             async def handler(task: TaskMessage) -> dict:
@@ -387,7 +387,7 @@ class TestAgentWorker:
         async def failing_handler(task: TaskMessage) -> dict:
             raise ValueError("Processing failed")
 
-        with patch("igm_shared.message_bus._get_servicebus_client") as mock_get_client:
+        with patch("stss_shared.message_bus._get_servicebus_client") as mock_get_client:
             mock_get_client.side_effect = get_client_side_effect
 
             worker = AgentWorker("hr", failing_handler, poll_interval=0.1)
@@ -462,7 +462,7 @@ class TestWorkflowOrchestrator:
                 return mock_publisher_client
             return mock_consumer_client
 
-        with patch("igm_shared.message_bus._get_servicebus_client") as mock_get_client:
+        with patch("stss_shared.message_bus._get_servicebus_client") as mock_get_client:
             mock_get_client.side_effect = get_client_side_effect
 
             orchestrator = WorkflowOrchestrator()
@@ -491,7 +491,7 @@ class TestWorkflowOrchestrator:
 
         os.environ["SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"] = ""
         os.environ["SERVICE_BUS_CONNECTION_STRING"] = ""
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
 
@@ -531,7 +531,7 @@ class TestWorkflowOrchestrator:
                 return mock_publisher_client
             return mock_consumer_client
 
-        with patch("igm_shared.message_bus._get_servicebus_client") as mock_get_client:
+        with patch("stss_shared.message_bus._get_servicebus_client") as mock_get_client:
             mock_get_client.side_effect = get_client_side_effect
 
             orchestrator = WorkflowOrchestrator()
@@ -550,8 +550,8 @@ class TestServiceBusCredential:
         import os
 
         from azure.core.credentials import AccessToken
-        from igm_shared.config import get_settings
-        from igm_shared.message_bus import _get_servicebus_client
+        from stss_shared.config import get_settings
+        from stss_shared.message_bus import _get_servicebus_client
 
         os.environ["SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE"] = "sb-test.servicebus.windows.net"
         get_settings.cache_clear()
@@ -559,8 +559,8 @@ class TestServiceBusCredential:
         sync_cred.get_token.return_value = AccessToken("sb-token", 0)
 
         with (
-            patch("igm_shared.azure_auth._credential", sync_cred),
-            patch("igm_shared.message_bus.ServiceBusClient") as client_cls,
+            patch("stss_shared.azure_auth._credential", sync_cred),
+            patch("stss_shared.message_bus.ServiceBusClient") as client_cls,
         ):
             _get_servicebus_client()
             # The adapter resolves the process-wide credential on each call.

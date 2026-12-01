@@ -25,9 +25,9 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
-from igm_shared import azure_auth
-from igm_shared.config import get_settings
-from igm_shared.telemetry import security_event
+from stss_shared import azure_auth
+from stss_shared.config import get_settings
+from stss_shared.telemetry import security_event
 
 VAULT_SCOPE = "https://vault.azure.net/.default"
 API_VERSION = "7.4"

@@ -1,4 +1,4 @@
-# Root composition for the IGM Pilot 1 environment.
+# Root composition for the STSS Pilot 1 environment.
 # Deploys into an existing resource group where the operator is Owner,
 # so that role assignments for managed identities can be created in-scope.
 
@@ -21,11 +21,11 @@ locals {
   agent_names = sort([for name, a in local.registry : name if contains(["supervisor", "specialist"], a.kind)])
   specialists = sort([for name, a in local.registry : name if a.kind == "specialist"])
   tools       = sort([for name, a in local.registry : name if a.kind == "tool"])
-  # AGENT_LABEL_POLICY (igm_shared/labels.py), keyed by label_as or the name.
+  # AGENT_LABEL_POLICY (stss_shared/labels.py), keyed by label_as or the name.
   agent_label_policy = jsonencode({
     for name, a in local.registry : try(a.label_as, name) => a.labels if can(a.labels)
   })
-  # AGENT_REGISTRY (igm_shared/registry.py): what the agents need at runtime.
+  # AGENT_REGISTRY (stss_shared/registry.py): what the agents need at runtime.
   agent_registry = jsonencode({
     for name, a in local.registry : name => merge(
       { kind = a.kind, display_name = a.display_name, description = a.description, owner = a.owner },
@@ -264,7 +264,7 @@ resource "azurerm_api_management_api" "agent_facade" {
   resource_group_name = data.azurerm_resource_group.rg.name
   api_management_name = module.apim.apim_name
   revision            = "1"
-  display_name        = "IGM Supervisor"
+  display_name        = "STSS Supervisor"
   path                = each.key
   protocols           = ["https"]
   # Browser clients cannot keep a subscription key secret; the user's Entra
@@ -422,7 +422,7 @@ module "monitoring" {
 }
 
 # Kill switch (Mode 1): APIM named values, policy fragment, governance API and
-# Sentinel rules. Engage / release with `python -m igm_kill_switch`.
+# Sentinel rules. Engage / release with `python -m stss_kill_switch`.
 module "kill_switch" {
   source                = "./modules/kill_switch"
   name_prefix           = local.name_prefix
@@ -442,7 +442,7 @@ module "kill_switch" {
 }
 
 # Automatic containment: Sentinel incident -> playbook -> kill-switch job
-# (python -m igm_kill_switch engage ...). Roles in infra/access; the automation
+# (python -m stss_kill_switch engage ...). Roles in infra/access; the automation
 # rule only with kill_switch_automation_enabled (after make access-apply).
 module "kill_switch_automation" {
   source                       = "./modules/kill_switch_automation"

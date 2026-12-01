@@ -13,8 +13,8 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
-from igm_shared import azure_auth
-from igm_shared.config import get_settings
+from stss_shared import azure_auth
+from stss_shared.config import get_settings
 
 SEARCH_SCOPE = "https://search.azure.com/.default"
 
@@ -78,7 +78,7 @@ async def run(arguments: dict[str, Any], caller_groups: list[str]) -> dict[str, 
             "content": d.get("content"),
             "score": d.get("@search.score"),
             # The document's ACL groups: the supervisor labels answers built
-            # from it (igm_shared.labels), so restricted content is not reused
+            # from it (stss_shared.labels), so restricted content is not reused
             # where it must not go.
             "group_ids": list(d.get("group_ids") or []),
         }

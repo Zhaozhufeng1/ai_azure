@@ -1,5 +1,5 @@
 # Turn-envelope curator (scheduled Container Apps job).
-#   docker build -t crigmpilot.azurecr.io/audit/turn-curator:latest backend/audit_envelope/curator/
+#   docker build -t crstsspilot.azurecr.io/audit/turn-curator:latest backend/audit_envelope/curator/
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from igm_shared.message_bus import TaskMessage
+from stss_shared.message_bus import TaskMessage
 
 
 class TestTaskMessageCreation:

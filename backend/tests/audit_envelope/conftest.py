@@ -1,6 +1,6 @@
 """Fixtures for the Unified Audit Envelope tests.
 
-Run from the repo root: `pytest backend/tests/audit_envelope` (igm_shared must be
+Run from the repo root: `pytest backend/tests/audit_envelope` (stss_shared must be
 installed, e.g. `make install`).
 """
 
@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "audit_envelope" / 
 @pytest.fixture
 def agent_env() -> Any:
     """Minimal settings for create_agent_app (local dev: no tenant, no gateway token)."""
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     original = dict(os.environ)
     os.environ.update(

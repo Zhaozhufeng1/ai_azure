@@ -17,9 +17,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from igm_shared.a2a import AgentCard, AgentSkill
-from igm_shared.agent_app import create_agent_app
-from igm_shared.content_safety import ModerationResult, ModerationSeverity
+from stss_shared.a2a import AgentCard, AgentSkill
+from stss_shared.agent_app import create_agent_app
+from stss_shared.content_safety import ModerationResult, ModerationSeverity
 
 from tests.conftest import user_token
 
@@ -40,7 +40,7 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
 
     os.environ["AZURE_TENANT_ID"] = ""
     os.environ["AZURE_CLIENT_ID"] = ""
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
@@ -77,8 +77,8 @@ class TestAsyncTasks:
 
     @pytest.fixture(autouse=True)
     def _mock_deps(self) -> Any:
-        from igm_shared.auth import CallerContext, validate_token
-        from igm_shared.rate_limiter import check_rate_limit
+        from stss_shared.auth import CallerContext, validate_token
+        from stss_shared.rate_limiter import check_rate_limit
 
         self.caller_oid = "test-oid"
 
@@ -97,8 +97,8 @@ class TestAsyncTasks:
         self._overrides = {validate_token: _caller, check_rate_limit: _no_limit}
         # Input moderation runs in agent_app, output moderation in the worker.
         with (
-            patch("igm_shared.agent_app.moderate_text", new_callable=AsyncMock) as mod_in,
-            patch("igm_shared.task_intake.moderate_text", new_callable=AsyncMock) as mod_out,
+            patch("stss_shared.agent_app.moderate_text", new_callable=AsyncMock) as mod_in,
+            patch("stss_shared.task_intake.moderate_text", new_callable=AsyncMock) as mod_out,
         ):
             mod_in.return_value = SAFE
             mod_out.return_value = SAFE
@@ -269,7 +269,7 @@ class TestAsyncTasks:
         assert "try again" in done["content"]
 
     def test_stale_pending_task_is_reported_failed(self, inbox: Any) -> None:  # noqa: ARG002
-        import igm_shared.task_store as store
+        import stss_shared.task_store as store
 
         with self._client() as client:
             task_id = self._post(client).json()["task_id"]

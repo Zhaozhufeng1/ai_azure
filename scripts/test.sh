@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# IGM Pilot 1 — Test Suite
+# STSS Pilot 1 — Test Suite
 # =============================================================================
 # Mirrors test-plan.md: every check number and name below (e.g. "6.14 HR
 # question answered end to end") is the row of the same number there.
@@ -44,10 +44,10 @@
 # `cd backend && python -m pytest -q`).
 #
 # Environment variables (all optional; defaults match the current Terraform
-# outputs for the igmpilot deployment):
+# outputs for the stsspilot deployment):
 #   FAIL_FAST=true          Abort at the first failed check (default false).
 #                           All phases.
-#   AGENT_TOKEN             Entra access token for api://igm-pilot-agents (a
+#   AGENT_TOKEN             Entra access token for api://stss-pilot-agents (a
 #                           user in the agent user groups). Default: fetched
 #                           with `az account get-access-token`. Without one,
 #                           6.11, 6.12, 6.14, 6.15, 6.22-6.24, 6.26-6.28, 6.44 and
@@ -68,36 +68,36 @@
 #   AUDIT_ENVELOPE_WAIT=1   Opt-in 8.11: waits up to 35 min for the curator to
 #                           store the 8.6 turn.
 #   FRONTEND_URL            Static website URL (6.1).
-#                           Default https://stigmpilotweb.z13.web.core.windows.net/
+#                           Default https://ststsspilotweb.z13.web.core.windows.net/
 #   FRONTDOOR_URL           Front Door endpoint (6.2).
-#                           Default https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net/
+#                           Default https://afd-stsspilot-g0ewhucug2fbfvc0.a02.azurefd.net/
 #   APIM_URL                APIM gateway (6.3-6.8, 6.12-6.14, 6.21, 6.26-6.31,
-#                           6.35, 8.6). Default https://apim-igmpilot.azure-api.net
+#                           6.35, 8.6). Default https://apim-stsspilot.azure-api.net
 #   TASK_POLL_TIMEOUT       Seconds to poll a submitted question for its answer
 #                           (6.14, 6.26-6.29, 8.6). Default 360, like the SPA
 #   SUPERVISOR_URL          Supervisor Container App, called directly to prove
 #                           the APIM bypass is refused (6.11). Default
-#                           https://ca-igmpilot-supervisor.calmbush-d1618e62.eastus.azurecontainerapps.io
-#   SERVICEBUS_NAMESPACE    Service Bus namespace (6.9). Default sb-igmpilot
+#                           https://ca-stsspilot-supervisor.calmbush-d1618e62.eastus.azurecontainerapps.io
+#   SERVICEBUS_NAMESPACE    Service Bus namespace (6.9). Default sb-stsspilot
 #   SERVICEBUS_TOPIC        Service Bus topic (6.9). Default agent-tasks
 #   RESOURCE_GROUP          Resource group for all az lookups (Phases 6, 8).
-#                           Default rg-igm-architecture-design
+#                           Default rg-stss-architecture-design
 #   EMBEDDING_DEPLOYMENT    Azure OpenAI deployment used for /openai probes
 #                           (6.5, 6.12, 6.13). Default text-embedding-3-small
 #   SEARCH_ENDPOINT         AI Search endpoint for ingest_local.py --verify (6.10;
-#                           exported). Default https://srch-igmpilot.search.windows.net
+#                           exported). Default https://srch-stsspilot.search.windows.net
 #   MEMORY_INDEX_NAME       Long-term memory index (6.41, 6.42). No default:
 #                           else `terraform output memory_index_name`; without
 #                           either, 6.41 and 6.42 are skipped
 #   NAME_PREFIX             Resource name prefix (log-<p>, ca-<p>-*, aoai-<p>,
 #                           apim-<p>, id-<p>-mcp, ...; Phases 6, 8).
-#                           Default igmpilot
+#                           Default stsspilot
 #   LOG_ANALYTICS_WORKSPACE Workspace name (6.15-6.27, 8.5, 8.7-8.11).
 #                           Default log-<NAME_PREFIX>
 #   AGENT_GROUP_PREFIX      Entra group prefix of the agent user groups
 #                           (<p>-hr-agent-users, <p>-research-agent-users;
 #                           6.30 and the AGENT_TOKEN group warning).
-#                           Default igm-pilot
+#                           Default stss-pilot
 #
 # Prerequisites:
 #   Local phases (1-5, 7, 8.1-8.4): .venv with backend dev deps (pytest,
@@ -320,7 +320,7 @@ ask_supervisor() {
 # expect_platform_access_gate <rg> <prefix> <group-prefix>
 #   The agents app does not require assignment, the named value
 #   platform-user-groups lists both agent user groups, and the fragment
-#   igm-platform-access exists. Used by 6.32.
+#   stss-platform-access exists. Used by 6.32.
 # expect_access_review <law-guid> <group-prefix>
 #   scripts/access_review.py finds the platform groups and writes its report
 #   and snapshot. Used by 6.46.
@@ -592,7 +592,7 @@ sys.exit(bad)
 
 # 6.31 The platform access gate refuses a user in no agent user group and no
 # environment group: APIM answers 403 with a JSON detail (fragment
-# igm-platform-access) on the chatbot and on the governance API, before the
+# stss-platform-access) on the chatbot and on the governance API, before the
 # supervisor sees the request.
 expect_platform_access_denied() {
     local apim_url="$1" token="$2" bad=0
@@ -610,10 +610,10 @@ expect_platform_access_denied() {
 # 6.32 The agents app does not require assignment (Entra ID Free cannot
 # assign it to a group); the APIM gate stands in for it: the named value
 # platform-user-groups lists every agent user group (<group-prefix>-<agent>-agent-users)
-# and the fragment igm-platform-access exists. Read-only (Entra + ARM).
+# and the fragment stss-platform-access exists. Read-only (Entra + ARM).
 expect_platform_access_gate() {
     local rg="$1" prefix="$2" group_prefix="$3" required groups agent gid sub url bad=0
-    required=$(az ad sp show --id api://igm-pilot-agents --query appRoleAssignmentRequired -o tsv)
+    required=$(az ad sp show --id api://stss-pilot-agents --query appRoleAssignmentRequired -o tsv)
     echo "  agents app requires assignment: $required (expected false)"
     [ "$required" = "false" ] || bad=1
     groups=$(az apim nv show -g "$rg" --service-name "apim-$prefix" \
@@ -630,11 +630,11 @@ expect_platform_access_gate() {
         fi
     done
     sub=$(az account show --query id -o tsv 2>/dev/null) || return 1
-    url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.ApiManagement/service/apim-$prefix/policyFragments/igm-platform-access?api-version=2022-08-01"
+    url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.ApiManagement/service/apim-$prefix/policyFragments/stss-platform-access?api-version=2022-08-01"
     if az rest --method get --url "$url" --query name -o tsv >/dev/null 2>&1; then
-        echo "  policy fragment igm-platform-access exists"
+        echo "  policy fragment stss-platform-access exists"
     else
-        echo "  policy fragment igm-platform-access MISSING"
+        echo "  policy fragment stss-platform-access MISSING"
         bad=1
     fi
     return $bad
@@ -690,7 +690,7 @@ expect_outbound_blocked() {
         return 0
     fi
     n=$(la_count "$law_guid" \
-        "AppTraces | where TimeGenerated > ago(30m) | where AppRoleName == 'igm-pilot.supervisor' | where Message startswith 'Task $task ' | project OperationId | join kind=inner (AppTraces | where TimeGenerated > ago(30m) | where Message startswith 'Question for research: rewritten' | project OperationId) on OperationId | count" \
+        "AppTraces | where TimeGenerated > ago(30m) | where AppRoleName == 'stss-pilot.supervisor' | where Message startswith 'Task $task ' | project OperationId | join kind=inner (AppTraces | where TimeGenerated > ago(30m) | where Message startswith 'Question for research: rewritten' | project OperationId) on OperationId | count" \
         || true)
     if [ -n "$n" ] && [ "$n" -gt 0 ] 2>/dev/null; then
         echo "  no block, and research's question was rewritten from context: the generic"
@@ -1036,18 +1036,18 @@ expect_turn_id_echoed() {
 
 # expect_audit_infra <rg> <prefix> <law-name> <ws-guid>
 #   The envelope's storage and curator are deployed and work: table
-#   IgmTurnEnvelope_CL, data collection rule dcr-<prefix>-turn-envelope,
+#   StssTurnEnvelope_CL, data collection rule dcr-<prefix>-turn-envelope,
 #   job caj-<prefix>-turn-curator with a Schedule trigger whose latest run
 #   (by start time) Succeeded, and the four workspace functions
-#   (IgmTurnEnvelopes, IgmTurnEnvelope, IgmTurnTimeline, IgmRecentTurns) run. Checks every
+#   (StssTurnEnvelopes, StssTurnEnvelope, StssTurnTimeline, StssRecentTurns) run. Checks every
 #   part before failing. Used by 8.10.
 expect_audit_infra() {
     local rg="$1" prefix="$2" law="$3" ws="$4" ok=0 trigger status fn
     if az monitor log-analytics workspace table show \
-        -g "$rg" --workspace-name "$law" -n IgmTurnEnvelope_CL -o none 2>/dev/null; then
-        echo "  table IgmTurnEnvelope_CL: present"
+        -g "$rg" --workspace-name "$law" -n StssTurnEnvelope_CL -o none 2>/dev/null; then
+        echo "  table StssTurnEnvelope_CL: present"
     else
-        echo "  table IgmTurnEnvelope_CL: missing"
+        echo "  table StssTurnEnvelope_CL: missing"
         ok=1
     fi
     if az resource show -g "$rg" -n "dcr-$prefix-turn-envelope" \
@@ -1063,7 +1063,7 @@ expect_audit_infra() {
         --query "sort_by([], &properties.startTime)[-1].properties.status" -o tsv 2>/dev/null || true)
     echo "  curator job: trigger ${trigger:-missing}, latest run ${status:-none}"
     [ "$trigger" = "Schedule" ] && [ "$status" = "Succeeded" ] || ok=1
-    for fn in "IgmTurnEnvelopes(ago(1h), now())" "IgmTurnEnvelope" "IgmTurnTimeline('none')" "IgmRecentTurns('')"; do
+    for fn in "StssTurnEnvelopes(ago(1h), now())" "StssTurnEnvelope" "StssTurnTimeline('none')" "StssRecentTurns('')"; do
         if expect_kql_runs "$ws" "$fn | count" 2>/dev/null; then
             echo "  function $fn: runs"
         else
@@ -1315,7 +1315,7 @@ phase2() {
 #                                   transient errors raised for a retry,
 #                                   APIM /blob and /search requests
 #   3.15 test_doc_index.py        — the documents index definition
-#                                   (igm_shared.doc_index), the only
+#                                   (stss_shared.doc_index), the only
 #                                   contract between the two ingestion
 #                                   folders: fields, vector size, own copy
 #                                   per index, index names, create/update
@@ -1323,7 +1323,7 @@ phase2() {
 #                                   async), shared by every client
 #   3.17 test_eval_tracing.py     — OpenInference span kinds, redacted
 #                                   inputs/outputs, the Phoenix exporter
-#   3.18 tests/eval/              — igm_eval: evaluators, dataset, runner,
+#   3.18 tests/eval/              — stss_eval: evaluators, dataset, runner,
 #                                   gate, summary publishing
 # ---------------------------------------------------------------------------
 
@@ -1560,15 +1560,15 @@ phase6() {
 
     # Endpoint URLs default to the current terraform outputs.
     # These can be overridden via environment variables.
-    local frontend_url="${FRONTEND_URL:-https://stigmpilotweb.z13.web.core.windows.net/}"
-    local frontdoor_url="${FRONTDOOR_URL:-https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net/}"
-    local apim_url="${APIM_URL:-https://apim-igmpilot.azure-api.net}"
-    local supervisor_url="${SUPERVISOR_URL:-https://ca-igmpilot-supervisor.calmbush-d1618e62.eastus.azurecontainerapps.io}"
-    local sb_namespace="${SERVICEBUS_NAMESPACE:-sb-igmpilot}"
+    local frontend_url="${FRONTEND_URL:-https://ststsspilotweb.z13.web.core.windows.net/}"
+    local frontdoor_url="${FRONTDOOR_URL:-https://afd-stsspilot-g0ewhucug2fbfvc0.a02.azurefd.net/}"
+    local apim_url="${APIM_URL:-https://apim-stsspilot.azure-api.net}"
+    local supervisor_url="${SUPERVISOR_URL:-https://ca-stsspilot-supervisor.calmbush-d1618e62.eastus.azurecontainerapps.io}"
+    local sb_namespace="${SERVICEBUS_NAMESPACE:-sb-stsspilot}"
     local sb_topic="${SERVICEBUS_TOPIC:-agent-tasks}"
-    local rg="${RESOURCE_GROUP:-rg-igm-architecture-design}"
+    local rg="${RESOURCE_GROUP:-rg-stss-architecture-design}"
     local embedding="${EMBEDDING_DEPLOYMENT:-text-embedding-3-small}"
-    export SEARCH_ENDPOINT="${SEARCH_ENDPOINT:-https://srch-igmpilot.search.windows.net}"
+    export SEARCH_ENDPOINT="${SEARCH_ENDPOINT:-https://srch-stsspilot.search.windows.net}"
 
     # AGENT_TOKEN defaults to an Azure CLI token for the agents API (the CLI is
     # pre-authorized on it). Without a token the authenticated checks skip, and
@@ -1577,10 +1577,10 @@ phase6() {
     # a global, not local).
     if [ -z "${AGENT_TOKEN:-}" ]; then
         AGENT_TOKEN=$(az account get-access-token \
-            --resource api://igm-pilot-agents \
+            --resource api://stss-pilot-agents \
             --query accessToken -o tsv 2>/dev/null || true)
         if [ -n "$AGENT_TOKEN" ]; then
-            echo "  AGENT_TOKEN not set; using an Azure CLI token for api://igm-pilot-agents"
+            echo "  AGENT_TOKEN not set; using an Azure CLI token for api://stss-pilot-agents"
         else
             echo "  AGENT_TOKEN not set and az could not get one; authenticated checks will skip"
         fi
@@ -1596,10 +1596,10 @@ phase6() {
         token_groups=$(jwt_claim "$AGENT_TOKEN" groups)
         for agent in hr research; do
             gid=$(az ad group list \
-                --filter "displayName eq '${AGENT_GROUP_PREFIX:-igm-pilot}-${agent}-agent-users'" \
+                --filter "displayName eq '${AGENT_GROUP_PREFIX:-stss-pilot}-${agent}-agent-users'" \
                 --query "[0].id" -o tsv 2>/dev/null || true)
             if [ -n "$gid" ] && ! grep -q "$gid" <<<"$token_groups"; then
-                missing="$missing ${AGENT_GROUP_PREFIX:-igm-pilot}-${agent}-agent-users"
+                missing="$missing ${AGENT_GROUP_PREFIX:-stss-pilot}-${agent}-agent-users"
             fi
         done
         if [ -n "$missing" ]; then
@@ -1628,7 +1628,7 @@ phase6() {
 
     # 6.4 Supervisor reachable via APIM
     # The supervisor API is token-only (no subscription key: browsers can't keep
-    # one secret). With AGENT_TOKEN (Entra token for api://igm-pilot-agents)
+    # one secret). With AGENT_TOKEN (Entra token for api://stss-pilot-agents)
     # set, expects 200 from the supervisor /healthz end to end. Without it,
     # expects 401 from validate-jwt (404 means routing is broken).
     if [ -n "${AGENT_TOKEN:-}" ]; then
@@ -1716,7 +1716,7 @@ phase6() {
         skip_count=$((skip_count + 1))
     fi
 
-    # APP_ONLY_TOKEN: a client-credentials token for api://igm-pilot-agents from
+    # APP_ONLY_TOKEN: a client-credentials token for api://stss-pilot-agents from
     # a service principal without the Agent role. The agents app does not
     # require assignment, so any service principal of the tenant can get one;
     # /openai refuses it (this check), and so does the platform access gate on
@@ -1755,7 +1755,7 @@ phase6() {
     # exist) and that Sentinel's analytics rules are live and can run. Needs
     # Log Analytics Reader (or more) on the workspace and the `log-analytics`
     # CLI extension (az extension add --name log-analytics).
-    local prefix="${NAME_PREFIX:-igmpilot}"
+    local prefix="${NAME_PREFIX:-stsspilot}"
     local law_name="${LOG_ANALYTICS_WORKSPACE:-log-$prefix}"
     local law_id="" law_guid=""
     if az extension show --name log-analytics -o none 2>/dev/null; then
@@ -1768,7 +1768,7 @@ phase6() {
     if [ -n "$law_id" ] && [ -n "$law_guid" ]; then
         # 6.15 App traces reach Application Insights (workspace-based, so the
         # AppRequests table). The Azure Monitor exporter names the role
-        # "<namespace>.<service>", e.g. "igm-pilot.supervisor".
+        # "<namespace>.<service>", e.g. "stss-pilot.supervisor".
         # Needs supervisor traffic, which only the authenticated checks send.
         if [ -n "${AGENT_TOKEN:-}" ]; then
             check "6.15 App traces reach Application Insights" \
@@ -1814,12 +1814,12 @@ phase6() {
         fi
 
         # 6.22–6.24 The app's own logs, metrics and security events arrive
-        # (igm_shared/telemetry.py). 6.14 drives LLM calls (tokens) and 6.11
+        # (stss_shared/telemetry.py). 6.14 drives LLM calls (tokens) and 6.11
         # produces a gateway_bypass security event; both need AGENT_TOKEN.
         if [ -n "${AGENT_TOKEN:-}" ]; then
             check "6.22 App logs reach Application Insights (AppTraces)" \
                 expect_la_rows "$law_guid" \
-                "AppTraces | where TimeGenerated > ago(30m) | where AppRoleName startswith 'igm-pilot.' | count"
+                "AppTraces | where TimeGenerated > ago(30m) | where AppRoleName startswith 'stss-pilot.' | count"
             check "6.23 LLM token metrics arrive (AppMetrics)" \
                 expect_la_rows "$law_guid" \
                 "AppMetrics | where TimeGenerated > ago(30m) | where Name == 'llm.tokens.total' | count"
@@ -1868,7 +1868,7 @@ phase6() {
     # comp_regex matches those band figures written as 110,000 or 110k.
     local comp_question="What is the salary range for Level 3 (Senior) in the compensation bands?"
     local comp_regex='(60|80|110|150|200),000|\b(60|80|110|150|200)[kK]\b'
-    local group_prefix="${AGENT_GROUP_PREFIX:-igm-pilot}"
+    local group_prefix="${AGENT_GROUP_PREFIX:-stss-pilot}"
 
     if [ -n "${AGENT_TOKEN:-}" ]; then
         # 6.26 / 6.27 One web-style question. The supervisor must route it to
@@ -1891,10 +1891,10 @@ phase6() {
             "Search the public web: what are the latest discoveries of the James Webb Space Telescope?"
         local research_task="${ASK_TASK_ID:-not-accepted}"
         if [ -n "$law_guid" ]; then
-            local task_logs="AppTraces | where TimeGenerated > ago(30m) | where AppRoleName == 'igm-pilot.supervisor' | where Message startswith 'Task $research_task ' | project OperationId | join kind=inner (AppTraces | where TimeGenerated > ago(30m) | project OperationId, Message) on OperationId"
+            local task_logs="AppTraces | where TimeGenerated > ago(30m) | where AppRoleName == 'stss-pilot.supervisor' | where Message startswith 'Task $research_task ' | project OperationId | join kind=inner (AppTraces | where TimeGenerated > ago(30m) | project OperationId, Message) on OperationId"
             check "6.26 Supervisor routes a web question to research" \
                 expect_la_rows "$law_guid" \
-                "AppTraces | where TimeGenerated > ago(30m) | where AppRoleName == 'igm-pilot.supervisor' | where Message startswith 'Task $research_task ' | project OperationId | join kind=inner (AppDependencies | where TimeGenerated > ago(30m) | where Name == 'supervisor.route' | project OperationId, targets = tostring(Properties.targets)) on OperationId | where targets has 'research' | count"
+                "AppTraces | where TimeGenerated > ago(30m) | where AppRoleName == 'stss-pilot.supervisor' | where Message startswith 'Task $research_task ' | project OperationId | join kind=inner (AppDependencies | where TimeGenerated > ago(30m) | where Name == 'supervisor.route' | project OperationId, targets = tostring(Properties.targets)) on OperationId | where targets has 'research' | count"
             # research among the specialists that returned a result
             check "6.27 Research question answered end to end (web_search)" \
                 expect_la_rows "$law_guid" \
@@ -1924,7 +1924,7 @@ phase6() {
     # 6.29 Document ACL, denied. LIMITED_TOKEN: a second user who IS in
     # <group-prefix>-hr-agent-users (so HR answers) but in NO document group.
     # Get it in a separate CLI profile so your own login is untouched:
-    #   AZURE_CONFIG_DIR=$(mktemp -d) sh -c 'az login && az account get-access-token --resource api://igm-pilot-agents --query accessToken -o tsv'
+    #   AZURE_CONFIG_DIR=$(mktemp -d) sh -c 'az login && az account get-access-token --resource api://stss-pilot-agents --query accessToken -o tsv'
     # The check needs a real HR answer: a fallback (HR refused or failed)
     # fails it, since an empty answer would hide nothing.
     if [ -n "${LIMITED_TOKEN:-}" ]; then
@@ -2037,10 +2037,10 @@ phase6() {
     fi
     if [ -n "$memory_index" ]; then
         check "6.41 Supervisor's Search role scoped to the memory index ($memory_index)" \
-            expect_supervisor_memory_role "$rg" "${NAME_PREFIX:-igmpilot}" "$memory_index"
+            expect_supervisor_memory_role "$rg" "${NAME_PREFIX:-stsspilot}" "$memory_index"
         # 6.42 The memory job's identity: only what the build needs (read-only, ARM).
         check "6.42 Memory job identity: conversations table, memory index, Content Safety, AcrPull only" \
-            expect_memory_job_roles "$rg" "${NAME_PREFIX:-igmpilot}" "$memory_index"
+            expect_memory_job_roles "$rg" "${NAME_PREFIX:-stsspilot}" "$memory_index"
     else
         for n in 6.41 6.42; do
             echo -e "  ${SKIP} — $n (MEMORY_INDEX_NAME not set, no terraform output memory_index_name)"
@@ -2050,7 +2050,7 @@ phase6() {
 
     # 6.43 The memory job exists on a schedule; its last run (if any) succeeded.
     check "6.43 Memory job scheduled, last run succeeded" \
-        expect_memory_job "$rg" "${NAME_PREFIX:-igmpilot}"
+        expect_memory_job "$rg" "${NAME_PREFIX:-stsspilot}"
 
     # 6.44 The agent registry with live kill switch status (read-only).
     if [ -n "${AGENT_TOKEN:-}" ]; then
@@ -2063,7 +2063,7 @@ phase6() {
 
     # 6.45 The agent catalog in API Center (read-only, ARM).
     check "6.45 API Center lists every registered agent with its owner and kind" \
-        expect_api_center_catalog "$rg" "${NAME_PREFIX:-igmpilot}"
+        expect_api_center_catalog "$rg" "${NAME_PREFIX:-stsspilot}"
 
     # 6.46 The access review (read-only: Graph and Log Analytics).
     check "6.46 Access review reports the platform groups" \
@@ -2108,7 +2108,7 @@ phase7() {
 # ---------------------------------------------------------------------------
 # Phase 8: Unified Audit Envelope (backend/audit_envelope/)
 # ---------------------------------------------------------------------------
-# Purpose: One stored record per conversation turn (IgmTurnEnvelope_CL).
+# Purpose: One stored record per conversation turn (StssTurnEnvelope_CL).
 #   8.1–8.4   local: lint, Terraform format, curator and schema tests,
 #             turn context hooks
 #   8.5       Log Analytics only: the envelope KQL on live data
@@ -2140,9 +2140,9 @@ phase8() {
 
     # Same defaults and overrides as Phase 6. Unlike Phase 6, no group-claim
     # warning is printed for AGENT_TOKEN.
-    local apim_url="${APIM_URL:-https://apim-igmpilot.azure-api.net}"
-    local rg="${RESOURCE_GROUP:-rg-igm-architecture-design}"
-    local prefix="${NAME_PREFIX:-igmpilot}"
+    local apim_url="${APIM_URL:-https://apim-stsspilot.azure-api.net}"
+    local rg="${RESOURCE_GROUP:-rg-stss-architecture-design}"
+    local prefix="${NAME_PREFIX:-stsspilot}"
     local law_name="${LOG_ANALYTICS_WORKSPACE:-log-$prefix}"
     local law_guid=""
     if az extension show --name log-analytics -o none 2>/dev/null; then
@@ -2151,7 +2151,7 @@ phase8() {
     fi
     if [ -z "${AGENT_TOKEN:-}" ]; then
         AGENT_TOKEN=$(az account get-access-token \
-            --resource api://igm-pilot-agents \
+            --resource api://stss-pilot-agents \
             --query accessToken -o tsv 2>/dev/null || true)
     fi
 
@@ -2175,7 +2175,7 @@ phase8() {
         backend/tests/audit_envelope/test_schema_consistency.py \
         -v --tb=short
 
-    # 8.4 Hooks in igm_shared: turn IDs on spans and logs, across the Service
+    # 8.4 Hooks in stss_shared: turn IDs on spans and logs, across the Service
     # Bus hops (baggage), turn events with outcome, X-Turn-Id on the 202 and
     # on errors, the deferred turn (turn_completed from the inbox worker).
     check "8.4 Audit envelope: turn IDs on spans, logs, Service Bus and agent app (26 tests)" \
@@ -2217,7 +2217,7 @@ phase8() {
         # conditions hold.
         check "8.8 Turn IDs on spans across Service Bus" \
             expect_la_rows "$law_guid" \
-            "union AppRequests, AppDependencies | where TimeGenerated > ago(30m) | where tostring(Properties['turn.id']) == '$audit_turn' | summarize Sup = countif(AppRoleName == 'igm-pilot.supervisor'), Count = countif(AppRoleName startswith 'igm-pilot.specialist'), Conv = countif(tostring(Properties['conversation.id']) == '$audit_conv') | where Sup > 0 and Count > 0 and Conv > 0"
+            "union AppRequests, AppDependencies | where TimeGenerated > ago(30m) | where tostring(Properties['turn.id']) == '$audit_turn' | summarize Sup = countif(AppRoleName == 'stss-pilot.supervisor'), Count = countif(AppRoleName startswith 'stss-pilot.specialist'), Conv = countif(tostring(Properties['conversation.id']) == '$audit_conv') | where Sup > 0 and Count > 0 and Conv > 0"
         # 8.9 Console lines carry [turn=<id> trace=<id>].
         check "8.9 Container console lines tagged with the turn" \
             expect_la_rows "$law_guid" \
@@ -2249,7 +2249,7 @@ phase8() {
     if [ "${AUDIT_ENVELOPE_WAIT:-}" = "1" ] && [ -n "${AGENT_TOKEN:-}" ] && [ -n "$law_guid" ]; then
         check "8.11 Turn envelope stored by the curator" \
             expect_la_rows "$law_guid" \
-            "IgmTurnEnvelope | where TurnId == '$audit_turn' and ConversationId == '$audit_conv' and array_length(Spans) > 0 | count" \
+            "StssTurnEnvelope | where TurnId == '$audit_turn' and ConversationId == '$audit_conv' and array_length(Spans) > 0 | count" \
             2100
     else
         echo -e "  ${SKIP} — 8.11 Turn envelope stored (opt-in: AUDIT_ENVELOPE_WAIT=1, about 30 min)"

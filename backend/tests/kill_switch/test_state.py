@@ -1,9 +1,9 @@
-"""Kill switch state: scopes, matching rules, encoding (igm_kill_switch.state)."""
+"""Kill switch state: scopes, matching rules, encoding (stss_kill_switch.state)."""
 
 from __future__ import annotations
 
 import pytest
-from igm_kill_switch.state import (
+from stss_kill_switch.state import (
     MAX_REASON_LENGTH,
     Kill,
     KillState,

@@ -2,7 +2,7 @@
 # Entra ID Free has no group naming policy and no group expiration policy, so
 # the rules are checked here, at plan time: a plan that breaks one fails.
 #   - every group is named <group_name_prefix><name>, lower case and hyphens
-#     (igm-pilot-hr-agent-users), so the platform's groups can be found by
+#     (stss-pilot-hr-agent-users), so the platform's groups can be found by
 #     name (the access review, scripts/access_review.py)
 #   - every group has a description
 #   - no two groups share a name

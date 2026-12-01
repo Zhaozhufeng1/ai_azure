@@ -153,14 +153,14 @@ describe("useChatApi — server-side history", () => {
   });
 
   it("removes the old per-tab history from the browser", () => {
-    sessionStorage.setItem("igm-conversations", "[]");
-    sessionStorage.setItem("igm-conversations:oid-a.tid", "[]");
+    sessionStorage.setItem("stss-conversations", "[]");
+    sessionStorage.setItem("stss-conversations:oid-a.tid", "[]");
     sessionStorage.setItem("msal.token", "keep");
 
     removeLegacyHistory();
 
-    expect(sessionStorage.getItem("igm-conversations")).toBeNull();
-    expect(sessionStorage.getItem("igm-conversations:oid-a.tid")).toBeNull();
+    expect(sessionStorage.getItem("stss-conversations")).toBeNull();
+    expect(sessionStorage.getItem("stss-conversations:oid-a.tid")).toBeNull();
     expect(sessionStorage.getItem("msal.token")).toBe("keep");
   });
 });

@@ -9,7 +9,7 @@ Steps:
      `ingestion` in infra/env/<stage>/people/app-roles.yaml, or the GitHub
      deploy identity's).
   3. Create/update the documents index (SEARCH_INDEX_NAME) from its own copy of
-     the shared definition (igm_shared.doc_index).
+     the shared definition (stss_shared.doc_index).
   4. Upload documents with their security-trimming `group_ids`.
   5. Upload documents to Azure Blob Storage (for MCP server document retrieval).
 
@@ -43,12 +43,12 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 
-from igm_shared.aoai_client import AoaiClient  # noqa: E402
-from igm_shared.config import get_settings  # noqa: E402
-from igm_shared.doc_index import SEARCH_API_VERSION as API_VERSION  # noqa: E402
-from igm_shared.doc_index import IndexNameError, vector_dimensions  # noqa: E402
-from igm_shared.doc_index import create_index as _create_index  # noqa: E402
-from igm_shared.doc_index import index_name as doc_index_name  # noqa: E402
+from stss_shared.aoai_client import AoaiClient  # noqa: E402
+from stss_shared.config import get_settings  # noqa: E402
+from stss_shared.doc_index import SEARCH_API_VERSION as API_VERSION  # noqa: E402
+from stss_shared.doc_index import IndexNameError, vector_dimensions  # noqa: E402
+from stss_shared.doc_index import create_index as _create_index  # noqa: E402
+from stss_shared.doc_index import index_name as doc_index_name  # noqa: E402
 
 HERE = Path(__file__).parent
 MANIFEST = HERE / "sample_docs" / "manifest.json"
@@ -243,7 +243,7 @@ async def upload_documents(
         if vector is not None and len(vector) != dimensions:
             print(
                 f"    Embedding has {len(vector)} dimensions but the index expects {dimensions}: "
-                f"check AOAI_EMBEDDING_DEPLOYMENT and igm_shared/data/doc_index_schema.json."
+                f"check AOAI_EMBEDDING_DEPLOYMENT and stss_shared/data/doc_index_schema.json."
             )
             vector = None
         if vector is None:
@@ -256,7 +256,7 @@ async def upload_documents(
             "content": content,
             "group_ids": entry["group_ids"],
             # The blob it is uploaded as (upload_to_blob_storage): a delete finds
-            # a blob's documents by it (igm_shared/data/doc_index_schema.json).
+            # a blob's documents by it (stss_shared/data/doc_index_schema.json).
             "source_blob": entry["path"],
         }
         if vector:

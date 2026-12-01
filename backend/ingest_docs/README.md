@@ -40,8 +40,8 @@ no function key. See "Why a queue" below.
 
 This folder depends on no other ingestion folder, and none on it. Its only
 contract with the operators' path is the documents index definition,
-`igm_shared.doc_index`
-([`igm_shared/data/doc_index_schema.json`](../shared/igm_shared/data/doc_index_schema.json)):
+`stss_shared.doc_index`
+([`stss_shared/data/doc_index_schema.json`](../shared/stss_shared/data/doc_index_schema.json)):
 the fields, and the vector size it checks embeddings against.
 
 | Path | What | When |
@@ -49,7 +49,7 @@ the fields, and the vector size it checks embeddings against.
 | **`backend/ingest_docs`** (this one) | Any blob in `hr-docs` → the documents index | On every blob event |
 | [`backend/ingestion_local`](../ingestion_local/README.md) | The repo's sample corpus → blobs + index | By hand (`make ingest_local`) |
 | [`backend/memory_job`](../memory_job/README.md) | Users' conversations → the long-term memory index | Daily schedule |
-| `igm_shared.doc_index` | The documents index definition, and creating it | By hand (`make doc-index`) |
+| `stss_shared.doc_index` | The documents index definition, and creating it | By hand (`make doc-index`) |
 
 ## Files
 
@@ -58,7 +58,7 @@ the fields, and the vector size it checks embeddings against.
 | [`ingest_docs.py`](ingest_docs.py) | The logic: event → current blob state → index. No Azure Functions import, so it's unit-tested directly. |
 | [`function_app.py`](function_app.py) | The Function: a queue trigger `ingest_docs` on `doc-events` that parses the message (`parse_queue_message`) and calls `DocIngestor.handle_event`. |
 | [`host.json`](host.json) | Functions host settings: extension bundle 4.x, 10-minute timeout, no log sampling, and the queue settings (below). |
-| [`requirements.txt`](requirements.txt) | `azure-functions`, `httpx`. `igm_shared` (the index definition, `AoaiClient`, tokens) and `igm_kill_switch` are added at packaging time (deploy.yml). |
+| [`requirements.txt`](requirements.txt) | `azure-functions`, `httpx`. `stss_shared` (the index definition, `AoaiClient`, tokens) and `stss_kill_switch` are added at packaging time (deploy.yml). |
 
 ## What one event does
 
@@ -168,7 +168,7 @@ Set by Terraform as app settings (`infra/modules/doc_ingest`):
 | `DOCS_CONTAINER` | `hr-docs` |
 | `SEARCH_ENDPOINT` | `<apim>/search` |
 | `SEARCH_INDEX_NAME` | `var.search_index_name` (`hr-docs`) |
-| `APIM_BASE_URL`, `API_AUDIENCE` (`api://igm-pilot-agents`), `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Embeddings through APIM |
+| `APIM_BASE_URL`, `API_AUDIENCE` (`api://stss-pilot-agents`), `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Embeddings through APIM |
 | `KILL_SWITCH_STATE_URL`, `KILL_SWITCH_TOKEN_SCOPE` | The kill switch (`AoaiClient` enforces it) |
 | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` | The user-assigned identity |
 | `AzureWebJobsStorage__*` | Identity-based host storage and the queue trigger's connection (no keys) |
@@ -183,7 +183,7 @@ Set by Terraform as app settings (`infra/modules/doc_ingest`):
    change the index:
 
    ```bash
-   make doc-index DOC_INDEX=hr-docs     # python -m igm_shared.doc_index hr-docs
+   make doc-index DOC_INDEX=hr-docs     # python -m stss_shared.doc_index hr-docs
    ```
 
    Documents indexed before the field existed have no `source_blob`, so
@@ -222,12 +222,12 @@ Set by Terraform as app settings (`infra/modules/doc_ingest`):
 
 ```bash
 az storage blob upload \
-  --account-name stigmpilotdocs --container-name hr-docs --auth-mode login \
+  --account-name ststsspilotdocs --container-name hr-docs --auth-mode login \
   --name policies/remote-work.md --file remote-work.md \
   --metadata group_ids=public document_id=hr-remote-work-001 title=Remote%20Work%20Policy
 
 az storage blob delete \
-  --account-name stigmpilotdocs --container-name hr-docs --auth-mode login \
+  --account-name ststsspilotdocs --container-name hr-docs --auth-mode login \
   --name policies/remote-work.md
 ```
 

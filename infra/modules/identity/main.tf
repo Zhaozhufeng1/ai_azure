@@ -76,7 +76,7 @@ variable "azure_ad_groups" {
 
 resource "azuread_application_registration" "agents" {
   display_name = "${var.name_prefix}-agents"
-  description  = "Shared app registration for all IGM Pilot agents (ABAC)"
+  description  = "Shared app registration for all STSS Pilot agents (ABAC)"
   # v2 tokens: `aud` is the client ID and `iss` is .../v2.0 (what auth.py and the
   # APIM policies validate).
   requested_access_token_version = 2
@@ -92,7 +92,7 @@ resource "azuread_service_principal" "agents" {
   # Any user of the tenant can get a token for the agents API: assigning the
   # app to a group needs Entra ID P1, and per-user assignment does not scale
   # (nor reach members of nested team groups). APIM decides who may use the
-  # APIs instead (fragment igm-platform-access, root apim_platform_access.tf):
+  # APIs instead (fragment stss-platform-access, root apim_platform_access.tf):
   # a token with an app role (agents, tools, ingestion users), or a user in an
   # agent user group or an environment group (groups claim, transitive).
   app_role_assignment_required = false
@@ -101,7 +101,7 @@ resource "azuread_service_principal" "agents" {
 
 resource "azuread_application_identifier_uri" "agents" {
   application_id = azuread_application_registration.agents.id
-  identifier_uri = "api://igm-pilot-agents"
+  identifier_uri = "api://stss-pilot-agents"
 }
 
 # --- Gateway enforcement (APIM -> supervisor) ---
@@ -114,7 +114,7 @@ resource "azuread_application_app_role" "gateway" {
   allowed_member_types = ["Application"]
   value                = "Gateway"
   display_name         = "API gateway"
-  description          = "Marks requests forwarded by the IGM API Management gateway."
+  description          = "Marks requests forwarded by the STSS API Management gateway."
 
   lifecycle {
     ignore_changes = [role_id]
@@ -137,7 +137,7 @@ resource "azuread_application_app_role" "agent" {
   role_id              = uuid()
   allowed_member_types = ["Application", "User"]
   value                = "Agent"
-  display_name         = "IGM agent"
+  display_name         = "STSS agent"
   description          = "Calls Azure OpenAI through APIM: agent identities, CI ingestion and ingestion operators."
 
   lifecycle {
@@ -169,7 +169,7 @@ resource "azuread_application_app_role" "kill_switch_reader" {
   role_id              = uuid()
   allowed_member_types = ["Application"]
   value                = "KillSwitch.Read"
-  display_name         = "IGM kill switch reader"
+  display_name         = "STSS kill switch reader"
   description          = "Reads the kill switch state through APIM; no access to /openai or the agents."
 
   lifecycle {
@@ -202,7 +202,7 @@ resource "azuread_app_role_assignment" "kill_switch_job_reader" {
 # Frontend app registration (for user auth).
 resource "azuread_application_registration" "frontend" {
   display_name = "${var.name_prefix}-frontend"
-  description  = "Frontend chatbot SPA - IGM Pilot"
+  description  = "Frontend chatbot SPA - STSS Pilot"
 }
 
 resource "azuread_service_principal" "frontend" {
@@ -269,7 +269,7 @@ resource "azuread_application_pre_authorized" "azure_cli" {
 
 resource "azuread_application_registration" "mcp" {
   display_name                   = "${var.name_prefix}-mcp"
-  description                    = "MCP tool server API - IGM Pilot"
+  description                    = "MCP tool server API - STSS Pilot"
   requested_access_token_version = 2
   # OBO tokens carry the user's groups; MCP uses them for document ACLs.
   group_membership_claims = ["SecurityGroup"]
@@ -277,7 +277,7 @@ resource "azuread_application_registration" "mcp" {
 
 resource "azuread_application_identifier_uri" "mcp" {
   application_id = azuread_application_registration.mcp.id
-  identifier_uri = "api://igm-pilot-mcp"
+  identifier_uri = "api://stss-pilot-mcp"
 }
 
 resource "azuread_service_principal" "mcp" {
@@ -472,7 +472,7 @@ resource "azuread_app_role_assignment" "memory_job_agent_role" {
 # container (blob and metadata), write the documents index (upsert, find by
 # source_blob, delete), the Agent app role (/openai embeddings through APIM,
 # and the kill switch). No Search service role: it cannot change the index
-# definition (operators: make doc-index, igm_shared.doc_index).
+# definition (operators: make doc-index, stss_shared.doc_index).
 resource "azurerm_role_assignment" "doc_ingest_storage_docs" {
   scope                = "${var.storage_docs_id}/blobServices/default/containers/hr-docs"
   role_definition_name = "Storage Blob Data Reader"
@@ -508,7 +508,7 @@ resource "azurerm_role_assignment" "mcp_content_safety" {
 }
 
 # Telemetry senders -> Application Insights. Local auth is disabled there, so
-# the exporters sign in with these identities (igm_shared.telemetry for the
+# the exporters sign in with these identities (stss_shared.telemetry for the
 # agents, MCP and memory job; APPLICATIONINSIGHTS_AUTHENTICATION_STRING for the
 # doc-ingest Function host). The role name says "metrics" but covers all
 # telemetry. APIM's logger has its own grant (modules/apim).
@@ -631,9 +631,9 @@ resource "azurerm_role_assignment" "env_group" {
 data "azurerm_client_config" "current" {}
 
 output "agents_app_id" { value = azuread_application_registration.agents.client_id }
-output "agents_app_id_uri" { value = "api://igm-pilot-agents" }
+output "agents_app_id_uri" { value = "api://stss-pilot-agents" }
 output "frontend_app_id" { value = azuread_application_registration.frontend.client_id }
-output "agent_access_scope" { value = "api://igm-pilot-agents/agent_access" }
+output "agent_access_scope" { value = "api://stss-pilot-agents/agent_access" }
 output "gateway_app_role" { value = azuread_application_app_role.gateway.value }
 output "task_token_keys" {
   value = jsonencode({ for k, key in azurerm_key_vault_key.task_token : k => key.versionless_id })
@@ -643,8 +643,8 @@ output "task_token_key_names" {
   value = { for k, key in azurerm_key_vault_key.task_token : k => key.name }
 }
 output "mcp_app_id" { value = azuread_application_registration.mcp.client_id }
-output "mcp_app_id_uri" { value = "api://igm-pilot-mcp" }
-output "mcp_api_scope" { value = "api://igm-pilot-mcp/tool_access" }
+output "mcp_app_id_uri" { value = "api://stss-pilot-mcp" }
+output "mcp_api_scope" { value = "api://stss-pilot-mcp/tool_access" }
 
 # Read by infra/access (remote state) to assign people and CI identities.
 output "access_targets" {

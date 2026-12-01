@@ -1,13 +1,13 @@
 """Rated turns: copy each one's audit envelope into the rating's record.
 
 The last step of a curator run (curator.py). A rating is kept by the
-supervisor (igm_shared/feedback_store.py) as a row in the feedback table with
+supervisor (stss_shared/feedback_store.py) as a row in the feedback table with
 trace_status "pending", and a record blob <oid>/<turn>.record.json. The
 turn's envelope exists only once the curator has stored it (15 minutes or
 more after the turn), so this step, on every run:
 
   1. lists the pending ratings;
-  2. reads their envelopes from IgmTurnEnvelope_CL by turn ID and user (a
+  2. reads their envelopes from StssTurnEnvelope_CL by turn ID and user (a
      turn ID is chosen by the client, so it is unique only with the user);
   3. writes each one found to <oid>/<turn>.trace.json in the feedback
      container and marks the row "complete" (trace_blob, trace_at, and
@@ -37,16 +37,16 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-logger = logging.getLogger("igm.turn_curator.feedback")
+logger = logging.getLogger("stss.turn_curator.feedback")
 
 PENDING = "pending"
 COMPLETE = "complete"
 MISSING = "missing"
 TRACE_WAIT = timedelta(days=1)
-TABLE = "IgmTurnEnvelope_CL"
+TABLE = "StssTurnEnvelope_CL"
 BATCH = 200  # turn IDs per envelope query
 
-# Same rule as igm_shared.turn_context.valid_id and the APIM policy.
+# Same rule as stss_shared.turn_context.valid_id and the APIM policy.
 _ID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 # Workspace columns that are not part of the envelope.
 _WORKSPACE_COLUMNS = {

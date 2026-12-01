@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from igm_shared import telemetry
-from igm_shared.redaction import redact
-from igm_shared.telemetry import client_ip_of, record_llm_usage, security_event
+from stss_shared import telemetry
+from stss_shared.redaction import redact
+from stss_shared.telemetry import client_ip_of, record_llm_usage, security_event
 
 
 class TestRedact:
@@ -54,8 +54,8 @@ class TestSecurityEvent:
     def test_logs_structured_fields_and_counts(self, caplog: pytest.LogCaptureFixture) -> None:
         counter = MagicMock()
         with (
-            caplog.at_level(logging.WARNING, logger="igm.security"),
-            patch("igm_shared.telemetry._instrument", return_value=counter),
+            caplog.at_level(logging.WARNING, logger="stss.security"),
+            patch("stss_shared.telemetry._instrument", return_value=counter),
         ):
             security_event(
                 "delegation_denied",
@@ -98,7 +98,7 @@ class TestLlmMetrics:
         def fake_instrument(kind: str, name: str, *_args: object) -> MagicMock:
             return instruments.setdefault(name, MagicMock())
 
-        with patch("igm_shared.telemetry._instrument", side_effect=fake_instrument):
+        with patch("stss_shared.telemetry._instrument", side_effect=fake_instrument):
             record_llm_usage(
                 "chat",
                 "gpt-5-mini",
@@ -120,7 +120,7 @@ class TestLlmMetrics:
         def fake_instrument(kind: str, name: str, *_args: object) -> MagicMock:
             return instruments.setdefault(name, MagicMock())
 
-        with patch("igm_shared.telemetry._instrument", side_effect=fake_instrument):
+        with patch("stss_shared.telemetry._instrument", side_effect=fake_instrument):
             record_llm_usage("chat", "gpt-5-mini", None, 30_000.0, False)
 
         assert set(instruments) == {telemetry.METRIC_LLM_DURATION}
@@ -130,7 +130,7 @@ class TestLlmMetrics:
 
     @pytest.mark.asyncio
     async def test_aoai_client_records_usage(self, clean_env: None) -> None:  # noqa: ARG002
-        from igm_shared.aoai_client import AoaiClient
+        from stss_shared.aoai_client import AoaiClient
 
         response = MagicMock()
         response.json.return_value = {
@@ -141,7 +141,7 @@ class TestLlmMetrics:
         client.post.return_value = response
         with (
             patch("httpx.AsyncClient") as client_cls,
-            patch("igm_shared.aoai_client.record_llm_usage") as record,
+            patch("stss_shared.aoai_client.record_llm_usage") as record,
         ):
             client_cls.return_value.__aenter__.return_value = client
             await AoaiClient(bearer_token="t").chat([{"role": "user", "content": "hi"}])
@@ -163,9 +163,9 @@ class TestAuthSecurityEvents:
     async def test_missing_token_is_a_security_event(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        from igm_shared.auth import validate_token
+        from stss_shared.auth import validate_token
 
-        with caplog.at_level(logging.WARNING, logger="igm.security"), pytest.raises(HTTPException):
+        with caplog.at_level(logging.WARNING, logger="stss.security"), pytest.raises(HTTPException):
             await validate_token(self._request({}))
 
         (record,) = caplog.records
@@ -180,12 +180,12 @@ class TestAuthSecurityEvents:
     ) -> None:
         import os
 
-        from igm_shared.auth import require_gateway
-        from igm_shared.config import get_settings
+        from stss_shared.auth import require_gateway
+        from stss_shared.config import get_settings
 
         os.environ["REQUIRE_GATEWAY_TOKEN"] = "true"
         get_settings.cache_clear()
-        with caplog.at_level(logging.WARNING, logger="igm.security"), pytest.raises(HTTPException):
+        with caplog.at_level(logging.WARNING, logger="stss.security"), pytest.raises(HTTPException):
             await require_gateway(self._request({"Authorization": "Bearer user-token"}))
 
         (record,) = caplog.records
@@ -201,7 +201,7 @@ class TestUserTokenRequired:
         caplog: pytest.LogCaptureFixture,
         clean_env: None,  # noqa: ARG002
     ) -> None:
-        from igm_shared.auth import validate_user_token
+        from stss_shared.auth import validate_user_token
         from jose import jwt
 
         app_token = jwt.encode({"sub": "app", "oid": "app-1", "roles": ["Agent"]}, "dev")
@@ -210,7 +210,7 @@ class TestUserTokenRequired:
         request.client.host = "10.0.0.5"
 
         with (
-            caplog.at_level(logging.WARNING, logger="igm.security"),
+            caplog.at_level(logging.WARNING, logger="stss.security"),
             pytest.raises(HTTPException) as exc,
         ):
             await validate_user_token(request)
@@ -220,7 +220,7 @@ class TestUserTokenRequired:
 
     @pytest.mark.asyncio
     async def test_user_token_is_accepted(self, clean_env: None) -> None:  # noqa: ARG002
-        from igm_shared.auth import validate_user_token
+        from stss_shared.auth import validate_user_token
         from jose import jwt
 
         user_token = jwt.encode({"sub": "u", "oid": "user-1", "scp": "tool_access"}, "dev")

@@ -1,4 +1,4 @@
-"""Tests for the agent registry: infra/agents.yaml and igm_shared/registry.py.
+"""Tests for the agent registry: infra/agents.yaml and stss_shared/registry.py.
 
 infra/agents.yaml is the one place an agent is defined. Terraform builds
 AGENT_LABEL_POLICY, AGENT_REGISTRY, the agent container apps, the specialists'
@@ -21,8 +21,8 @@ from typing import Any
 
 import pytest
 import yaml
-from igm_shared import registry
-from igm_shared.labels import EXTERNAL, INTERNAL, LEVELS
+from stss_shared import registry
+from stss_shared.labels import EXTERNAL, INTERNAL, LEVELS
 
 REPO = Path(__file__).resolve().parents[2]
 REGISTRY_FILE = REPO / "infra" / "agents.yaml"
@@ -84,14 +84,14 @@ def _runtime_registry(data: dict[str, dict[str, Any]]) -> dict[str, Any]:
 
 @pytest.fixture(autouse=True)
 def _env(clean_env: None) -> None:  # noqa: ARG001
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
     registry.reset_cache()
 
 
 def _set_registry(value: Any) -> None:
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     os.environ["AGENT_REGISTRY"] = value if isinstance(value, str) else json.dumps(value)
     get_settings.cache_clear()
@@ -165,17 +165,17 @@ class TestBackendDefaultsMatchRegistry:
     """The local-dev defaults in config.py are the registry, not a second copy."""
 
     def test_agent_label_policy(self) -> None:
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         assert json.loads(get_settings().agent_label_policy) == _label_policy(_load())
 
     def test_agent_registry(self) -> None:
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         assert json.loads(get_settings().agent_registry) == _runtime_registry(_load())
 
     def test_delegation_policy_lists_the_specialists(self) -> None:
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         specialists = {n for n, a in _load().items() if a["kind"] == "specialist"}
         assert set(json.loads(get_settings().delegation_policy)) == specialists
@@ -272,7 +272,7 @@ def _render_agents_policy() -> str:
     text = AGENTS_POLICY.read_text()
     b64 = base64.b64encode(json.dumps(_catalog(_load())).encode()).decode()
     text = text.replace("${registry_b64}", b64)
-    text = text.replace("${platform_access_fragment}", "igm-platform-access")
+    text = text.replace("${platform_access_fragment}", "stss-platform-access")
     assert "${" not in text.replace("$${", ""), "unrendered template variable"
     assert "%{" not in text, "unexpected template directive"
     return text.replace("$${", "${")
@@ -324,7 +324,7 @@ class TestGovernanceAgentsPolicy:
         """Only the platform access gate: never the kill switch fragment."""
         root = ET.fromstring(_render_agents_policy())
         fragments = [f.get("fragment-id") for f in root.iter("include-fragment")]
-        assert fragments == ["igm-platform-access"]
+        assert fragments == ["stss-platform-access"]
 
     def test_uses_only_named_values_that_exist(self) -> None:
         used = set(re.findall(r"\{\{([a-z0-9-]+)\}\}", _render_agents_policy()))
@@ -350,7 +350,7 @@ class TestAgentCard:
     """/.well-known/agent-card.json: A2A card fields, filled from the registry."""
 
     def _card(self) -> Any:
-        from igm_shared.a2a import AgentCard, AgentSkill
+        from stss_shared.a2a import AgentCard, AgentSkill
 
         return AgentCard(
             name="specialist-hr",
@@ -360,7 +360,7 @@ class TestAgentCard:
         )
 
     def test_registered_agent_gets_registry_description_and_owner(self) -> None:
-        from igm_shared.a2a import registry_card
+        from stss_shared.a2a import registry_card
 
         card = registry_card(self._card(), "hr").model_dump()
         entry = _load()["hr"]
@@ -369,7 +369,7 @@ class TestAgentCard:
         assert card["name"] == "specialist-hr", "the name (telemetry, kill switch) is kept"
 
     def test_unregistered_agent_keeps_its_card(self) -> None:
-        from igm_shared.a2a import registry_card
+        from stss_shared.a2a import registry_card
 
         card = registry_card(self._card(), "specialist-hr").model_dump()
         assert card["description"] == "Written in code."
@@ -386,8 +386,8 @@ class TestAgentCard:
 
     def test_served_by_the_agent_app(self) -> None:
         from fastapi.testclient import TestClient
-        from igm_kill_switch.enforcer import get_kill_switch
-        from igm_shared.agent_app import create_agent_app
+        from stss_kill_switch.enforcer import get_kill_switch
+        from stss_shared.agent_app import create_agent_app
 
         # this_agent() reads AGENT_ROLE through the cached kill switch.
         os.environ["AGENT_ROLE"] = "hr"
@@ -415,7 +415,7 @@ class TestApiCenterCatalog:
             assert len(entry["description"]) <= 200, f"{name}: summary over 200 characters"
             assert len(entry["owner"]) <= 100, f"{name}: contact name over 100 characters"
             description = (
-                f'IGM agent "{name}" ({entry["kind"]}), owned by {entry["owner"]}. Defined in '
+                f'STSS agent "{name}" ({entry["kind"]}), owned by {entry["owner"]}. Defined in '
                 "infra/agents.yaml; live kill switch status at GET /governance/agents."
             )
             assert len(description) <= 1000, name

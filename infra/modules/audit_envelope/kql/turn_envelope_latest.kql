@@ -1,9 +1,9 @@
-// IgmTurnEnvelope
+// StssTurnEnvelope
 //
 // The stored envelopes, one row per turn. The curator may write a turn twice
 // when a run starts before the previous run's rows are queryable (ingestion
 // lag); this keeps the latest curation of each.
-IgmTurnEnvelope_CL
+StssTurnEnvelope_CL
 | summarize arg_max(CuratedAt, *) by TurnId
 // The turn's agent workflow in the eval platform (empty without Phoenix).
 | extend PhoenixTraceUrl = iff(isempty("${phoenix_url}") or isempty(TraceId), "", strcat("${phoenix_url}/redirects/traces/", TraceId))

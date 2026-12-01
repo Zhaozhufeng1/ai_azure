@@ -31,7 +31,10 @@ git ls-files -z | grep -z -i igm | while IFS= read -r -d '' f; do
     git mv "$f" "$new"
 done
 
-# 3. Folders left empty by the moves.
-find . -depth -type d -iname '*igm*' -not -path './.git/*' -empty -delete
+# 3. Folders left empty by the moves, including empty subfolders inside them.
+find . -type d -iname '*igm*' -not -path './.git/*' -prune -print0 |
+    while IFS= read -r -d '' d; do
+        find "$d" -depth -type d -empty -delete
+    done
 
 echo "rename: done; review with 'git status' and commit when ready."

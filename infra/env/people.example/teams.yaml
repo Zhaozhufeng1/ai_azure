@@ -1,4 +1,4 @@
-# Team groups: <group_name_prefix>team-<key> (igm-pilot-team-<key> by
+# Team groups: <group_name_prefix>team-<key> (stss-pilot-team-<key> by
 # default). Their owners add and remove members themselves (Azure portal or
 # https://myaccount.microsoft.com/groups), with no
 # pull request. Put a team into a platform group by listing {team: <key>} in

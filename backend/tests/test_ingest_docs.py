@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
-from igm_shared import doc_index
+from stss_shared import doc_index
 
 BACKEND = Path(__file__).resolve().parents[1]
 # A unique module name: backend/ingest_docs (the folder) would shadow "ingest_docs".

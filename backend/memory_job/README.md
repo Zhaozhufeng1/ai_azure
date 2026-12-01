@@ -13,7 +13,7 @@ and from the agents. It does two things:
                                      |
                                      v
   caj-<prefix>-memory-builder   python memory_job.py build   (id-<prefix>-memory-builder)
-    igm_shared.memory_builder.build_memories()
+    stss_shared.memory_builder.build_memories()
      |  conversation_store       memory_store          content_safety       AoaiClient
      v                           v                     v                    v
   APIM {gw}/tables          APIM {gw}/search      APIM {gw}/content-   APIM {gw}/openai
@@ -35,10 +35,10 @@ Plan: [docs/plans/conversation-history-and-memory.md](../../docs/plans/conversat
 | File | Purpose |
 | --- | --- |
 | [`memory_job.py`](memory_job.py) | The CLI: `build` and `create-index NAME ...`. |
-| [`memory_index_schema.json`](memory_index_schema.json) | The memory index template. Its `name` is empty; every index gets its own copy with only `name` set. The template's fields are the ones `igm_shared.memory_store` reads and writes. |
-| [`Dockerfile`](Dockerfile) | The job image `jobs/memory-builder`, built from `backend/`. It installs `igm_shared` and `igm_kill_switch`, runs as `nobody`, and its default command is `build`. |
+| [`memory_index_schema.json`](memory_index_schema.json) | The memory index template. Its `name` is empty; every index gets its own copy with only `name` set. The template's fields are the ones `stss_shared.memory_store` reads and writes. |
+| [`Dockerfile`](Dockerfile) | The job image `jobs/memory-builder`, built from `backend/`. It installs `stss_shared` and `stss_kill_switch`, runs as `nobody`, and its default command is `build`. |
 
-The build code itself is `igm_shared.memory_builder` (with `memory_store` and `conversation_store`).
+The build code itself is `stss_shared.memory_builder` (with `memory_store` and `conversation_store`).
 It lives in the shared library because the supervisor uses `memory_store` too: it searches memory at
 each turn and deletes it with the user's history.
 
@@ -73,7 +73,7 @@ so a retried or overlapping run does no harm.
 without `SEARCH_ENDPOINT`, exits 2 (argparse error) before any request.
 
 Azure retries a failed run once (`replica_retry_limit`), and a run times out after an hour. The run's
-result is logged to App Insights (`AppRoleName` `igm-pilot.memory-builder`) as `Memory build: {built,
+result is logged to App Insights (`AppRoleName` `stss-pilot.memory-builder`) as `Memory build: {built,
 items, failed, orphans, aborted}`.
 
 **Settings** (Terraform sets them on the job, in `infra/modules/container_apps`):
@@ -84,7 +84,7 @@ items, failed, orphans, aborted}`.
 | `SEARCH_ENDPOINT` | `<gateway>/search` (the APIM facade). |
 | `TASK_STORE_ENDPOINT`, `CONVERSATION_STORE_TABLE` | `<gateway>/tables`, `conversations` |
 | `CONTENT_SAFETY_ENDPOINT` | `<gateway>/content-safety` |
-| `APIM_BASE_URL`, `API_AUDIENCE` (`api://igm-pilot-agents`) | `/openai` through APIM. |
+| `APIM_BASE_URL`, `API_AUDIENCE` (`api://stss-pilot-agents`) | `/openai` through APIM. |
 | `AOAI_CHAT_DEPLOYMENT`, `AOAI_CHAT_FALLBACK_DEPLOYMENT`, `AOAI_EMBEDDING_DEPLOYMENT`, `AOAI_API_VERSION` | Distil (falling back to the paired model) and embed. |
 | `KILL_SWITCH_STATE_URL`, `KILL_SWITCH_TOKEN_SCOPE` | Kill switch state. No `AGENT_ROLE`: only global and model kills match the job. |
 | `APP_INSIGHTS_CONNECTION_STRING` | Telemetry. |

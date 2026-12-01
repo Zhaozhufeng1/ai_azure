@@ -29,10 +29,10 @@ from azure.ai.agents.models import (
     ListSortOrder,
     ThreadMessageOptions,
 )
-from igm_kill_switch import enforce
-from igm_shared.azure_auth import async_credential
-from igm_shared.config import get_settings
-from igm_shared.telemetry import security_event
+from stss_kill_switch import enforce
+from stss_shared.azure_auth import async_credential
+from stss_shared.config import get_settings
+from stss_shared.telemetry import security_event
 
 from . import outbound_check
 
@@ -51,7 +51,7 @@ SCHEMA: dict[str, Any] = {
     },
 }
 
-AGENT_NAME = "igm-pilot-web-search"
+AGENT_NAME = "stss-pilot-web-search"
 # Bing results per search; fixed in the agent's tool definition.
 RESULT_COUNT = 5
 INSTRUCTIONS = (

@@ -16,11 +16,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from igm_shared import conversation_store as store
-from igm_shared import labels
-from igm_shared.a2a import AgentCard, AgentSkill
-from igm_shared.agent_app import create_agent_app
-from igm_shared.content_safety import ModerationResult, ModerationSeverity
+from stss_shared import conversation_store as store
+from stss_shared import labels
+from stss_shared.a2a import AgentCard, AgentSkill
+from stss_shared.agent_app import create_agent_app
+from stss_shared.content_safety import ModerationResult, ModerationSeverity
 
 from tests.conftest import user_token
 
@@ -46,7 +46,7 @@ def _env(clean_env: None) -> Any:  # noqa: ARG001
         '{"hr": {"default": "confidential", "max": "restricted"},'
         ' "research": {"default": "general", "max": "general"}}'
     )
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
     labels.reset_cache()
@@ -235,8 +235,8 @@ class _RouteHarness:
 
     @pytest.fixture(autouse=True)
     def _deps(self) -> Any:
-        from igm_shared.auth import CallerContext, validate_token
-        from igm_shared.rate_limiter import check_rate_limit
+        from stss_shared.auth import CallerContext, validate_token
+        from stss_shared.rate_limiter import check_rate_limit
 
         self.caller = ALICE
 
@@ -254,8 +254,8 @@ class _RouteHarness:
 
         self._overrides = {validate_token: _caller, check_rate_limit: _no_limit}
         with (
-            patch("igm_shared.agent_app.moderate_text", new_callable=AsyncMock) as mod_in,
-            patch("igm_shared.task_intake.moderate_text", new_callable=AsyncMock) as mod_out,
+            patch("stss_shared.agent_app.moderate_text", new_callable=AsyncMock) as mod_in,
+            patch("stss_shared.task_intake.moderate_text", new_callable=AsyncMock) as mod_out,
         ):
             mod_in.return_value = SAFE
             mod_out.return_value = SAFE
@@ -386,7 +386,7 @@ class TestRoutes(_RouteHarness):
     def test_history_failure_does_not_fail_the_answer(self, inbox: Any) -> None:
         with (
             patch(
-                "igm_shared.task_intake.conversation_store.record_turn",
+                "stss_shared.task_intake.conversation_store.record_turn",
                 new_callable=AsyncMock,
                 side_effect=store.ConversationStoreError("down"),
             ),
@@ -406,7 +406,7 @@ class TestRoutes(_RouteHarness):
     def test_store_unavailable_is_503(self) -> None:
         with (
             patch(
-                "igm_shared.agent_app.conversation_store.list_conversations",
+                "stss_shared.agent_app.conversation_store.list_conversations",
                 new_callable=AsyncMock,
                 side_effect=store.ConversationStoreError("down"),
             ),

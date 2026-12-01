@@ -247,7 +247,7 @@ export function App() {
         <button className="sidebar-toggle" onClick={() => setShowSidebar(!showSidebar)} title="Toggle sidebar">
           ☰
         </button>
-        <h1>IGM Pilot</h1>
+        <h1>STSS Pilot</h1>
         <div className="header-actions">
           <AuthenticatedTemplate>
             {userName && (
@@ -355,7 +355,7 @@ export function App() {
           <main className="chat">
             {messages.length === 0 ? (
               <div className="welcome">
-                <h2>Welcome to IGM Pilot</h2>
+                <h2>Welcome to STSS Pilot</h2>
                 <p>
                   Ask questions about HR policies, employee documents, or research topics.
                   Your conversations are private and access-controlled.
@@ -472,7 +472,7 @@ export function App() {
         <UnauthenticatedTemplate>
           <main className="chat">
             <div className="welcome">
-              <h2>IGM Pilot</h2>
+              <h2>STSS Pilot</h2>
               <p>Please sign in with your organizational account to get started.</p>
             </div>
         </main>

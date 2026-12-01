@@ -81,7 +81,7 @@ resource "azurerm_cognitive_deployment" "chat_primary" {
 }
 
 # The eval platform's own deployment of the chat model: the LLM judge
-# (igm-eval) and Phoenix (playground, assistant, LLM evaluators). Its own
+# (stss-eval) and Phoenix (playground, assistant, LLM evaluators). Its own
 # quota, so evals never take the agents' tokens; and its own model kill.
 resource "azurerm_cognitive_deployment" "eval" {
   name                 = var.aoai_eval_deployment

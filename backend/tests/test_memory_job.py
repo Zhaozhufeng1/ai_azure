@@ -11,8 +11,8 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from igm_shared import memory_builder
-from igm_shared.config import get_settings
+from stss_shared import memory_builder
+from stss_shared.config import get_settings
 
 JOB_DIR = Path(__file__).resolve().parents[1] / "memory_job"
 _SPEC = importlib.util.spec_from_file_location("memory_job", JOB_DIR / "memory_job.py")

@@ -18,8 +18,8 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 import httpx
-from igm_shared import azure_auth
-from igm_shared.config import get_settings
+from stss_shared import azure_auth
+from stss_shared.config import get_settings
 
 STORAGE_SCOPE = "https://storage.azure.com/.default"
 CONTAINER = "hr-docs"

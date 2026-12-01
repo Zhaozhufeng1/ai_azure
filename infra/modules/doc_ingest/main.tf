@@ -244,11 +244,11 @@ resource "azapi_resource" "function_app" {
           { name = "SEARCH_INDEX_NAME", value = var.search_index_name },
           # Embeddings: /openai with the Agent app role, and the kill switch.
           { name = "APIM_BASE_URL", value = var.apim_base_url },
-          { name = "API_AUDIENCE", value = "api://igm-pilot-agents" },
+          { name = "API_AUDIENCE", value = "api://stss-pilot-agents" },
           { name = "AOAI_EMBEDDING_DEPLOYMENT", value = var.embedding_deployment },
           { name = "AOAI_API_VERSION", value = var.aoai_api_version },
           { name = "KILL_SWITCH_STATE_URL", value = var.kill_switch_state_url },
-          { name = "KILL_SWITCH_TOKEN_SCOPE", value = "api://igm-pilot-agents/.default" },
+          { name = "KILL_SWITCH_TOKEN_SCOPE", value = "api://stss-pilot-agents/.default" },
         ]
       }
     }

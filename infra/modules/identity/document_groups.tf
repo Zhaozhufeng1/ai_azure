@@ -16,7 +16,7 @@ variable "document_groups" {
     display_name = string
     description  = string
     # general | confidential | restricted: labels answers built from the
-    # group's documents (igm_shared/labels.py).
+    # group's documents (stss_shared/labels.py).
     sensitivity = optional(string, "confidential")
   }))
 }

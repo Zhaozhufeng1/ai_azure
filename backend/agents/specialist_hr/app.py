@@ -14,14 +14,14 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from igm_shared import eval_tracing
-from igm_shared.a2a import AgentCard, AgentSkill
-from igm_shared.agent_app import create_agent_app
-from igm_shared.aoai_client import AoaiClient
-from igm_shared.config import get_settings
-from igm_shared.mcp_client import McpClient
-from igm_shared.message_bus import AgentWorker, TaskMessage
-from igm_shared.telemetry import get_tracer
+from stss_shared import eval_tracing
+from stss_shared.a2a import AgentCard, AgentSkill
+from stss_shared.agent_app import create_agent_app
+from stss_shared.aoai_client import AoaiClient
+from stss_shared.config import get_settings
+from stss_shared.mcp_client import McpClient
+from stss_shared.message_bus import AgentWorker, TaskMessage
+from stss_shared.telemetry import get_tracer
 
 settings = get_settings()
 tracer = get_tracer("specialist-hr")
@@ -71,7 +71,7 @@ async def handle_message_bus_task(task: TaskMessage) -> dict:
             passages = "\n\n".join(doc.get("content", "") for doc in docs)
             # The ACL groups of the passages this answer is built from, as the
             # search tool reported them: the supervisor labels the reply with
-            # them (igm_shared.labels). A document without group_ids counts as
+            # them (stss_shared.labels). A document without group_ids counts as
             # unknown, so the reply is labelled at HR's maximum (fail closed).
             document_groups: list[str] | None = sorted(
                 {g for doc in docs for g in (doc.get("group_ids") or [])}

@@ -1,5 +1,5 @@
 <!--
-  APIM policy fragment "igm-platform-access": who may use the platform's APIs
+  APIM policy fragment "stss-platform-access": who may use the platform's APIs
   with a token for the agents app. Include it right after validate-jwt with
   output-token-variable-name="jwt" (agent.xml, governance.xml,
   governance_agents.xml).
@@ -38,7 +38,7 @@
       }
       return true;
     }">
-      <trace source="igm-platform-access" severity="information">
+      <trace source="stss-platform-access" severity="information">
         <message>@("platform_access_denied oid=" + ((Jwt)context.Variables["jwt"]).Claims.GetValueOrDefault("oid", ""))</message>
       </trace>
       <return-response>
@@ -46,7 +46,7 @@
         <set-header name="Content-Type" exists-action="override">
           <value>application/json</value>
         </set-header>
-        <set-body>{"detail": "You do not have access to the IGM assistant yet. Ask the owner of your team, or the platform team, to add you to an agent user group."}</set-body>
+        <set-body>{"detail": "You do not have access to the STSS assistant yet. Ask the owner of your team, or the platform team, to add you to an agent user group."}</set-body>
       </return-response>
     </when>
   </choose>

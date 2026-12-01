@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 
 import pytest
-from igm_kill_switch.manifest import (
+from stss_kill_switch.manifest import (
     Manifest,
     default_manifest_path,
     load_manifest,
     manifest_json_schema,
 )
-from igm_kill_switch.state import Kill, KillStateError
+from stss_kill_switch.state import Kill, KillStateError
 
 
 @pytest.fixture
@@ -25,7 +25,7 @@ def test_packaged_manifest_loads(manifest: Manifest) -> None:
 
 
 def test_schema_file_is_current() -> None:
-    """The schema file is generated: `python -m igm_kill_switch manifest --schema`."""
+    """The schema file is generated: `python -m stss_kill_switch manifest --schema`."""
     path = default_manifest_path().with_name("agent_manifest.schema.json")
     assert path.read_text(encoding="utf-8") == manifest_json_schema()
 
@@ -38,7 +38,7 @@ def test_tools_match_mcp_server(manifest: Manifest) -> None:
 
 
 def test_specialists_match_delegation_policy(manifest: Manifest) -> None:
-    from igm_shared.config import Settings
+    from stss_shared.config import Settings
 
     specialists = set(json.loads(Settings().delegation_policy))
     delegations = {
@@ -57,7 +57,7 @@ def test_general_is_a_direct_route(manifest: Manifest) -> None:
 
 
 def test_models_match_default_deployments(manifest: Manifest) -> None:
-    from igm_shared.config import Settings
+    from stss_shared.config import Settings
 
     s = Settings()
     # Plus the eval platform's deployments (Terraform aoai_eval_deployment,
@@ -83,7 +83,7 @@ def test_phoenix_model_falls_back_to_the_eval_deployment(manifest: Manifest) -> 
 
 
 def test_chat_model_falls_back_to_the_configured_fallback(manifest: Manifest) -> None:
-    from igm_shared.config import Settings
+    from stss_shared.config import Settings
 
     s = Settings()
     primary = next(m for m in manifest.models if m.model_id == s.chat_deployment)

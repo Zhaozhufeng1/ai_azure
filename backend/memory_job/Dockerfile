@@ -1,6 +1,6 @@
 # Long-term memory job (scheduled Container Apps job, caj-<prefix>-memory-builder).
 # Build context must be the backend/ directory so the shared lib is available:
-#   docker build -f memory_job/Dockerfile -t crigmpilot.azurecr.io/igm/memory-builder:latest backend/
+#   docker build -f memory_job/Dockerfile -t crstsspilot.azurecr.io/stss/memory-builder:latest backend/
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1

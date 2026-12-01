@@ -1,5 +1,5 @@
 # Build context must be the backend/ directory:
-#   docker build -f agents/specialist_hr/Dockerfile -t ca-igmpilot-hr backend/
+#   docker build -f agents/specialist_hr/Dockerfile -t ca-stsspilot-hr backend/
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 PORT=8080

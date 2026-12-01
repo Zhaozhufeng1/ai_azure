@@ -17,10 +17,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from igm_shared import conversation_store as store
-from igm_shared import feedback_store as feedback
-from igm_shared import labels
-from igm_shared.auth import CallerContext
+from stss_shared import conversation_store as store
+from stss_shared import feedback_store as feedback
+from stss_shared import labels
+from stss_shared.auth import CallerContext
 
 from tests.test_conversation_history import (  # noqa: F401  (_env: the label settings)
     ALICE,
@@ -322,7 +322,7 @@ class TestFeedbackRoutes(_RouteHarness):
         with self._client() as client:
             self._ask(client, inbox, "What is PTO?", "conv-1", self._hr_and_research)
             turn = self._turn_id(client, "conv-1")
-            with caplog.at_level("INFO", logger="igm_shared.agent_app"):
+            with caplog.at_level("INFO", logger="stss_shared.agent_app"):
                 resp = client.put(
                     f"/conversations/conv-1/turns/{turn}/feedback", json={"rating": "down"}
                 )
@@ -408,7 +408,7 @@ class TestFeedbackRoutes(_RouteHarness):
     def test_store_unavailable_is_503(self, error: Exception) -> None:
         with (
             patch(
-                "igm_shared.agent_app.feedback_store.rate_turn",
+                "stss_shared.agent_app.feedback_store.rate_turn",
                 new_callable=AsyncMock,
                 side_effect=error,
             ),

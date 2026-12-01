@@ -1,6 +1,6 @@
 # Who may read the manager HR documents (termination process, not the
-# compensation bands): group igm-pilot-people-managers.
+# compensation bands): group stss-pilot-people-managers.
 # Members: a user {id, name} or a team {team: <key of teams.yaml>}.
 members:
   - id: 75afef3b-23c8-4690-9cf9-ec013304052f
-    name: IGM Demo D (people manager)
+    name: STSS Demo D (people manager)

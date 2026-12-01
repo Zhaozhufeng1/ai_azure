@@ -15,7 +15,7 @@ Background:
 `storage_docs` tools),
 [`backend/ingest_docs/README.md`](../../backend/ingest_docs/README.md) (event-driven ingestion
 and a document's ACL),
-[`backend/shared/igm_shared/labels.py`](../../backend/shared/igm_shared/labels.py) (labels on
+[`backend/shared/stss_shared/labels.py`](../../backend/shared/stss_shared/labels.py) (labels on
 stored answers). This runbook only covers running the demo.
 
 Other demos: [kill switch](kill-switch-demo-runbook.md),
@@ -79,13 +79,13 @@ Key points to make:
 **Publishing (Act 3):**
 
 ```
-Publisher ──upload + metadata group_ids──▶ hr-docs container (stigmpilotdocs)
+Publisher ──upload + metadata group_ids──▶ hr-docs container (ststsspilotdocs)
                                               │ BlobCreated / BlobDeleted
                                               ▼
                                    Event Grid ─▶ queue doc-events
                                               │ pulled by
                                               ▼
-                              Function func-igmpilot-doc-ingest
+                              Function func-stsspilot-doc-ingest
                                 reads the blob's current text and metadata
                                 checks group_ids: object IDs or "public", else rejects
                                 embeds the text (APIM /openai)
@@ -97,14 +97,14 @@ Publisher ──upload + metadata group_ids──▶ hr-docs container (stigmpil
 **Asking (Acts 1, 2, 4):**
 
 ```
-Chatbot ──user token (api://igm-pilot-agents)──▶ Front Door ─▶ APIM /supervisor
+Chatbot ──user token (api://stss-pilot-agents)──▶ Front Door ─▶ APIM /supervisor
                                      validate-jwt; platform access gate: an agent user
                                      group or environment group in the groups claim, else 403
                                                    │
                                                    ▼
                                     Supervisor  router picks hr; DELEGATION_POLICY: the caller
                                      must be in the hr agent user group (else delegation_denied)
-                                     OBO: the user token → an MCP token (api://igm-pilot-mcp)
+                                     OBO: the user token → an MCP token (api://stss-pilot-mcp)
                                                    │ Service Bus (task carries the MCP token)
                                                    ▼
                                     HR specialist ──▶ APIM /mcp
@@ -125,7 +125,7 @@ Chatbot ──user token (api://igm-pilot-agents)──▶ Front Door ─▶ API
 | Search filter | The user's groups plus `public` become an OData filter on every query | [`ai_search.py`](../../backend/mcp_server/tools/ai_search.py) `_acl_filter` |
 | Document fetch | Fetching a document from blob storage checks the same ACL | [`storage_docs.py`](../../backend/mcp_server/tools/storage_docs.py) `_is_authorized` |
 | Trusted groups | Only the validated token's groups are used; app-only tokens are refused | [`mcp_server/app.py`](../../backend/mcp_server/app.py) `call_tool` |
-| Stored answers | An answer built from restricted documents is labelled with their groups and sensitivity, and is reused (context, memory) only for a caller who is *still* in those groups | [`labels.py`](../../backend/shared/igm_shared/labels.py) `may_receive` |
+| Stored answers | An answer built from restricted documents is labelled with their groups and sensitivity, and is reused (context, memory) only for a caller who is *still* in those groups | [`labels.py`](../../backend/shared/stss_shared/labels.py) `may_receive` |
 | Who may use HR at all | Delegation to the HR specialist needs the `hr` agent user group | `DELEGATION_POLICY` |
 | Who may publish | Storage Blob Data Contributor on `hr-docs`: operators and the deploy pipeline only | `infra/access` |
 
@@ -143,7 +143,7 @@ The sample documents ([`sample_docs/manifest.json`](../../backend/ingestion_loca
 | Who | Does |
 | --- | --- |
 | Presenter | Narrates, drives the three chatbot windows |
-| Operator (can be the presenter) | Publishes documents, changes group membership and runs the queries. Needs: `az login` as an operator (`people/operators.yaml`: Storage Blob Data Contributor on `stigmpilotdocs` and Search Index Data Contributor), rights to manage members of the document groups in Entra, and Log Analytics Reader on `log-igmpilot` |
+| Operator (can be the presenter) | Publishes documents, changes group membership and runs the queries. Needs: `az login` as an operator (`people/operators.yaml`: Storage Blob Data Contributor on `ststsspilotdocs` and Search Index Data Contributor), rights to manage members of the document groups in Entra, and Log Analytics Reader on `log-stsspilot` |
 
 Three test users, all in the `hr` agent user group (so all three can use the HR assistant). The
 accounts for dev are listed in `infra/env/dev/people/` (`agent-users/hr.yaml` and
@@ -162,9 +162,9 @@ Windows, side by side:
 3. Chatbot as **Employee**.
 4. Terminal (operator), in the repo root, with the root `.venv` activated and the
    [pre-flight](#pre-flight-t-15-min) variables set.
-5. Azure portal, Log Analytics workspace `log-igmpilot`, Logs, with two tabs: **Ingestion**
+5. Azure portal, Log Analytics workspace `log-stsspilot`, Logs, with two tabs: **Ingestion**
    and **Retrievals** (queries in [Act 5](#act-5-evidence)).
-6. (Optional) Phoenix, project `igm-agents`, Traces.
+6. (Optional) Phoenix, project `stss-agents`, Traces.
 
 Use test accounts, not anyone's real account: the demo changes group membership.
 
@@ -322,7 +322,7 @@ minute **(rehearse)**.
 
    ```bash
    az storage blob upload \
-     --account-name stigmpilotdocs --container-name hr-docs --auth-mode login \
+     --account-name ststsspilotdocs --container-name hr-docs --auth-mode login \
      --name policies/manager-onboarding.md --file manager-onboarding.md \
      --metadata group_ids=$MANAGERS,$HR_ADMINS \
        document_id=hr-mgr-onboarding-001 title=New%20Manager%20Onboarding%20Checklist
@@ -349,7 +349,7 @@ follows.
 
    ```bash
    az storage blob upload \
-     --account-name stigmpilotdocs --container-name hr-docs --auth-mode login \
+     --account-name ststsspilotdocs --container-name hr-docs --auth-mode login \
      --name policies/manager-onboarding.md --file manager-onboarding.md --overwrite \
      --metadata group_ids=public \
        document_id=hr-mgr-onboarding-001 title=New%20Manager%20Onboarding%20Checklist
@@ -371,7 +371,7 @@ mistake". It is taken out of the index, for everyone.
 
    ```bash
    az storage blob upload \
-     --account-name stigmpilotdocs --container-name hr-docs --auth-mode login \
+     --account-name ststsspilotdocs --container-name hr-docs --auth-mode login \
      --name policies/manager-onboarding.md --file manager-onboarding.md --overwrite \
      --metadata group_ids=people-managers \
        document_id=hr-mgr-onboarding-001 title=New%20Manager%20Onboarding%20Checklist
@@ -394,7 +394,7 @@ removes the earlier version it had indexed. The same happens with no `group_ids`
 
    ```bash
    az storage blob delete \
-     --account-name stigmpilotdocs --container-name hr-docs --auth-mode login \
+     --account-name ststsspilotdocs --container-name hr-docs --auth-mode login \
      --name policies/manager-onboarding.md
    ```
 
@@ -413,7 +413,7 @@ the deploy pipeline. None of the three demo users can upload.
 1. Operator: add the **Employee** to `people-managers`:
 
    ```bash
-   az ad group member add --group igm-pilot-people-managers --member-id <Employee oid>
+   az ad group member add --group stss-pilot-people-managers --member-id <Employee oid>
    ```
 
    (In production this goes through `infra/env/dev/people/documents/people-managers.yaml` in a
@@ -467,7 +467,7 @@ different `Groups` and `Results`. Map the group IDs with the pre-flight values.
 Then:
 - **Per turn:** the turn's audit envelope (`ToolCalls`: tool, success, `resultCount`), see the
   [audit envelope runbook](audit-envelope-demo-runbook.md). It appears 15–25 minutes after the
-  turn; use `IgmTurnTimeline("<turn id>")` for a live turn.
+  turn; use `StssTurnTimeline("<turn id>")` for a live turn.
 - **Who changed a document:** the docs account's blob logs record the operator who uploaded or
   deleted it, if its diagnostic settings send them to the workspace **(rehearse)**.
 - **Phoenix (optional):** open the Employee's salary turn. The `ai_search` TOOL span shows what
@@ -485,7 +485,7 @@ reused for them either.
 2. Operator: remove the HR admin from `hr-admins`:
 
    ```bash
-   az ad group member remove --group igm-pilot-hr-admins --member-id <HR admin oid>
+   az ad group member remove --group stss-pilot-hr-admins --member-id <HR admin oid>
    ```
 
 3. HR admin: sign out and in, reopen that conversation, and ask a follow-up:
@@ -505,7 +505,7 @@ conversation, and history is purged after 90 days.
 ```bash
 # The Act 3 document, if a step was skipped (no error if it is already gone).
 az storage blob delete-batch \
-  --account-name stigmpilotdocs --source hr-docs --auth-mode login \
+  --account-name ststsspilotdocs --source hr-docs --auth-mode login \
   --pattern 'policies/manager-onboarding.md'
 
 # Membership back to the people files on main (authoritative: removes the Employee
@@ -545,10 +545,10 @@ there a few minutes after the blob is gone, the delete event was missed: upload 
 | HR admin gets no bands | Not in `hr-admins` in the token (signed in before the membership change), or the index is empty | Sign out and in; `make ingest_local` |
 | Employee gets the termination steps in Act 1 | Still in `people-managers` from a rehearsal | `make access-apply` (baseline), sign out and in |
 | HR questions get no HR answer for one user; a `delegation_denied` security event is logged | User not in the `hr` agent user group | Add `- id: <object ID>` / `name: <display name>` to `infra/env/dev/people/agent-users/hr.yaml`, open a pull request, merge, then `make access-plan && make access-apply` |
-| No `Document …` line 2 minutes after an upload | Function cold or not deployed, or the event was not delivered | Function `func-igmpilot-doc-ingest` running? Messages waiting in queue `doc-events` (`stigmpilotfunc`)? Event Grid dead letters: `terraform -chdir=infra output doc_ingest_deadletter_url` |
+| No `Document …` line 2 minutes after an upload | Function cold or not deployed, or the event was not delivered | Function `func-stsspilot-doc-ingest` running? Messages waiting in queue `doc-events` (`ststsspilotfunc`)? Event Grid dead letters: `terraform -chdir=infra output doc_ingest_deadletter_url` |
 | `Document …` line, but the answer has not changed | Answer drawn from the conversation's context, or the specialist still warming up | Ask in a **new** conversation |
-| Upload fails with 403 | The operator account lacks Storage Blob Data Contributor on `stigmpilotdocs` | Add it to `infra/env/dev/people/operators.yaml`, open a pull request, merge, then `make access-plan && make access-apply` |
+| Upload fails with 403 | The operator account lacks Storage Blob Data Contributor on `ststsspilotdocs` | Add it to `infra/env/dev/people/operators.yaml`, open a pull request, merge, then `make access-plan && make access-apply` |
 | `show_index` fails with 403 | No Search Index Data Contributor (operators have it) | As above |
 | Every answer is slow or fails | MCP server scaled to zero, or a kill is engaged | Warm up (pre-flight); `make kill-switch-status` |
-| A window shows "You do not have access to the IGM assistant yet …" (403) | The user is in no agent user group (APIM's platform access gate) | Add them to `infra/env/dev/people/agent-users/hr.yaml`, pull request, `make access-plan && make access-apply`, sign in again |
+| A window shows "You do not have access to the STSS assistant yet …" (403) | The user is in no agent user group (APIM's platform access gate) | Add them to `infra/env/dev/people/agent-users/hr.yaml`, pull request, `make access-plan && make access-apply`, sign in again |
 | An Act 5 query returns nothing | Not yet ingested (1–3 minutes), or a different time range | Wait and re-run; widen `ago(…)` |

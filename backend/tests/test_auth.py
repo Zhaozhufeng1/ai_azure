@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi import HTTPException, Request
-from igm_shared.auth import (
+from stss_shared.auth import (
     CallerContext,
     CallerDep,
     TokenValidationError,
@@ -67,7 +67,7 @@ class TestValidateTokenLocalMode:
 
     @pytest.fixture(autouse=True)
     def _clear_tenant(self, clean_env: None) -> None:  # noqa: ARG002
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
 
@@ -138,7 +138,7 @@ class TestValidateTokenWithTenant:
         os.environ["AZURE_TENANT_ID"] = "test-tenant"
         os.environ["AZURE_CLIENT_ID"] = "test-client"
         # Clear the cached settings
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
 
@@ -177,7 +177,7 @@ class TestValidateTokenWithTenant:
                 "headers": [(b"authorization", f"Bearer {token}".encode())],
             }
         )
-        with patch("igm_shared.auth._get_jwks", side_effect=Exception("JWKS fetch failed")):
+        with patch("stss_shared.auth._get_jwks", side_effect=Exception("JWKS fetch failed")):
             with pytest.raises(HTTPException) as exc:
                 await validate_token(request)
             assert exc.value.status_code == 401
@@ -191,9 +191,9 @@ class TestVerifyTokenAudience:
         import os
 
         os.environ["AZURE_TENANT_ID"] = "test-tenant"
-        os.environ["API_AUDIENCE"] = "api://igm-pilot-agents"
+        os.environ["API_AUDIENCE"] = "api://stss-pilot-agents"
         os.environ["API_CLIENT_ID"] = "agents-client-id"
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         get_settings.cache_clear()
 
@@ -202,13 +202,13 @@ class TestVerifyTokenAudience:
 
         token = jose_jwt.encode({"sub": "u"}, "k", headers={"kid": "kid-1"})
         with (
-            patch("igm_shared.auth._get_jwks", return_value={"keys": [{"kid": "kid-1"}]}),
-            patch("igm_shared.auth.jwt.decode", return_value=claims),
+            patch("stss_shared.auth._get_jwks", return_value={"keys": [{"kid": "kid-1"}]}),
+            patch("stss_shared.auth.jwt.decode", return_value=claims),
         ):
             return await verify_token(token)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("aud", ["api://igm-pilot-agents", "agents-client-id"])
+    @pytest.mark.parametrize("aud", ["api://stss-pilot-agents", "agents-client-id"])
     async def test_accepts_uri_and_client_id(self, aud: str) -> None:
         ctx = await self._verify({"aud": aud, "oid": "o", "groups": ["g"]})
         assert ctx.oid == "o"
@@ -217,7 +217,7 @@ class TestVerifyTokenAudience:
     @pytest.mark.asyncio
     async def test_rejects_other_audience(self) -> None:
         with pytest.raises(TokenValidationError, match="audience"):
-            await self._verify({"aud": "api://igm-pilot-mcp", "oid": "o"})
+            await self._verify({"aud": "api://stss-pilot-mcp", "oid": "o"})
 
     @pytest.mark.asyncio
     async def test_flags_groups_overage(self) -> None:

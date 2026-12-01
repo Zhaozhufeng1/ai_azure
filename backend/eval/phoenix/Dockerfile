@@ -1,6 +1,6 @@
 # Arize Phoenix for the eval platform (ca-<prefix>-phoenix, infra/modules/phoenix).
 # Built from its own folder:
-#   docker build -t crigmpilot.azurecr.io/eval/phoenix:latest backend/eval/phoenix/
+#   docker build -t crstsspilot.azurecr.io/eval/phoenix:latest backend/eval/phoenix/
 # The same image runs the Entra assertion sidecar (entra_assertion.py) and the
 # edge app in front of Phoenix (edge/, nginx).
 FROM python:3.12-slim

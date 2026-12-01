@@ -1,1 +1,1 @@
-"""IGM MCP server package."""
+"""STSS MCP server package."""

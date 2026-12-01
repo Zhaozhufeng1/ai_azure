@@ -1,4 +1,4 @@
-"""The documents index definition (igm_shared.doc_index): the one contract
+"""The documents index definition (stss_shared.doc_index): the one contract
 between the two document ingestion paths, backend/ingestion_local and
 backend/ingest_docs."""
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from igm_shared import doc_index
+from stss_shared import doc_index
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -37,14 +37,14 @@ class TestDefinition:
         a["fields"].append({"name": "extra"})
         assert a["fields"] != b["fields"]  # nothing shared
 
-    def test_packaged_with_igm_shared(self) -> None:
-        # The Function's package installs igm_shared without the source tree.
+    def test_packaged_with_stss_shared(self) -> None:
+        # The Function's package installs stss_shared without the source tree.
         project = tomllib.loads((BACKEND / "shared" / "pyproject.toml").read_text())
-        assert "data/*.json" in project["tool"]["setuptools"]["package-data"]["igm_shared"]
+        assert "data/*.json" in project["tool"]["setuptools"]["package-data"]["stss_shared"]
 
     def test_one_copy_only(self) -> None:
         copies = [p for p in BACKEND.rglob("doc_index_schema.json") if "build" not in p.parts]
-        assert copies == [BACKEND / "shared" / "igm_shared" / "data" / "doc_index_schema.json"]
+        assert copies == [BACKEND / "shared" / "stss_shared" / "data" / "doc_index_schema.json"]
 
 
 class TestIndexName:

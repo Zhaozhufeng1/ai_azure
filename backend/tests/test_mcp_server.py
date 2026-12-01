@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from igm_shared.content_safety import ModerationResult, ModerationSeverity
+from stss_shared.content_safety import ModerationResult, ModerationSeverity
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +26,7 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     os.environ["SEARCH_ENDPOINT"] = "https://srch-test.search.windows.net"
     os.environ["KEY_VAULT_URL"] = "https://kv-test.vault.azure.net/"
     os.environ["STORAGE_DOCS_ENDPOINT"] = "https://sttest.blob.core.windows.net/"
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
@@ -34,7 +34,7 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
 @pytest.fixture(autouse=True)
 def _mi_token():
     """The tools authenticate with the MCP managed identity: fake its token."""
-    with patch("igm_shared.azure_auth.azure_token", AsyncMock(return_value="mi-token")) as tok:
+    with patch("stss_shared.azure_auth.azure_token", AsyncMock(return_value="mi-token")) as tok:
         yield tok
 
 
@@ -85,8 +85,8 @@ class TestMcpServerCallTool:
         Uses unittest.mock.patch for moderate_text (called directly in the
         handler body, not through Depends()).
         """
-        from igm_shared.auth import CallerContext, validate_user_token
-        from igm_shared.rate_limiter import check_rate_limit
+        from stss_shared.auth import CallerContext, validate_user_token
+        from stss_shared.rate_limiter import check_rate_limit
 
         self._caller_context = CallerContext(
             subject="test-user",
@@ -337,7 +337,7 @@ class TestKeyVaultSecretPolicy:
     async def _run(self, arguments: dict, groups: list[str], policy: str | None = None) -> tuple:
         import os
 
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
         from mcp_server.tools import key_vault
 
         os.environ["KEY_VAULT_SECRET_POLICY"] = policy if policy is not None else self.POLICY
@@ -394,7 +394,7 @@ class TestKeyVaultSecretPolicy:
         """A policy secret that is missing (or not granted to MCP) is not listed."""
         import os
 
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
         from mcp_server.tools import key_vault
 
         os.environ["KEY_VAULT_SECRET_POLICY"] = self.POLICY
@@ -414,7 +414,7 @@ class TestKeyVaultSecretPolicy:
     async def test_forbidden_secret_reads_as_not_found(self) -> None:
         import os
 
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
         from mcp_server.tools import key_vault
 
         os.environ["KEY_VAULT_SECRET_POLICY"] = self.POLICY
@@ -617,7 +617,7 @@ class TestWebSearchTool:
 
     @pytest.fixture(autouse=True)
     def _configure(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
         from mcp_server.tools import web_search
 
         monkeypatch.setenv(
@@ -635,7 +635,7 @@ class TestWebSearchTool:
         self, agent_id: str, model: str = "gpt-4.1-mini", connection: str | None = None
     ) -> MagicMock:
         agent = MagicMock(id=agent_id, model=model)
-        agent.name = "igm-pilot-web-search"
+        agent.name = "stss-pilot-web-search"
         agent.as_dict.return_value = {
             "tools": [{"bing_grounding": {"connection_id": connection or self.CONNECTION}}]
         }
@@ -718,7 +718,7 @@ class TestWebSearchTool:
 
     @pytest.mark.asyncio
     async def test_not_configured(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
         from mcp_server.tools import web_search
 
         monkeypatch.setenv("BING_CONNECTION_ID", "")

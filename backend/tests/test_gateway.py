@@ -16,10 +16,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from igm_shared.a2a import AgentCard
-from igm_shared.agent_app import create_agent_app
-from igm_shared.auth import TokenValidationError, verify_gateway_token
-from igm_shared.content_safety import ModerationResult
+from stss_shared.a2a import AgentCard
+from stss_shared.agent_app import create_agent_app
+from stss_shared.auth import TokenValidationError, verify_gateway_token
+from stss_shared.content_safety import ModerationResult
 from jose import jwt
 
 CARD = AgentCard(name="supervisor", description="test", url="/", skills=[])
@@ -41,7 +41,7 @@ def _env(clean_env: None) -> None:  # noqa: ARG001
 
 
 def _clear_settings() -> None:
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
@@ -75,7 +75,7 @@ class TestAgentAppGatewayEnforcement:
     @pytest.fixture(autouse=True)
     def _approve_content(self, inbox: object) -> None:  # noqa: ARG002
         patcher = patch(
-            "igm_shared.agent_app.moderate_text",
+            "stss_shared.agent_app.moderate_text",
             AsyncMock(return_value=ModerationResult(approved=True)),
         )
         patcher.start()
@@ -165,11 +165,11 @@ class TestCallerIdentityFromToken:
         body = {**TASK, "caller_oid": "forged", "caller_groups": ["Executives"]}
         with (
             patch(
-                "igm_shared.agent_app.moderate_text",
+                "stss_shared.agent_app.moderate_text",
                 AsyncMock(return_value=ModerationResult(approved=True)),
             ),
             patch(
-                "igm_shared.task_intake.moderate_text",
+                "stss_shared.task_intake.moderate_text",
                 AsyncMock(return_value=ModerationResult(approved=True)),
             ),
         ):

@@ -10,11 +10,11 @@ import os
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import igm_shared.obo as obo
+import stss_shared.obo as obo
 import pytest
-from igm_shared.obo import OboError, exchange_token, get_obo_scope_for_agent
+from stss_shared.obo import OboError, exchange_token, get_obo_scope_for_agent
 
-MCP_SCOPE = "api://igm-pilot-mcp/tool_access"
+MCP_SCOPE = "api://stss-pilot-mcp/tool_access"
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +27,7 @@ def _env(clean_env: None) -> None:  # noqa: ARG001
 
 
 def _clear_settings() -> None:
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 

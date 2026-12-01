@@ -84,7 +84,7 @@ resource "azapi_resource" "project" {
 
   body = {
     properties = {
-      displayName = "IGM pilot web search"
+      displayName = "STSS pilot web search"
       description = "Hosts the web search agent (Grounding with Bing Search) used by the MCP web_search tool."
     }
   }

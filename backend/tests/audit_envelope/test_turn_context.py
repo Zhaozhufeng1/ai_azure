@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from igm_shared.turn_context import (
+from stss_shared.turn_context import (
     TurnLogFilter,
     TurnSpanProcessor,
     attached,
@@ -99,7 +99,7 @@ class TestLogs:
         assert not hasattr(record, "trace_id")
 
     def test_console_format_defaults_missing_ids(self) -> None:
-        from igm_shared.telemetry import _CONSOLE_DEFAULTS, _CONSOLE_FORMAT
+        from stss_shared.telemetry import _CONSOLE_DEFAULTS, _CONSOLE_FORMAT
 
         formatter = logging.Formatter(_CONSOLE_FORMAT, defaults=_CONSOLE_DEFAULTS)
         assert formatter.format(self._record()) == "INFO t [turn=- trace=-]: msg"
@@ -110,7 +110,7 @@ class TestStartTurn:
         return [r for r in caplog.records if getattr(r, "event_category", "") == "turn"]
 
     def test_logs_start_and_completion(self, caplog: pytest.LogCaptureFixture) -> None:
-        caplog.set_level(logging.INFO, logger="igm.turn")
+        caplog.set_level(logging.INFO, logger="stss.turn")
         with start_turn("conv-1", "turn-1", agent="supervisor", caller_oid="oid-1") as turn:
             assert current_turn() == ("conv-1", "turn-1")
             turn.outcome = "censored_output"
@@ -128,13 +128,13 @@ class TestStartTurn:
             assert len(turn.turn_id) == 36
 
     def test_exception_marks_the_turn_failed(self, caplog: pytest.LogCaptureFixture) -> None:
-        caplog.set_level(logging.INFO, logger="igm.turn")
+        caplog.set_level(logging.INFO, logger="stss.turn")
         with pytest.raises(RuntimeError), start_turn("c", "t"):
             raise RuntimeError("boom")
         assert self._turn_records(caplog)[-1].outcome == "error"
 
     def test_joins_an_existing_turn_without_records(self, caplog: pytest.LogCaptureFixture) -> None:
-        caplog.set_level(logging.INFO, logger="igm.turn")
+        caplog.set_level(logging.INFO, logger="stss.turn")
         with bind_turn("conv-1", "turn-1"), start_turn("other", "other") as turn:
             assert (turn.conversation_id, turn.turn_id, turn.entry) == ("conv-1", "turn-1", False)
         assert self._turn_records(caplog) == []
@@ -149,11 +149,11 @@ class TestAgentAppTurns:
 
     @pytest.fixture
     def client(self, agent_env: None, inbox: object) -> TestClient:  # noqa: ARG002
-        from igm_shared.a2a import AgentCard
-        from igm_shared.agent_app import create_agent_app
-        from igm_shared.auth import CallerContext, validate_token
-        from igm_shared.content_safety import ModerationResult, ModerationSeverity
-        from igm_shared.rate_limiter import check_rate_limit
+        from stss_shared.a2a import AgentCard
+        from stss_shared.agent_app import create_agent_app
+        from stss_shared.auth import CallerContext, validate_token
+        from stss_shared.content_safety import ModerationResult, ModerationSeverity
+        from stss_shared.rate_limiter import check_rate_limit
 
         from tests.conftest import user_token
 
@@ -177,8 +177,8 @@ class TestAgentAppTurns:
             approved=True, severity=ModerationSeverity.SAFE, reason="", categories=[]
         )
         with (
-            patch("igm_shared.agent_app.moderate_text", new_callable=AsyncMock) as moderate,
-            patch("igm_shared.task_intake.moderate_text", new_callable=AsyncMock) as out,
+            patch("stss_shared.agent_app.moderate_text", new_callable=AsyncMock) as moderate,
+            patch("stss_shared.task_intake.moderate_text", new_callable=AsyncMock) as out,
         ):
             moderate.return_value = self.moderation
             out.return_value = self.moderation
@@ -222,7 +222,7 @@ class TestAgentAppTurns:
     def test_worker_completes_the_turn(
         self, client: TestClient, caplog: pytest.LogCaptureFixture
     ) -> None:
-        caplog.set_level(logging.INFO, logger="igm.turn")
+        caplog.set_level(logging.INFO, logger="stss.turn")
         resp = self._post(client, **{"X-Turn-Id": "turn-4", "X-Conversation-Id": "conv-4"})
         # Accepted, not finished: no turn_completed yet.
         assert [r.turn_id for r in self._turn_records(caplog, "turn_started")] == ["turn-4"]
@@ -240,7 +240,7 @@ class TestAgentAppTurns:
     def test_worker_failure_is_an_error_turn(
         self, client: TestClient, caplog: pytest.LogCaptureFixture
     ) -> None:
-        caplog.set_level(logging.INFO, logger="igm.turn")
+        caplog.set_level(logging.INFO, logger="stss.turn")
         self.error = RuntimeError("boom")
         self._post(client, **{"X-Turn-Id": "turn-5"})
         self._drain()
@@ -250,9 +250,9 @@ class TestAgentAppTurns:
     def test_blocked_input_is_the_outcome(
         self, client: TestClient, caplog: pytest.LogCaptureFixture
     ) -> None:
-        from igm_shared.content_safety import ModerationResult, ModerationSeverity
+        from stss_shared.content_safety import ModerationResult, ModerationSeverity
 
-        caplog.set_level(logging.INFO, logger="igm.turn")
+        caplog.set_level(logging.INFO, logger="stss.turn")
         self.moderate.return_value = ModerationResult(
             approved=False, severity=ModerationSeverity.HIGH, reason="no", categories=["Hate"]
         )
@@ -268,11 +268,11 @@ class TestAgentAppTurns:
     def test_queue_failure_carries_the_turn_id(
         self, client: TestClient, caplog: pytest.LogCaptureFixture
     ) -> None:
-        from igm_shared.task_intake import IntakeError
+        from stss_shared.task_intake import IntakeError
 
-        caplog.set_level(logging.INFO, logger="igm.turn")
+        caplog.set_level(logging.INFO, logger="stss.turn")
         with patch(
-            "igm_shared.agent_app.submit_task", AsyncMock(side_effect=IntakeError("bus down"))
+            "stss_shared.agent_app.submit_task", AsyncMock(side_effect=IntakeError("bus down"))
         ):
             resp = self._post(client, **{"X-Turn-Id": "turn-3"})
         assert resp.status_code == 503

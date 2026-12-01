@@ -26,7 +26,7 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     os.environ["AOAI_CHAT_DEPLOYMENT"] = "gpt-4o"
     os.environ["AOAI_API_VERSION"] = "2024-06-01"
     os.environ["MCP_SERVER_URL"] = "http://test-mcp:8200"
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
@@ -66,7 +66,7 @@ class TestSpecialistResearchA2ATasks:
 
     @staticmethod
     def _task(prompt: str) -> object:
-        from igm_shared.message_bus import TaskMessage
+        from stss_shared.message_bus import TaskMessage
 
         task = TaskMessage(
             task_id="task-1",

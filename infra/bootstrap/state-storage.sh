@@ -7,8 +7,8 @@
 # destroy would delete it).
 #
 # Creates, idempotently:
-#   - resource group           (default rg-igm-tfstate)
-#   - storage account          (default stigmtfstate): no shared keys (Entra
+#   - resource group           (default rg-stss-tfstate)
+#   - storage account          (default ststsstfstate): no shared keys (Entra
 #                              auth only), no public blobs, TLS 1.2, ZRS
 #   - container                (default tfstate), via the control plane
 #   - blob versioning, 30-day soft delete for blobs and containers
@@ -19,7 +19,7 @@
 #
 # Usage:
 #   bash infra/bootstrap/state-storage.sh
-#   STATE_ACCOUNT=stigmtfstateprd STATE_RG=rg-igm-tfstate-prd \
+#   STATE_ACCOUNT=ststsstfstateprd STATE_RG=rg-stss-tfstate-prd \
 #     bash infra/bootstrap/state-storage.sh        # prod: its own account
 #
 # Environment (all optional):
@@ -29,13 +29,13 @@
 #   STATE_LOG_WORKSPACE_ID  Log Analytics workspace resource ID for the logs
 set -euo pipefail
 
-RG="${STATE_RG:-rg-igm-tfstate}"
-ACCOUNT="${STATE_ACCOUNT:-stigmtfstate}"
+RG="${STATE_RG:-rg-stss-tfstate}"
+ACCOUNT="${STATE_ACCOUNT:-ststsstfstate}"
 CONTAINER="${STATE_CONTAINER:-tfstate}"
 LOCATION="${STATE_LOCATION:-eastus}"
 PRINCIPALS="${STATE_PRINCIPALS:-$(az ad signed-in-user show --query id -o tsv)}"
 WORKSPACE_ID="${STATE_LOG_WORKSPACE_ID:-}"
-TAGS=(project=igm-pilot1 purpose=terraform-state owner=zach.zhao)
+TAGS=(project=stss-pilot1 purpose=terraform-state owner=zach.zhao)
 
 echo "Resource group ${RG} (${LOCATION})"
 az group create --name "$RG" --location "$LOCATION" --tags "${TAGS[@]}" --output none

@@ -10,7 +10,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from igm_shared.mcp_client import McpClient
+from stss_shared.mcp_client import McpClient
 
 
 class TestMcpClientListTools:
@@ -189,7 +189,7 @@ class TestMcpClientObo:
 
         with (
             patch(
-                "igm_shared.mcp_client.exchange_token", AsyncMock(return_value="mcp-token")
+                "stss_shared.mcp_client.exchange_token", AsyncMock(return_value="mcp-token")
             ) as exchange,
             patch("httpx.AsyncClient") as mock_client,
         ):
@@ -200,16 +200,16 @@ class TestMcpClientObo:
             client = McpClient("http://mcp", bearer_token="user-token", target_agent="mcp")
             await client.list_tools()
 
-        exchange.assert_called_once_with("user-token", "api://igm-pilot-mcp/tool_access")
+        exchange.assert_called_once_with("user-token", "api://stss-pilot-mcp/tool_access")
         assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer mcp-token"
 
     @pytest.mark.asyncio
     async def test_failed_exchange_does_not_forward_user_token(self) -> None:
-        from igm_shared.obo import OboError
+        from stss_shared.obo import OboError
 
         with (
             patch(
-                "igm_shared.mcp_client.exchange_token",
+                "stss_shared.mcp_client.exchange_token",
                 AsyncMock(side_effect=OboError("exchange failed")),
             ),
             patch("httpx.AsyncClient") as mock_client,

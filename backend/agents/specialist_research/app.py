@@ -11,15 +11,15 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from igm_shared import eval_tracing
-from igm_shared.a2a import AgentCard, AgentSkill
-from igm_shared.agent_app import create_agent_app
-from igm_shared.aoai_client import AoaiClient
-from igm_shared.clock import today_line
-from igm_shared.config import get_settings
-from igm_shared.mcp_client import McpClient
-from igm_shared.message_bus import AgentWorker, TaskMessage
-from igm_shared.telemetry import get_tracer
+from stss_shared import eval_tracing
+from stss_shared.a2a import AgentCard, AgentSkill
+from stss_shared.agent_app import create_agent_app
+from stss_shared.aoai_client import AoaiClient
+from stss_shared.clock import today_line
+from stss_shared.config import get_settings
+from stss_shared.mcp_client import McpClient
+from stss_shared.message_bus import AgentWorker, TaskMessage
+from stss_shared.telemetry import get_tracer
 
 settings = get_settings()
 tracer = get_tracer("specialist-research")

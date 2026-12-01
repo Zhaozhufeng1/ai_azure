@@ -1,8 +1,8 @@
 # Who may read every HR document, including the restricted ones (compensation
-# bands, termination process): group igm-pilot-hr-admins.
+# bands, termination process): group stss-pilot-hr-admins.
 # Members: a user {id, name} or a team {team: <key of teams.yaml>}.
 members:
   - id: 62f38d47-8715-47fa-8177-ecbf919d32b0
     name: Zach Zhao
   - id: a21e33f6-e872-4dbd-91d0-f96350a5d1a2
-    name: IGM Demo A (HR admin)
+    name: STSS Demo A (HR admin)

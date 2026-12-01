@@ -2,13 +2,13 @@
 #
 # Terraform reads this file (infra/main.tf, local.registry) and builds from it:
 #   - the container apps and their managed identities (supervisor, specialists)
-#   - AGENT_LABEL_POLICY (labels below; igm_shared/labels.py)
+#   - AGENT_LABEL_POLICY (labels below; stss_shared/labels.py)
 #   - one Entra user group per specialist (user_group below) and, from their
 #     IDs, DELEGATION_POLICY
 #   - one Service Bus subscription per specialist (target = '<name>')
 #   - the container apps whose metrics the audit envelope reads
 #   - AGENT_REGISTRY, the runtime view the supervisor routes with
-#     (igm_shared/registry.py); each agent's card at
+#     (stss_shared/registry.py); each agent's card at
 #     /.well-known/agent-card.json takes its description and owner from it
 #   - GET /governance/agents: the registry with live kill switch status
 #     (modules/kill_switch)
@@ -71,11 +71,11 @@
 
 supervisor:
   kind: supervisor
-  display_name: IGM assistant
+  display_name: STSS assistant
   description: >-
     Routes each question to the specialists, combines their answers, and
     answers simple general questions itself.
-  owner: IGM pilot team
+  owner: STSS pilot team
   # Its own answers to simple general questions: general only.
   label_as: general
   calls: [openai, mcp, content_safety]
@@ -90,7 +90,7 @@ hr:
   kind: specialist
   display_name: HR assistant
   description: Answers HR policy, benefits and employee document questions from the HR documents.
-  owner: IGM pilot team
+  owner: STSS pilot team
   labels:
     default: confidential
     max: restricted
@@ -102,14 +102,14 @@ hr:
   calls: [openai]
   route: internal company, HR policy, benefits or employee document questions.
   user_group:
-    display_name: igm-pilot-hr-agent-users
+    display_name: stss-pilot-hr-agent-users
     description: May use the HR specialist agent (HR policy questions). Which HR documents they see is decided by the document groups.
 
 research:
   kind: specialist
   display_name: research assistant
   description: Researches complex or current questions on the public web (Bing) and cites its sources.
-  owner: IGM pilot team
+  owner: STSS pilot team
   labels:
     default: general
     max: general
@@ -125,11 +125,11 @@ research:
     needs sources from the web.
   route_fallback: true
   user_group:
-    display_name: igm-pilot-research-agent-users
+    display_name: stss-pilot-research-agent-users
     description: May use the research specialist agent (public web research).
 
 mcp:
   kind: tool
   display_name: MCP tool server
   description: The tools the specialists call (document search, web search, Key Vault, document storage), with the caller's identity.
-  owner: IGM pilot team
+  owner: STSS pilot team

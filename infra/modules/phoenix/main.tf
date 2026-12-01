@@ -21,10 +21,10 @@
 #     assistant and LLM evaluators on Azure OpenAI through APIM /openai, as
 #     the app's managed identity (no key; APIM accepts it for the eval
 #     deployment only). The assistant's web, shell and GitHub tools stay off.
-#   - Workbook "IGM agent evals": eval scores over releases, online eval
+#   - Workbook "STSS agent evals": eval scores over releases, online eval
 #     scores and user feedback, for stakeholders (Reader on the workspace).
 #
-# The agents export to it (igm_shared/eval_tracing.py) with a Phoenix system
+# The agents export to it (stss_shared/eval_tracing.py) with a Phoenix system
 # API key held as a Container App secret; Terraform creates that secret as a
 # placeholder and `make phoenix-ingest-key` sets the real key (Phoenix mints
 # keys itself, so Terraform cannot).
@@ -56,7 +56,7 @@ variable "entra_owner_ids" { type = list(string) }
 variable "image" {
   description = "Phoenix image (backend/eval/phoenix; build and push before the first apply)."
   type        = string
-  default     = "crigmpilot.azurecr.io/eval/phoenix:latest"
+  default     = "crstsspilot.azurecr.io/eval/phoenix:latest"
 }
 
 # Front Door (modules/waf): Phoenix gets its own endpoint in the profile. The
@@ -169,7 +169,7 @@ resource "azurerm_role_assignment" "phoenix_pull" {
 
 resource "azuread_application_registration" "phoenix" {
   display_name     = "${var.name_prefix}-phoenix"
-  description      = "IGM agent eval platform (Arize Phoenix) sign-in"
+  description      = "STSS agent eval platform (Arize Phoenix) sign-in"
   sign_in_audience = "AzureADMyOrg"
 }
 
@@ -761,7 +761,7 @@ resource "azurerm_monitor_metric_alert" "postgres_storage" {
 
 # --- Stakeholder workbook ---
 # Reads the eval runner's summaries (AppTraces event_category "eval", see
-# backend/eval/igm_eval/summary.py) and the chatbot's ratings
+# backend/eval/stss_eval/summary.py) and the chatbot's ratings
 # (event_category "feedback"): scores and counts, never prompts or answers.
 
 locals {
@@ -810,10 +810,10 @@ locals {
 
 resource "azurerm_application_insights_workbook" "evals" {
   # Stable GUID: uuid() would replace the workbook on every apply.
-  name                = uuidv5("url", "https://igm-pilot/${var.name_prefix}/workbook/evals")
+  name                = uuidv5("url", "https://stss-pilot/${var.name_prefix}/workbook/evals")
   resource_group_name = var.resource_group_name
   location            = var.location
-  display_name        = "IGM agent evals"
+  display_name        = "STSS agent evals"
   source_id           = lower(var.log_analytics_id)
   data_json = jsonencode({
     version = "Notebook/1.0"
@@ -821,7 +821,7 @@ resource "azurerm_application_insights_workbook" "evals" {
       [{
         type    = 1
         name    = "header"
-        content = { json = "## IGM agent evals\nRelease experiment scores, online eval scores on production turns, and user ratings. Traces, examples and explanations: [Phoenix](${local.public_url})." }
+        content = { json = "## STSS agent evals\nRelease experiment scores, online eval scores on production turns, and user ratings. Traces, examples and explanations: [Phoenix](${local.public_url})." }
       }],
       [for i, p in local.workbook_panels : {
         type = 3

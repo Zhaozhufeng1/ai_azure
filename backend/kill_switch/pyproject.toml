@@ -3,12 +3,12 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "igm-kill-switch"
+name = "stss-kill-switch"
 version = "0.1.0"
-description = "Agent / Route / Model / Global kill switch for the IGM Pilot (Mode 1)."
+description = "Agent / Route / Model / Global kill switch for the STSS Pilot (Mode 1)."
 requires-python = ">=3.11"
-# Installed next to igm-shared (which supplies telemetry and these packages);
-# igm-shared itself is not on an index, so it is not listed.
+# Installed next to stss-shared (which supplies telemetry and these packages);
+# stss-shared itself is not on an index, so it is not listed.
 dependencies = [
   "fastapi>=0.111",
   "httpx>=0.27",
@@ -17,10 +17,10 @@ dependencies = [
 ]
 
 [project.scripts]
-igm-kill-switch = "igm_kill_switch.cli:main"
+stss-kill-switch = "stss_kill_switch.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["igm_kill_switch*"]
+include = ["stss_kill_switch*"]
 
 [tool.setuptools.package-data]
-igm_kill_switch = ["data/*.json"]
+stss_kill_switch = ["data/*.json"]

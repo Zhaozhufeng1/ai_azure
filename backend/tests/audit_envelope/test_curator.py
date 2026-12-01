@@ -20,13 +20,13 @@ def test_query_skips_turns_already_stored() -> None:
     query = curator.build_query(
         datetime(2026, 11, 1, 9, 0, tzinfo=UTC),
         datetime(2026, 11, 1, 11, 0, tzinfo=UTC),
-        "IgmTurnEnvelopes",
+        "StssTurnEnvelopes",
     )
     assert query.startswith(
-        "IgmTurnEnvelopes(datetime(2026-11-01T09:00:00+00:00), datetime(2026-11-01T11:00:00+00:00))"
+        "StssTurnEnvelopes(datetime(2026-11-01T09:00:00+00:00), datetime(2026-11-01T11:00:00+00:00))"
     )
     assert "join kind=leftanti" in query
-    assert "IgmTurnEnvelope_CL" in query
+    assert "StssTurnEnvelope_CL" in query
 
 
 def test_record_parses_dynamic_text_and_stamps_curation() -> None:
@@ -35,12 +35,12 @@ def test_record_parses_dynamic_text_and_stamps_curation() -> None:
         "TurnId": "t1",
         "StartedAt": datetime(2026, 11, 1, 11, 0, tzinfo=UTC),
         "Spans": json.dumps([{"name": "llm.chat"}]),
-        "Agents": ["igm-pilot.supervisor"],
+        "Agents": ["stss-pilot.supervisor"],
         "TotalTokens": 10,
     }
     record = curator.to_record(row, curated)
     assert record["Spans"] == [{"name": "llm.chat"}]
-    assert record["Agents"] == ["igm-pilot.supervisor"]
+    assert record["Agents"] == ["stss-pilot.supervisor"]
     assert record["StartedAt"] == "2026-11-01T11:00:00+00:00"
     assert record["CuratedAt"] == "2026-11-01T12:00:00+00:00"
     assert record["CuratorVersion"] == curator.CURATOR_VERSION
@@ -81,7 +81,7 @@ def test_dry_run_prints_and_uploads_nothing(
     assert curator.main(["--dry-run"]) == 0
     printed = json.loads(capsys.readouterr().out.strip())
     assert printed["TurnId"] == "t1"
-    assert seen["query"].startswith("IgmTurnEnvelopes(")
+    assert seen["query"].startswith("StssTurnEnvelopes(")
 
 
 def test_run_uploads_new_envelopes(monkeypatch: pytest.MonkeyPatch) -> None:

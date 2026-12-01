@@ -1,4 +1,4 @@
-// IgmRecentTurns(caller_oid:string, lookback:timespan = 3h)
+// StssRecentTurns(caller_oid:string, lookback:timespan = 3h)
 //
 // Recent conversation turns, newest first, each with the redacted prompt that
 // started it: finds a turn ID by what was asked (the chatbot does not show it),

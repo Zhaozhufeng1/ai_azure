@@ -5,18 +5,18 @@ from __future__ import annotations
 import os
 
 import pytest
-from igm_shared.delegation import DelegationDenied, authorize_delegation
+from stss_shared.delegation import DelegationDenied, authorize_delegation
 
 
 @pytest.fixture(autouse=True)
 def _env(clean_env: None) -> None:  # noqa: ARG001
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
 
 def _set_policy(value: str) -> None:
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     os.environ["DELEGATION_POLICY"] = value
     get_settings.cache_clear()

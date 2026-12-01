@@ -1,4 +1,4 @@
-"""Automatic containment guardrails (igm_kill_switch.automation), through the real CLI.
+"""Automatic containment guardrails (stss_kill_switch.automation), through the real CLI.
 
 The kill-switch job sets KILL_SWITCH_AUTOMATION_ALLOWED; an operator's session
 does not. In automation mode the CLI engages only listed kills, never releases,
@@ -11,14 +11,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from igm_kill_switch.automation import (
+from stss_kill_switch.automation import (
     ALLOWED_ENV,
     MAX_PER_HOUR_ENV,
     AutomationPolicy,
     AutomationRefused,
 )
-from igm_kill_switch.cli import main
-from igm_kill_switch.state import Kill, KillState
+from stss_kill_switch.cli import main
+from stss_kill_switch.state import Kill, KillState
 
 ALLOWED = "route:*:web_search,agent:research,global:*,agent:supervisor"
 

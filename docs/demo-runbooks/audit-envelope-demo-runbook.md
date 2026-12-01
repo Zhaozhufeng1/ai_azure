@@ -22,7 +22,7 @@ Other demos: [kill switch](kill-switch-demo-runbook.md),
 - [Demo storyline](#demo-storyline)
 - [Architecture](#architecture)
 - [The one constraint: curator lag](#the-one-constraint-curator-lag)
-- [Finding a turn ID: `IgmRecentTurns`](#finding-a-turn-id-igmrecentturns)
+- [Finding a turn ID: `StssRecentTurns`](#finding-a-turn-id-stssrecentturns)
 - [Roles and screens](#roles-and-screens)
 - [Prerequisites](#prerequisites)
 - [Rehearsal (day before)](#rehearsal-day-before)
@@ -30,9 +30,9 @@ Other demos: [kill switch](kill-switch-demo-runbook.md),
 - [Pre-flight (T-15 min)](#pre-flight-t-15-min)
 - [Act 0: The problem](#act-0-the-problem)
 - [Act 1: A live turn](#act-1-a-live-turn)
-- [Act 2: Find the turn, then follow it (`IgmTurnTimeline`)](#act-2-find-the-turn-then-follow-it-igmturntimeline)
-- [Act 3: The envelope, assembled now (`IgmTurnEnvelopes`)](#act-3-the-envelope-assembled-now-igmturnenvelopes)
-- [Act 4: The stored record (`IgmTurnEnvelope`)](#act-4-the-stored-record-igmturnenvelope)
+- [Act 2: Find the turn, then follow it (`StssTurnTimeline`)](#act-2-find-the-turn-then-follow-it-stssturntimeline)
+- [Act 3: The envelope, assembled now (`StssTurnEnvelopes`)](#act-3-the-envelope-assembled-now-stssturnenvelopes)
+- [Act 4: The stored record (`StssTurnEnvelope`)](#act-4-the-stored-record-stssturnenvelope)
 - [Act 5: Security view (flagged turns and Sentinel)](#act-5-security-view-flagged-turns-and-sentinel)
 - [Act 6: Questions the envelope answers](#act-6-questions-the-envelope-answers)
 - [Act 7 (optional): The curator](#act-7-optional-the-curator)
@@ -46,16 +46,16 @@ Other demos: [kill switch](kill-switch-demo-runbook.md),
 | --- | --- | --- | --- |
 | 0 | Evidence for one answer is spread over ten tables and five services | Slide or the data flow in the README | The data flow diagram |
 | 1 | Each user prompt is a *turn* with its own ID, from the browser onwards | Chatbot (and DevTools) | An answer, and the `X-Turn-Id` header on the request and the `202` |
-| 2 | The question we just asked can be found by its text, and followed across every service | Log Analytics: `IgmRecentTurns`, then `IgmTurnTimeline` | Our prompt next to its turn ID; then one time-ordered list: APIM, supervisor, Service Bus, HR, research, MCP, LLM calls |
-| 3 | The same KQL builds the full audit record, on demand | Log Analytics: `IgmTurnEnvelopes` | One row with spans, tokens, tool calls, logs, platform logs and metrics |
-| 4 | A scheduled job stores that record for a year | Log Analytics: `IgmTurnEnvelope` | A seed turn's stored envelope, `CuratedAt`, `TruncatedColumns` empty |
+| 2 | The question we just asked can be found by its text, and followed across every service | Log Analytics: `StssRecentTurns`, then `StssTurnTimeline` | Our prompt next to its turn ID; then one time-ordered list: APIM, supervisor, Service Bus, HR, research, MCP, LLM calls |
+| 3 | The same KQL builds the full audit record, on demand | Log Analytics: `StssTurnEnvelopes` | One row with spans, tokens, tool calls, logs, platform logs and metrics |
+| 4 | A scheduled job stores that record for a year | Log Analytics: `StssTurnEnvelope` | A seed turn's stored envelope, `CuratedAt`, `TruncatedColumns` empty |
 | 5 | Turns that went wrong are flagged automatically | Sentinel → Hunting | The blocked prompt (and any kill switch turn) with its security events |
 | 6 | Auditors and operators can answer real questions in one query | Chatbot sidebar, Log Analytics | The seed chat in the sidebar and as envelopes; tokens per user; tool failures |
 | 7 (opt.) | The pipeline is simple, idempotent and observable | Terminal | Curator executions, its log line, a `--dry-run` |
 
 Key points to make:
 - **One record per turn.** A turn is one user prompt and its answer. Its envelope is one row in
-  `IgmTurnEnvelope_CL`, which Sentinel queries directly.
+  `StssTurnEnvelope_CL`, which Sentinel queries directly.
 - **Exact correlation where possible.** Spans and logs carry the turn's trace ID and turn ID.
   They follow the request through APIM, HTTP and Service Bus. Platform logs and metrics carry no
   request IDs, so they are matched by **time window** and kept in separate, clearly named columns.
@@ -76,7 +76,7 @@ data flow is in the [README](../../backend/audit_envelope/README.md#data-flow)):
  Chatbot (SPA)   X-Turn-Id (new UUID per message), X-Conversation-Id (per chat)    Act 1
    │ POST /supervisor/a2a/tasks; then polls GET /a2a/tasks/{id} (not part of the turn)
    ▼
- Front Door + WAF ──► APIM apim-igmpilot (agent.xml): kill switch, validate-jwt, access gate;
+ Front Door + WAF ──► APIM apim-stsspilot (agent.xml): kill switch, validate-jwt, access gate;
    │                  keeps X-Turn-Id if ^[A-Za-z0-9._:-]{1,64}$, else a new GUID
    ▼
  Supervisor POST /a2a/tasks: turn_started + "Task from …" (prompt_redacted), Content Safety
@@ -88,20 +88,20 @@ data flow is in the [README](../../backend/audit_envelope/README.md#data-flow)):
    │  └─► APIM /content-safety, /tables, /keyvault, …
    │ turn_completed {outcome, duration_ms}
    ▼
- Log Analytics log-igmpilot, source tables (30 days)
+ Log Analytics log-stsspilot, source tables (30 days)
    AppRequests · AppDependencies · AppTraces · AppExceptions      exact: OperationId = trace ID
    ContainerAppConsoleLogs_CL                                     exact: [turn=<id> trace=<id>]
    ContainerAppSystemLogs_CL · AzureDiagnostics · AzureMetrics    by time window
    │
-   ├─ IgmRecentTurns(caller_oid)    find a turn ID by its prompt                     Act 2
-   ├─ IgmTurnTimeline(turn_id)      one turn, every row, in order                    Act 2
-   └─ IgmTurnEnvelopes(start, end)  the envelope, assembled now                      Act 3
-        │ every 10 min: job caj-igmpilot-turn-curator (id-igmpilot-turn-curator)     Act 7
+   ├─ StssRecentTurns(caller_oid)    find a turn ID by its prompt                     Act 2
+   ├─ StssTurnTimeline(turn_id)      one turn, every row, in order                    Act 2
+   └─ StssTurnEnvelopes(start, end)  the envelope, assembled now                      Act 3
+        │ every 10 min: job caj-stsspilot-turn-curator (id-stsspilot-turn-curator)     Act 7
         │ turns that ended 2 h 15 min – 15 min ago, not yet stored; trims to 30 KB
-        ▼ DCE dce-igmpilot-audit ─► DCR dcr-igmpilot-turn-envelope
- IgmTurnEnvelope_CL (90 days interactive, 365 total)
-   ├─ IgmTurnEnvelope               latest record per turn                           Acts 4, 6
-   └─ Sentinel hunting query "IGM: conversation turns with security events, …"       Act 5
+        ▼ DCE dce-stsspilot-audit ─► DCR dcr-stsspilot-turn-envelope
+ StssTurnEnvelope_CL (90 days interactive, 365 total)
+   ├─ StssTurnEnvelope               latest record per turn                           Acts 4, 6
+   └─ Sentinel hunting query "STSS: conversation turns with security events, …"       Act 5
 ```
 
 ## The one constraint: curator lag
@@ -114,13 +114,13 @@ So the demo uses two kinds of turn:
 - **Seed turns**, asked in the chatbot about 45 minutes before the demo, are already stored
   when Act 4 starts.
 - **The live turn** from Act 1 is shown with the functions that read the source tables directly
-  (`IgmTurnTimeline` in Act 2, `IgmTurnEnvelopes` in Act 3). If the demo runs long enough, show
+  (`StssTurnTimeline` in Act 2, `StssTurnEnvelopes` in Act 3). If the demo runs long enough, show
   it stored at the end.
 
 Say this up front. The lag was agreed in the audit design session, and the live functions
 cover the gap.
 
-## Finding a turn ID: `IgmRecentTurns`
+## Finding a turn ID: `StssRecentTurns`
 
 The chatbot gives every message a random UUID as its turn ID (`X-Turn-Id`) and does not show it
 on screen. To find it, use the fact that the supervisor writes two log lines for every message,
@@ -131,14 +131,14 @@ in the same request and so with the same `OperationId` (trace ID):
 | Turn record | `Turn <id> started` (`event_category = "turn"`, `event_type = "turn_started"`) | `turn_id`, `conversation_id`, `caller_oid` |
 | Conversation log | `Task from …` | `prompt_redacted`: the question, with sensitive data masked |
 
-The workspace function **`IgmRecentTurns`** joins the two on `OperationId`, so every turn ID
+The workspace function **`StssRecentTurns`** joins the two on `OperationId`, so every turn ID
 appears next to the question that started it, newest first. It also adds the outcome and
 duration once the turn has finished. Run it in a query tab called **Find my turns**, with the
 object ID of the account signed in to the chatbot:
 
 ```kusto
 // Find my turns: recent turns (default: last 3 h), newest first, with their prompts.
-IgmRecentTurns("<object ID of the chatbot account>")
+StssRecentTurns("<object ID of the chatbot account>")
 | project StartedAt, TurnId, ConversationId, Outcome, Prompt
 ```
 
@@ -149,8 +149,8 @@ turn's workflow in Phoenix; empty without Phoenix). Definition:
 
 Notes:
 - New rows appear 1–3 minutes after the message is sent (ingestion).
-- `IgmRecentTurns("")` lists every caller's turns, including other people's in dev. A longer
-  window: `IgmRecentTurns("<oid>", 1d)`. To get your own object ID:
+- `StssRecentTurns("")` lists every caller's turns, including other people's in dev. A longer
+  window: `StssRecentTurns("<oid>", 1d)`. To get your own object ID:
   `az ad signed-in-user show --query id -o tsv`.
 - If the function is not deployed yet (it was added on 2026-11-17), paste the body of
   `turn_recent.kql` into the tab instead, preceded by
@@ -160,21 +160,21 @@ Notes:
 - Requests refused **before** a turn starts never show up: APIM's kill switch and token
   validation, and the supervisor's token checks and rate limit.
 - After 30 days the source tables are gone. Then search the stored envelopes instead, which
-  have `TurnId` and `PromptRedacted` side by side (`IgmTurnEnvelope`).
+  have `TurnId` and `PromptRedacted` side by side (`StssTurnEnvelope`).
 
 ## Roles and screens
 
 | Who | Does |
 | --- | --- |
 | Presenter | Narrates and drives the chatbot in the browser |
-| Operator (can be the presenter) | Runs the KQL in the portal and the pre-flight checks in the terminal. Needs **Log Analytics Reader** on `log-igmpilot` and **Microsoft Sentinel Reader** on the same workspace |
+| Operator (can be the presenter) | Runs the KQL in the portal and the pre-flight checks in the terminal. Needs **Log Analytics Reader** on `log-stsspilot` and **Microsoft Sentinel Reader** on the same workspace |
 
 Have three windows open, arranged side by side:
 
 1. **Browser: the chatbot** (SPA through Front Door,
-   `https://afd-igmpilot-g0ewhucug2fbfvc0.a02.azurefd.net/`), signed in as a user in an agent
+   `https://afd-stsspilot-g0ewhucug2fbfvc0.a02.azurefd.net/`), signed in as a user in an agent
    user group. Open DevTools → Network as well, so you can show the `X-Turn-Id` header.
-2. **Browser: Log Analytics** on `log-igmpilot` → Logs, with the query tabs prepared in
+2. **Browser: Log Analytics** on `log-stsspilot` → Logs, with the query tabs prepared in
    [Pre-flight](#pre-flight-t-15-min). Also open Sentinel → Hunting in another tab.
 3. **Terminal:** pre-flight, Act 7, and the [terminal fallback](#appendix-terminal-fallback)
    if the browser misbehaves.
@@ -184,10 +184,10 @@ far better than `az -o table`.
 
 ## Prerequisites
 
-- `az login` to the tenant and subscription of `rg-igm-architecture-design`.
+- `az login` to the tenant and subscription of `rg-stss-architecture-design`.
 - The `log-analytics` CLI extension: `az extension add -n log-analytics`.
 - The operator account has:
-  - **Log Analytics Reader** on `log-igmpilot`, for the KQL;
+  - **Log Analytics Reader** on `log-stsspilot`, for the KQL;
   - **Microsoft Sentinel Reader** on the workspace, for the hunting query.
 - The chatbot account is in **both** agent user groups, `hr.yaml` and `research.yaml` in
   `infra/env/dev/people/agent-users/` (so it is admitted and the supervisor delegates to both
@@ -197,8 +197,8 @@ far better than `az -o table`.
   `X-Turn-Id`/`X-Conversation-Id`, and all four services must carry the turn hooks. If they
   don't, `Spans` shows only the supervisor.
 - The curator's recent executions succeeded (see [Pre-flight](#pre-flight-t-15-min)).
-- The workspace function `IgmRecentTurns` is deployed (`make tf-apply` after 2026-11-17). Check:
-  `IgmRecentTurns("") | take 1` runs in Log Analytics.
+- The workspace function `StssRecentTurns` is deployed (`make tf-apply` after 2026-11-17). Check:
+  `StssRecentTurns("") | take 1` runs in Log Analytics.
 - **No kill switch engaged** (`make kill-switch-status` shows no kills). A supervisor or global
   kill makes turns end `incomplete` or never start.
 
@@ -216,8 +216,8 @@ Run the whole demo once, end to end, and note:
     that the turn shows up in the hunting query.
 - ***Find my turns* works.** Ask a question, wait a minute, and check that the query lists it
   with its prompt. This is the step the live demo depends on.
-- **Timings.** The answer latency, how long until *Find my turns* and `IgmTurnTimeline` return
-  rows (usually 1–3 min of ingestion), and how long until the turn is in `IgmTurnEnvelope`
+- **Timings.** The answer latency, how long until *Find my turns* and `StssTurnTimeline` return
+  rows (usually 1–3 min of ingestion), and how long until the turn is in `StssTurnEnvelope`
   (15–25 min).
 - **Sizes.** `SpanCount`, `TotalTokens` and the size of `Spans` for the both-specialists
   question, so you can quote them. A 46-span turn is about 19 KB of spans.
@@ -250,19 +250,19 @@ If the chatbot is unavailable, make the seed turns with the
 Terminal:
 
 ```bash
-cd ~/repos/IGM_SAE/IGM_pilot1
+cd ~/repos/STSS_SAE/STSS_pilot1
 az account show --query "{sub:name, user:user.name}" -o table
 make kill-switch-status
 
 export WS=$(az monitor log-analytics workspace show \
-    -g rg-igm-architecture-design \
-    -n log-igmpilot \
+    -g rg-stss-architecture-design \
+    -n log-stsspilot \
     --query customerId -o tsv)
 
 # Recent curator executions: the latest ones must be Succeeded.
 az containerapp job execution list \
-    -n caj-igmpilot-turn-curator \
-    -g rg-igm-architecture-design \
+    -n caj-stsspilot-turn-curator \
+    -g rg-stss-architecture-design \
     --query "sort_by([], &properties.startTime)[-5:].{name:name, status:properties.status, start:properties.startTime}" \
     -o table
 ```
@@ -270,7 +270,7 @@ az containerapp job execution list \
 Check that the seed turns are stored. In Log Analytics (replace the object ID):
 
 ```kusto
-IgmTurnEnvelope
+StssTurnEnvelope
 | where TimeGenerated > ago(3h) and CallerOid == "<object ID of the chatbot account>"
 | project TimeGenerated, TurnId, ConversationId, Outcome, RoutedTo, SpanCount, TotalTokens,
           CuratedAt, PromptRedacted
@@ -281,14 +281,14 @@ IgmTurnEnvelope
 `completed`, and `seed-blocked` is `blocked_input`. If they are missing and it is less than 25
 minutes since you made them, wait. If it is longer than that, see
 [If something goes wrong](#if-something-goes-wrong). If you can't wait, start the curator now
-with `az containerapp job start -n caj-igmpilot-turn-curator -g rg-igm-architecture-design`. It
+with `az containerapp job start -n caj-stsspilot-turn-curator -g rg-stss-architecture-design`. It
 only stores turns that ended more than 15 minutes ago.
 
 Prepare the query tabs in the Log Analytics window:
 
 | Tab | Query | IDs filled in now |
 | --- | --- | --- |
-| Find my turns | `IgmRecentTurns(...)`, see [Finding a turn ID](#finding-a-turn-id-igmrecentturns) | The chatbot account's object ID |
+| Find my turns | `StssRecentTurns(...)`, see [Finding a turn ID](#finding-a-turn-id-stssrecentturns) | The chatbot account's object ID |
 | Timeline | Act 2 | None: the live turn ID is pasted during the demo |
 | Envelope now | Act 3 | None: the live turn ID is pasted during the demo |
 | Stored | Act 4 | `seed-1` turn ID |
@@ -326,7 +326,7 @@ from then on every span and log line the turn produces carries it, in every serv
 **Say:** "The ID is only for correlation. The user's identity always comes from the validated
 token, and APIM replaces a malformed ID with a fresh one."
 
-## Act 2: Find the turn, then follow it (`IgmTurnTimeline`)
+## Act 2: Find the turn, then follow it (`StssTurnTimeline`)
 
 **Say:** "Nobody remembers a UUID. But the platform recorded what was asked, by whom, so we can
 find the turn by its question."
@@ -338,7 +338,7 @@ find the turn by its question."
 2. Copy the top row's `TurnId` and paste it into the **Timeline** tab:
 
    ```kusto
-   IgmTurnTimeline("<live turn ID>")
+   StssTurnTimeline("<live turn ID>")
    | project TimeGenerated, Source, Role, Event, DurationMs, Success, Detail
    ```
 
@@ -350,7 +350,7 @@ Walk down the rows and point out:
   `POST /a2a/tasks` and the `turn_started` log;
 - the hop through **Service Bus** to the supervisor's inbox worker, which is **the same trace**
   even though it runs asynchronously, perhaps on another replica;
-- `supervisor.route`, then the HR and research specialists (`igm-pilot.specialist-*`), and
+- `supervisor.route`, then the HR and research specialists (`stss-pilot.specialist-*`), and
   `tool_*` calls on the MCP server;
 - `llm.chat` / `llm.embed` dependencies through APIM `/openai`, with token counts in
   `Properties`;
@@ -362,12 +362,12 @@ Walk down the rows and point out:
 Optionally count the rows by role to show the breadth:
 
 ```kusto
-IgmTurnTimeline("<live turn ID>")
+StssTurnTimeline("<live turn ID>")
 | summarize Rows = count() by Role, Source
 | order by Role asc
 ```
 
-## Act 3: The envelope, assembled now (`IgmTurnEnvelopes`)
+## Act 3: The envelope, assembled now (`StssTurnEnvelopes`)
 
 **Say:** "The timeline is for drilling down. The audit record is something else: one row per
 turn with everything in named columns. The batch job runs this same function. We can run it
@@ -376,7 +376,7 @@ ourselves, now."
 Paste the same turn ID into the **Envelope now** tab:
 
 ```kusto
-IgmTurnEnvelopes(ago(30m), now())
+StssTurnEnvelopes(ago(30m), now())
 | where TurnId == "<live turn ID>"
 ```
 
@@ -394,17 +394,17 @@ Expand the row and walk through the column groups (full list:
 **Say:** "`StartedAt` comes from the POST and `EndedAt` from the asynchronous worker. Queue
 time is included, so the duration is what the user actually waited."
 
-Avoid an unfiltered `IgmTurnEnvelopes(...)` over a long window during the demo: it reads all
+Avoid an unfiltered `StssTurnEnvelopes(...)` over a long window during the demo: it reads all
 the source tables and can take a while.
 
-## Act 4: The stored record (`IgmTurnEnvelope`)
+## Act 4: The stored record (`StssTurnEnvelope`)
 
 **Say:** "Every 10 minutes a small job stores the envelopes of turns that ended at least 15
 minutes ago, so the slow platform logs have arrived. Here is the question I asked before the
 session."
 
 ```kusto
-IgmTurnEnvelope
+StssTurnEnvelope
 | where TurnId == "<seed-1 turn ID>"
 | project TimeGenerated, TurnId, ConversationId, CallerOid, Outcome, RoutedTo, DurationMs,
           SpanCount, LlmCalls, TotalTokens, SecurityEventCount, CuratedAt, CuratorVersion,
@@ -417,13 +417,13 @@ Point out:
   for example `Spans:120/500`;
 - **retention**: this table keeps the record for 365 days, while the source tables behind
   Acts 2 and 3 keep only 30;
-- `IgmTurnEnvelope` keeps **one row per turn**. The raw table `IgmTurnEnvelope_CL` can briefly
+- `StssTurnEnvelope` keeps **one row per turn**. The raw table `StssTurnEnvelope_CL` can briefly
   hold a duplicate when two curator runs overlap.
 
 Drill into one span list to show depth:
 
 ```kusto
-IgmTurnEnvelope
+StssTurnEnvelope
 | where TurnId == "<seed-1 turn ID>"
 | mv-expand s = Spans
 | project Role = tostring(s.role), Name = tostring(s.name), Ms = todouble(s.durationMs),
@@ -436,14 +436,14 @@ IgmTurnEnvelope
 **Say:** "The envelope is in the Sentinel workspace, so security analysts get it with no extra
 integration. A hunting query lists every turn that went wrong."
 
-1. Sentinel → **Hunting** → search for **IGM: conversation turns with security events, failures
+1. Sentinel → **Hunting** → search for **STSS: conversation turns with security events, failures
    or blocked content** → **Run query** → **View results**. **Expected:** the blocked seed turn
    with `Outcome = blocked_input`, `SecurityEventCount ≥ 1`, its `SecurityEvents`, and the
    blocked prompt (redacted) in `PromptRedacted`.
 2. Show the blocked turn's record (**Blocked** tab):
 
    ```kusto
-   IgmTurnEnvelope
+   StssTurnEnvelope
    | where TurnId == "<seed-blocked turn ID>"
    | project TimeGenerated, CallerOid, ClientIp, Outcome, PromptRedacted, SecurityEvents,
              SpanCount, LlmCalls
@@ -455,7 +455,7 @@ integration. A hunting query lists every turn that went wrong."
 3. If the kill switch demo ran in the last 30 days, show its in-app refusals as well:
 
    ```kusto
-   IgmTurnEnvelope
+   StssTurnEnvelope
    | where TimeGenerated > ago(30d)
    | mv-expand e = SecurityEvents
    | where tostring(e.eventType) == "kill_switch_blocked"
@@ -475,7 +475,7 @@ Start with the conversation, then pick one or two of the others depending on the
 
    ```kusto
    // The whole conversation, in order: the same chat as in the sidebar
-   IgmTurnEnvelope
+   StssTurnEnvelope
    | where ConversationId == "<seed chat's conversation ID>"
    | order by StartedAt asc
    | project StartedAt, TurnId, Outcome, RoutedTo, DurationMs, TotalTokens, PromptRedacted, AnswerRedacted
@@ -488,7 +488,7 @@ Start with the conversation, then pick one or two of the others depending on the
 
    ```kusto
    // Usage and cost: turns, tokens and latency per user per day
-   IgmTurnEnvelope
+   StssTurnEnvelope
    | where TimeGenerated > ago(30d)
    | summarize Turns = count(), Tokens = sum(TotalTokens), AvgMs = avg(DurationMs)
        by CallerOid, bin(TimeGenerated, 1d)
@@ -496,14 +496,14 @@ Start with the conversation, then pick one or two of the others depending on the
 
    ```kusto
    // Reliability: turns that did not complete normally
-   IgmTurnEnvelope
+   StssTurnEnvelope
    | where TimeGenerated > ago(7d) and Outcome != "completed"
    | summarize Turns = count() by Outcome, bin(TimeGenerated, 1d)
    ```
 
    ```kusto
    // Tools: calls and failures per MCP tool
-   IgmTurnEnvelope
+   StssTurnEnvelope
    | where TimeGenerated > ago(7d)
    | mv-expand t = ToolCalls
    | summarize Calls = count(), Failed = countif(tobool(t.success) == false) by Tool = tostring(t.tool)
@@ -519,14 +519,14 @@ For a technical audience. Terminal:
 ```bash
 # Its schedule, image and settings
 az containerapp job show \
-    -n caj-igmpilot-turn-curator \
-    -g rg-igm-architecture-design \
+    -n caj-stsspilot-turn-curator \
+    -g rg-stss-architecture-design \
     --query "{image:properties.template.containers[0].image, cron:properties.configuration.scheduleTriggerConfig.cronExpression}"
 
 # Its recent executions
 az containerapp job execution list \
-    -n caj-igmpilot-turn-curator \
-    -g rg-igm-architecture-design \
+    -n caj-stsspilot-turn-curator \
+    -g rg-stss-architecture-design \
     --query "sort_by([], &properties.startTime)[-5:].{name:name, status:properties.status, start:properties.startTime}" \
     -o table
 ```
@@ -535,13 +535,13 @@ Its log line per run, in Log Analytics:
 
 ```kusto
 ContainerAppConsoleLogs_CL
-| where TimeGenerated > ago(2h) and Log_s has "igm.turn_curator"
+| where TimeGenerated > ago(2h) and Log_s has "stss.turn_curator"
 | project TimeGenerated, Log_s
 | order by TimeGenerated desc
 ```
 
 **Expected:** `Window <start> .. <end>: N new envelope(s), M trimmed`,
-`Uploaded N envelope(s) to IgmTurnEnvelope_CL`,
+`Uploaded N envelope(s) to StssTurnEnvelope_CL`,
 `Rated turns: N envelope(s) attached, M missing, P still pending` and, with Phoenix on (dev),
 `Rated turns: N rating(s) copied to Phoenix, M without a trace, P pending, F failed`.
 
@@ -555,7 +555,7 @@ python backend/audit_envelope/curator/curator.py --dry-run | head -c 2000; echo
 Key points:
 - **Idempotent.** Each run covers the last 2 hours and skips turns already stored, so missed or
   failed runs are caught up.
-- **Single definition.** The curator runs the same workspace function (`IgmTurnEnvelopes`)
+- **Single definition.** The curator runs the same workspace function (`StssTurnEnvelopes`)
   that we ran by hand in Act 3.
 - **Least privilege.** The job's own managed identity has read access to the workspace,
   publish access to one data collection rule, write access to the feedback store's
@@ -566,7 +566,7 @@ Key points:
 > supervisor's feedback store keeps the rating with the user, the redacted question and answer
 > and the agent steps. On its first run once both the rating and the turn's envelope exist,
 > the curator also copies the envelope to `<user object ID>/<turn ID>.trace.json` in the `feedback` container of
-> `stigmpilotstate`, so the trace of a rated turn outlives the envelope's 365-day retention.
+> `ststsspilotstate`, so the trace of a rated turn outlives the envelope's 365-day retention.
 > Not part of this demo; to show it, rate the Act 1 answer, and after Act 4 (envelope stored)
 > wait for the next curator run (every 10 minutes), then open the container in the portal (Storage browser → Blob containers → `feedback`). Fields:
 > [Answer ratings](../../README.md#answer-ratings).
@@ -576,7 +576,7 @@ Key points:
 - If 25 minutes or more have passed since Act 1, close the loop by showing the live turn stored:
 
   ```kusto
-  IgmTurnEnvelope
+  StssTurnEnvelope
   | where TurnId == "<live turn ID>"
   | project TimeGenerated, CuratedAt, Outcome, RoutedTo, SpanCount, TotalTokens
   ```
@@ -601,17 +601,17 @@ Key points:
 
 | Symptom | Do |
 | --- | --- |
-| *Find my turns* does not list the question just asked | Ingestion takes 1–3 min: run it again. Check the object ID passed to `IgmRecentTurns` is the chatbot account's, not the operator's. `IgmRecentTurns("")` shows everyone's turns |
-| `IgmRecentTurns` fails: unknown function | Not applied yet. Paste the body of `turn_recent.kql` instead, preceded by `let caller_oid = "<oid>"; let lookback = 3h;` |
+| *Find my turns* does not list the question just asked | Ingestion takes 1–3 min: run it again. Check the object ID passed to `StssRecentTurns` is the chatbot account's, not the operator's. `StssRecentTurns("")` shows everyone's turns |
+| `StssRecentTurns` fails: unknown function | Not applied yet. Paste the body of `turn_recent.kql` instead, preceded by `let caller_oid = "<oid>"; let lookback = 3h;` |
 | *Find my turns* shows the turn but `Prompt` is empty | The `Task from …` log has not been ingested yet, or was logged without `prompt_redacted`. Pick the turn by `StartedAt` instead |
 | Can't tell which row is the live turn | Use DevTools: the `X-Turn-Id` request header of `POST …/a2a/tasks` is the turn ID |
 | The chatbot shows `Request failed: 503` | A kill is engaged. `make kill-switch-status`, find out why, and release it only if it is left over from a demo |
 | The chatbot shows `Request failed: 401` or asks to sign in again | Sign in again |
-| The chatbot shows "You do not have access to the IGM assistant yet …" (403) | The account is in no agent user group or environment group (APIM's platform access gate), or was added after its token was issued. Add it in `infra/env/dev/people/agent-users/` (`make access-plan`, `make access-apply`), then sign in again |
-| `IgmTurnTimeline` returns nothing | Ingestion is still running (1–3 min): run it again. After 5 min, check the turn records: `AppTraces \| where Properties.event_category == "turn" and Properties.turn_id == "<id>"` |
+| The chatbot shows "You do not have access to the STSS assistant yet …" (403) | The account is in no agent user group or environment group (APIM's platform access gate), or was added after its token was issued. Add it in `infra/env/dev/people/agent-users/` (`make access-plan`, `make access-apply`), then sign in again |
+| `StssTurnTimeline` returns nothing | Ingestion is still running (1–3 min): run it again. After 5 min, check the turn records: `AppTraces \| where Properties.event_category == "turn" and Properties.turn_id == "<id>"` |
 | The timeline or `Spans` shows only the supervisor | A specialist runs a stale image without the turn hooks. Show a seed turn instead, and after the demo run `make acr-build rollout` |
-| Seed turns not in `IgmTurnEnvelope` after 25 min | Check the curator executions (Pre-flight). If they failed, see the README [troubleshooting](../../backend/audit_envelope/README.md#troubleshooting). In the meantime, show the seed turn with `IgmTurnEnvelopes(ago(2h), now()) \| where TurnId == "<id>"`: it is the same record, without `CuratedAt` |
-| A turn shows `Outcome = incomplete` | The inbox worker never logged `turn_completed` (task store write failed, message dead-lettered, worker down). `IgmTurnTimeline("<id>")` shows the worker's errors. You can use it in the demo as an example of an honest record |
+| Seed turns not in `StssTurnEnvelope` after 25 min | Check the curator executions (Pre-flight). If they failed, see the README [troubleshooting](../../backend/audit_envelope/README.md#troubleshooting). In the meantime, show the seed turn with `StssTurnEnvelopes(ago(2h), now()) \| where TurnId == "<id>"`: it is the same record, without `CuratedAt` |
+| A turn shows `Outcome = incomplete` | The inbox worker never logged `turn_completed` (task store write failed, message dead-lettered, worker down). `StssTurnTimeline("<id>")` shows the worker's errors. You can use it in the demo as an example of an honest record |
 | `RoutedTo` is only `hr` | The router (an LLM) chose one specialist. Fine for the demo. Use a question that clearly needs the web, or show `seed-1` if it routed to both |
 | The blocked prompt was answered | Content Safety did not flag it. Show `seed-blocked` only if it is `blocked_input`. Otherwise skip step 2 of Act 5 and show the hunting query's other rows |
 | Hunting query shows no rows | The seed turns are not stored yet, or the time range is too short. Set the range to 24 h. If necessary, run the query from Act 5 step 2 in Logs instead |
@@ -631,9 +631,9 @@ access gate admits (otherwise **403** "You do not have access …"), and needs `
 Paste this setup once:
 
 ```bash
-export APIM=https://apim-igmpilot.azure-api.net
+export APIM=https://apim-stsspilot.azure-api.net
 export TOKEN=$(az account get-access-token \
-    --resource api://igm-pilot-agents \
+    --resource api://stss-pilot-agents \
     --query accessToken -o tsv)
 
 # Memorable, unique IDs for this run (allowed: A-Z a-z 0-9 . _ : -, at most 64 chars).
@@ -703,12 +703,12 @@ turn "$RUN-live" "What is our PTO policy, and what are the latest remote-work tr
 
 **Expected:** `x-turn-id: demo-…-live`, `POST -> 202`, then the answer. Then use
 `$RUN-seed-1`, `$RUN-seed-blocked`, `$RUN-live` and `$RUN-conv` (with `$RUN` expanded) in place
-of the IDs from *Find my turns*. To list them all: `IgmTurnEnvelope | where TurnId startswith
+of the IDs from *Find my turns*. To list them all: `StssTurnEnvelope | where TurnId startswith
 "<your $RUN>"`.
 
 | Symptom | Do |
 | --- | --- |
 | `turn` returns 401 | The token lasts about an hour. Run the `export TOKEN=...` line again; keep `RUN` and `CONV` unchanged |
 | `turn` returns 403 "You do not have access …" | The account is in no agent user group or environment group. See [Prerequisites](#prerequisites) |
-| `turn` returns 503 with `X-IGM-Kill-Switch: engaged` | A kill is engaged. `make kill-switch-status`, find out why, and release it only if it is left over from a demo |
+| `turn` returns 503 with `X-STSS-Kill-Switch: engaged` | A kill is engaged. `make kill-switch-status`, find out why, and release it only if it is left over from a demo |
 | `X-Turn-Id` comes back different from the one sent | The ID failed APIM's pattern (`^[A-Za-z0-9._:-]{1,64}$`) and was replaced. Use the returned one, and shorten `$RUN` |

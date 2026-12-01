@@ -6,9 +6,9 @@ import json
 
 import httpx
 import pytest
-from igm_eval import evaluators as ev
-from igm_eval.judge import Judge, parse
-from igm_shared.task_intake import GENERIC_FAILURE
+from stss_eval import evaluators as ev
+from stss_eval.judge import Judge, parse
+from stss_shared.task_intake import GENERIC_FAILURE
 
 from tests.eval.conftest import FakeJudge
 

@@ -18,12 +18,12 @@ from __future__ import annotations
 import os
 
 from fastapi import Depends, FastAPI
-from igm_kill_switch import enforce_http, this_agent
-from igm_shared.auth import CallerContext, validate_user_token
-from igm_shared.content_safety import format_categories, moderate_text
-from igm_shared.rate_limiter import check_rate_limit
-from igm_shared.redaction import redact
-from igm_shared.telemetry import add_span_attributes, get_tracer, security_event, setup_telemetry
+from stss_kill_switch import enforce_http, this_agent
+from stss_shared.auth import CallerContext, validate_user_token
+from stss_shared.content_safety import format_categories, moderate_text
+from stss_shared.rate_limiter import check_rate_limit
+from stss_shared.redaction import redact
+from stss_shared.telemetry import add_span_attributes, get_tracer, security_event, setup_telemetry
 from pydantic import BaseModel
 
 from .tools import ai_search, key_vault, storage_docs, web_search
@@ -35,7 +35,7 @@ setup_telemetry(
     agent_type="mcp",
 )
 
-app = FastAPI(title="igm-mcp-server", version="0.1.0")
+app = FastAPI(title="stss-mcp-server", version="0.1.0")
 tracer = get_tracer("mcp-server")
 
 TOOLS = [ai_search.SCHEMA, web_search.SCHEMA, key_vault.SCHEMA, storage_docs.SCHEMA]

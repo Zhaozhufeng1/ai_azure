@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
-from igm_shared.rate_limiter import TokenBucket, check_rate_limit, get_rate_limiter
+from stss_shared.rate_limiter import TokenBucket, check_rate_limit, get_rate_limiter
 
 
 class TestTokenBucket:
@@ -102,7 +102,7 @@ class TestCheckRateLimit:
     @pytest.fixture(autouse=True)
     def _reset_bucket(self) -> None:
         """Reset the rate limiter bucket before each test."""
-        import igm_shared.rate_limiter as rl
+        import stss_shared.rate_limiter as rl
 
         rl._bucket = TokenBucket(rate=60, burst=10)
 
@@ -119,7 +119,7 @@ class TestCheckRateLimit:
     @pytest.mark.asyncio
     async def test_blocks_request_over_limit(self) -> None:
         """After exhausting burst, should raise 429."""
-        import igm_shared.rate_limiter as rl
+        import stss_shared.rate_limiter as rl
 
         rl._bucket = TokenBucket(rate=1, burst=1)
 
@@ -140,7 +140,7 @@ class TestCheckRateLimit:
     @pytest.mark.asyncio
     async def test_uses_x_user_id_header(self) -> None:
         """X-User-Id header should take priority over client IP."""
-        import igm_shared.rate_limiter as rl
+        import stss_shared.rate_limiter as rl
 
         rl._bucket = TokenBucket(rate=1, burst=1)
 
@@ -162,7 +162,7 @@ class TestCheckRateLimit:
     @pytest.mark.asyncio
     async def test_falls_back_to_client_ip(self) -> None:
         """Without X-User-Id, should use client IP."""
-        import igm_shared.rate_limiter as rl
+        import stss_shared.rate_limiter as rl
 
         rl._bucket = TokenBucket(rate=1, burst=1)
 
@@ -180,7 +180,7 @@ class TestCheckRateLimit:
     @pytest.mark.asyncio
     async def test_handles_no_client(self) -> None:
         """Should handle case where request.client is None."""
-        import igm_shared.rate_limiter as rl
+        import stss_shared.rate_limiter as rl
 
         rl._bucket = TokenBucket(rate=60, burst=10)
 

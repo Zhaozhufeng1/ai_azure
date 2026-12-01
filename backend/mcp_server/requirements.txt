@@ -6,6 +6,6 @@ python-jose[cryptography]>=3.3
 azure-identity>=1.17
 # web_search: Foundry Agents API. Its async client (azure.ai.agents.aio) needs
 # aiohttp as azure-core's async transport; the credential is the shared
-# igm_shared.azure_auth.async_credential, which doesn't.
+# stss_shared.azure_auth.async_credential, which doesn't.
 azure-ai-agents>=1.1
 aiohttp>=3.9

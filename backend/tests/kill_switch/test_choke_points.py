@@ -12,12 +12,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from igm_kill_switch import KillSwitchEngaged
+from stss_kill_switch import KillSwitchEngaged
 
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     for name, value in {
         "AZURE_TENANT_ID": "",
@@ -33,7 +33,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _caller():
-    from igm_shared.auth import CallerContext
+    from stss_shared.auth import CallerContext
 
     from tests.conftest import user_token
 
@@ -48,10 +48,10 @@ def _caller():
 
 
 def _agent_client(agent: str = "supervisor") -> TestClient:
-    from igm_shared.a2a import AgentCard
-    from igm_shared.agent_app import create_agent_app
-    from igm_shared.auth import validate_token
-    from igm_shared.rate_limiter import check_rate_limit
+    from stss_shared.a2a import AgentCard
+    from stss_shared.agent_app import create_agent_app
+    from stss_shared.auth import validate_token
+    from stss_shared.rate_limiter import check_rate_limit
 
     app = create_agent_app(AgentCard(name=agent, description="d", url="/"), accept_tasks=True)
     app.dependency_overrides[validate_token] = _caller
@@ -81,7 +81,7 @@ class TestAgentApp:
         handler = AsyncMock(return_value={"content": "answer"})
         resp, _ = self._ask(handler)
         assert resp.status_code == 503
-        assert resp.headers["X-IGM-Kill-Switch"] == "engaged"
+        assert resp.headers["X-STSS-Kill-Switch"] == "engaged"
         assert resp.json()["detail"]["incident_id"] == "INC77"
         assert self.inbox.messages == []
         handler.assert_not_awaited()
@@ -94,7 +94,7 @@ class TestAgentApp:
         assert final["content"] == "answer"
 
     def test_agent_role_overrides_card_name(self, kill, monkeypatch) -> None:
-        from igm_kill_switch import get_kill_switch
+        from stss_kill_switch import get_kill_switch
 
         monkeypatch.setenv("AGENT_ROLE", "hr")
         get_kill_switch.cache_clear()
@@ -121,7 +121,7 @@ class TestAgentApp:
         kill(("model", "gpt-5-mini"))
 
         async def handler(task) -> dict:
-            from igm_kill_switch import enforce
+            from stss_kill_switch import enforce
 
             await enforce("aoai_client", model="gpt-5-mini")
             return {"content": "unreachable"}
@@ -141,7 +141,7 @@ class TestClients:
     @pytest.mark.asyncio
     async def test_model_kill_stops_llm_call(self, kill) -> None:
         """Primary and fallback both killed: no model is called."""
-        from igm_shared.aoai_client import AoaiClient
+        from stss_shared.aoai_client import AoaiClient
 
         kill(("model", "gpt-6-luna"), ("model", "gpt-5-mini"))
         with patch("httpx.AsyncClient") as http:
@@ -154,7 +154,7 @@ class TestClients:
         """Primary killed: the call goes to the approved paired model."""
         from unittest.mock import AsyncMock, MagicMock
 
-        from igm_shared.aoai_client import AoaiClient
+        from stss_shared.aoai_client import AoaiClient
 
         kill(("model", "gpt-6-luna"))
         resp = MagicMock()
@@ -168,8 +168,8 @@ class TestClients:
 
     @pytest.mark.asyncio
     async def test_agent_kill_does_not_fall_back(self, kill, monkeypatch) -> None:
-        from igm_kill_switch import get_kill_switch
-        from igm_shared.aoai_client import AoaiClient
+        from stss_kill_switch import get_kill_switch
+        from stss_shared.aoai_client import AoaiClient
 
         monkeypatch.setenv("AGENT_ROLE", "hr")
         get_kill_switch.cache_clear()
@@ -181,8 +181,8 @@ class TestClients:
 
     @pytest.mark.asyncio
     async def test_agent_kill_stops_llm_call(self, kill, monkeypatch) -> None:
-        from igm_kill_switch import get_kill_switch
-        from igm_shared.aoai_client import AoaiClient
+        from stss_kill_switch import get_kill_switch
+        from stss_shared.aoai_client import AoaiClient
 
         monkeypatch.setenv("AGENT_ROLE", "research")
         get_kill_switch.cache_clear()
@@ -192,8 +192,8 @@ class TestClients:
 
     @pytest.mark.asyncio
     async def test_route_kill_stops_tool_call_for_that_agent_only(self, kill, monkeypatch) -> None:
-        from igm_kill_switch import get_kill_switch
-        from igm_shared.mcp_client import McpClient
+        from stss_kill_switch import get_kill_switch
+        from stss_shared.mcp_client import McpClient
 
         kill(("route", "hr:ai_search"))
         monkeypatch.setenv("AGENT_ROLE", "hr")
@@ -219,13 +219,13 @@ class TestClients:
 class TestMessageBus:
     @pytest.mark.asyncio
     async def test_fan_out_skips_killed_targets(self, kill, monkeypatch) -> None:
-        from igm_shared.config import get_settings
-        from igm_shared.message_bus import WorkflowOrchestrator
+        from stss_shared.config import get_settings
+        from stss_shared.message_bus import WorkflowOrchestrator
 
         monkeypatch.setenv("SERVICE_BUS_CONNECTION_STRING", "Endpoint=sb://x/")
         get_settings.cache_clear()
         kill(("agent", "hr"), ("route", "supervisor:research"))
-        with patch("igm_shared.message_bus.MessageBusPublisher") as publisher:
+        with patch("stss_shared.message_bus.MessageBusPublisher") as publisher:
             outcome = await WorkflowOrchestrator().fan_out("q", ["hr", "research"], "user-1", [])
         publisher.assert_not_called()
         assert outcome["results"] == {}
@@ -234,7 +234,7 @@ class TestMessageBus:
 
     @pytest.mark.asyncio
     async def test_worker_refuses_task_for_killed_agent(self, kill) -> None:
-        from igm_shared.message_bus import AgentWorker, TaskMessage
+        from stss_shared.message_bus import AgentWorker, TaskMessage
 
         kill(("agent", "hr"))
         handler = AsyncMock(return_value={"content": "x"})
@@ -245,7 +245,7 @@ class TestMessageBus:
         session.session = MagicMock(session_id="s1")
         sb_msg = MagicMock(enqueued_time_utc=datetime.now(UTC), application_properties={})
         task = TaskMessage("t1", "s1", "supervisor", "hr", "request", {"prompt": "q"})
-        with patch("igm_shared.message_bus.record_task") as record:
+        with patch("stss_shared.message_bus.record_task") as record:
             await worker._process(consumer, session, sb_msg, task)
         handler.assert_not_awaited()
         assert "agent:hr" in worker._reply.await_args.args[2]["error"]
@@ -255,7 +255,7 @@ class TestMessageBus:
 
     @pytest.mark.asyncio
     async def test_worker_refuses_killed_route(self, kill) -> None:
-        from igm_shared.message_bus import AgentWorker, TaskMessage
+        from stss_shared.message_bus import AgentWorker, TaskMessage
 
         kill(("route", "supervisor:research"))
         worker = AgentWorker("research", AsyncMock())
@@ -276,8 +276,8 @@ class TestMessageBus:
 @pytest.fixture
 def mcp_client() -> Callable[[], TestClient]:
     def make() -> TestClient:
-        from igm_shared.auth import validate_user_token
-        from igm_shared.rate_limiter import check_rate_limit
+        from stss_shared.auth import validate_user_token
+        from stss_shared.rate_limiter import check_rate_limit
         from mcp_server.app import app
 
         app.dependency_overrides[validate_user_token] = _caller
@@ -312,7 +312,7 @@ class TestMcpServer:
 
     @pytest.mark.asyncio
     async def test_web_search_model_killed(self, kill, monkeypatch) -> None:
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
         from mcp_server.tools import web_search
 
         monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://foundry")

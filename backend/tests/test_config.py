@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 
-from igm_shared.config import Settings, get_settings
+from stss_shared.config import Settings, get_settings
 
 
 class TestSettingsDefaults:
@@ -20,7 +20,7 @@ class TestSettingsDefaults:
 
     def test_default_api_audience(self) -> None:
         s = Settings()
-        assert s.api_audience == "api://igm-pilot-agents"
+        assert s.api_audience == "api://stss-pilot-agents"
 
     def test_default_apim_base_url(self) -> None:
         s = Settings()

@@ -1,10 +1,10 @@
 # Unified Audit Envelope: one stored record per conversation turn.
 #
-#   - Custom table IgmTurnEnvelope_CL (Sentinel reads it in place: same workspace).
+#   - Custom table StssTurnEnvelope_CL (Sentinel reads it in place: same workspace).
 #   - Data collection endpoint + rule: the curator's Logs Ingestion API target.
-#   - Workspace functions (four): IgmTurnEnvelopes(start, end) (assembly; the
-#     curator runs it), IgmTurnEnvelope (stored envelopes, deduplicated),
-#     IgmTurnTimeline(turn_id) (live drill-down, no lag) and IgmRecentTurns
+#   - Workspace functions (four): StssTurnEnvelopes(start, end) (assembly; the
+#     curator runs it), StssTurnEnvelope (stored envelopes, deduplicated),
+#     StssTurnTimeline(turn_id) (live drill-down, no lag) and StssRecentTurns
 #     (the latest turns, with their Phoenix trace links); plus a hunting query.
 #   - Scheduled Container Apps job running backend/audit_envelope/curator, with its own
 #     managed identity: Log Analytics Reader (query), Monitoring Metrics
@@ -84,7 +84,7 @@ variable "container_apps" {
 variable "curator_image" {
   description = "Curator image (build and push backend/audit_envelope/curator before the first run)."
   type        = string
-  default     = "crigmpilot.azurecr.io/audit/turn-curator:latest"
+  default     = "crstsspilot.azurecr.io/audit/turn-curator:latest"
 }
 
 variable "curator_schedule" {
@@ -106,22 +106,22 @@ variable "curator_catchup_minutes" {
 }
 
 variable "envelope_retention_days" {
-  description = "Interactive (queryable) retention of IgmTurnEnvelope_CL."
+  description = "Interactive (queryable) retention of StssTurnEnvelope_CL."
   type        = number
   default     = 90
 }
 
 variable "envelope_total_retention_days" {
-  description = "Total retention of IgmTurnEnvelope_CL, including long-term (archive) retention."
+  description = "Total retention of StssTurnEnvelope_CL, including long-term (archive) retention."
   type        = number
   default     = 365
 }
 
 locals {
-  table  = "IgmTurnEnvelope_CL"
+  table  = "StssTurnEnvelope_CL"
   stream = "Custom-${local.table}"
 
-  # Column order and types match the IgmTurnEnvelopes output plus the
+  # Column order and types match the StssTurnEnvelopes output plus the
   # curator's own columns (CuratedAt, CuratorVersion, TruncatedColumns).
   # Documented in backend/audit_envelope/schema/envelope.schema.json.
   envelope_columns = [
@@ -246,9 +246,9 @@ resource "azurerm_monitor_data_collection_rule" "envelope" {
 resource "azurerm_log_analytics_saved_search" "turn_envelopes" {
   name                       = "${var.name_prefix}-fn-turn-envelopes"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Audit"
+  category                   = "STSS Audit"
   display_name               = "Turn envelopes, assembled from source tables"
-  function_alias             = "IgmTurnEnvelopes"
+  function_alias             = "StssTurnEnvelopes"
   function_parameters        = ["start:datetime", "end:datetime"]
   query                      = file("${path.module}/kql/turn_envelopes.kql")
 }
@@ -256,9 +256,9 @@ resource "azurerm_log_analytics_saved_search" "turn_envelopes" {
 resource "azurerm_log_analytics_saved_search" "turn_envelope" {
   name                       = "${var.name_prefix}-fn-turn-envelope"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Audit"
+  category                   = "STSS Audit"
   display_name               = "Turn envelopes, stored (latest per turn)"
-  function_alias             = "IgmTurnEnvelope"
+  function_alias             = "StssTurnEnvelope"
   query                      = templatefile("${path.module}/kql/turn_envelope_latest.kql", { phoenix_url = var.phoenix_public_url })
   depends_on                 = [azapi_resource.envelope_table]
 }
@@ -266,9 +266,9 @@ resource "azurerm_log_analytics_saved_search" "turn_envelope" {
 resource "azurerm_log_analytics_saved_search" "turn_timeline" {
   name                       = "${var.name_prefix}-fn-turn-timeline"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Audit"
+  category                   = "STSS Audit"
   display_name               = "Turn timeline (live, one turn)"
-  function_alias             = "IgmTurnTimeline"
+  function_alias             = "StssTurnTimeline"
   function_parameters        = ["turn_id:string", "lookback:timespan=1d"]
   query                      = templatefile("${path.module}/kql/turn_timeline.kql", { phoenix_url = var.phoenix_public_url })
 }
@@ -276,9 +276,9 @@ resource "azurerm_log_analytics_saved_search" "turn_timeline" {
 resource "azurerm_log_analytics_saved_search" "recent_turns" {
   name                       = "${var.name_prefix}-fn-recent-turns"
   log_analytics_workspace_id = var.log_analytics_id
-  category                   = "IGM Audit"
+  category                   = "STSS Audit"
   display_name               = "Recent turns with their prompts (live)"
-  function_alias             = "IgmRecentTurns"
+  function_alias             = "StssRecentTurns"
   function_parameters        = ["caller_oid:string", "lookback:timespan=3h"]
   query                      = templatefile("${path.module}/kql/turn_recent.kql", { phoenix_url = var.phoenix_public_url })
 }
@@ -288,9 +288,9 @@ resource "azurerm_log_analytics_saved_search" "hunt_flagged_turns" {
   name                       = "${var.name_prefix}-hunt-flagged-turns"
   log_analytics_workspace_id = var.log_analytics_id
   category                   = "Hunting Queries"
-  display_name               = "IGM: conversation turns with security events, failures or blocked content"
+  display_name               = "STSS: conversation turns with security events, failures or blocked content"
   query                      = <<-QUERY
-    IgmTurnEnvelope
+    StssTurnEnvelope
     | where SecurityEventCount > 0 or ExceptionCount > 0 or FailedSpanCount > 0
         or Outcome in ("blocked_input", "censored_output", "error", "incomplete")
     | project TimeGenerated, TurnId, ConversationId, CallerOid, ClientIp, Outcome,

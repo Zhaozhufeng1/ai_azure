@@ -52,7 +52,7 @@ class _Fake:
 
 def test_query_reads_the_stored_envelopes_per_user() -> None:
     query = ft.build_query(["t2", "t1", "t1"])
-    assert query.startswith('IgmTurnEnvelope_CL\n| where TurnId in (dynamic(["t1", "t2"]))')
+    assert query.startswith('StssTurnEnvelope_CL\n| where TurnId in (dynamic(["t1", "t2"]))')
     assert "by TurnId, CallerOid" in query
 
 

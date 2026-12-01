@@ -252,8 +252,8 @@ jobs:
             --image "${ACR_NAME}.azurecr.io/${REPOSITORY}:${{ github.sha }}" \
             --query properties.latestRevisionName -o tsv
 
-  # The doc ingestion Function (Flex Consumption). igm_shared and
-  # igm_kill_switch are not on an index, so the package is built here, with
+  # The doc ingestion Function (Flex Consumption). stss_shared and
+  # stss_kill_switch are not on an index, so the package is built here, with
   # every dependency in .python_packages (no remote build). Same Python as
   # the Function's runtime (infra/modules/doc_ingest).
   doc-ingest-function:
@@ -322,7 +322,7 @@ jobs:
         env:
           VITE_AAD_TENANT_ID: ${{ vars.VITE_AAD_TENANT_ID }}
           VITE_AAD_CLIENT_ID: ${{ vars.VITE_AAD_CLIENT_ID }}
-          VITE_API_SCOPE: api://igm-pilot-agents/agent_access
+          VITE_API_SCOPE: api://stss-pilot-agents/agent_access
           VITE_API_BASE_URL: /supervisor
         run: |
           npm install
@@ -371,7 +371,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          # igm_shared imports igm_kill_switch (AoaiClient enforces model
+          # stss_shared imports stss_kill_switch (AoaiClient enforces model
           # kills) but cannot declare it: neither package is on an index.
           pip install -e backend/shared -e backend/kill_switch
           pip install -r backend/ingestion_local/requirements.txt

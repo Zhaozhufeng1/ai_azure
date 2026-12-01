@@ -11,7 +11,7 @@ import os
 from unittest.mock import patch
 
 import pytest
-from igm_shared.task_token import TaskTokenError, open_sealed, seal
+from stss_shared.task_token import TaskTokenError, open_sealed, seal
 
 KEYS = {
     "hr": "https://kv-test.vault.azure.net/keys/task-token-hr",
@@ -38,14 +38,14 @@ def _env(clean_env: None) -> None:  # noqa: ARG001
 
 
 def _clear() -> None:
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
 def _fake_vault() -> None:
-    with patch("igm_shared.task_token._key_operation", _fake_key_operation):
+    with patch("stss_shared.task_token._key_operation", _fake_key_operation):
         yield
 
 

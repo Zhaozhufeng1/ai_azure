@@ -10,7 +10,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from igm_shared.aoai_client import AoaiClient
+from stss_shared.aoai_client import AoaiClient
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +23,7 @@ def _setup_env(clean_env: None) -> None:  # noqa: ARG002
     os.environ["AOAI_CHAT_FALLBACK_DEPLOYMENT"] = "gpt-4o-mini"
     os.environ["AOAI_EMBEDDING_DEPLOYMENT"] = "text-embedding-3-small"
     os.environ["AOAI_API_VERSION"] = "2024-06-01"
-    from igm_shared.config import get_settings
+    from stss_shared.config import get_settings
 
     get_settings.cache_clear()
 
@@ -198,7 +198,7 @@ class TestAoaiClientFallback:
         import os
 
         import httpx
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         os.environ["AOAI_CHAT_FALLBACK_DEPLOYMENT"] = ""
         get_settings.cache_clear()
@@ -261,10 +261,10 @@ class TestAoaiClientManagedIdentity:
     async def test_uses_managed_identity_token_for_agents_api(self) -> None:
         import os
 
-        from igm_shared.config import get_settings
+        from stss_shared.config import get_settings
 
         os.environ["AZURE_TENANT_ID"] = "tenant-1"
-        os.environ["API_AUDIENCE"] = "api://igm-pilot-agents"
+        os.environ["API_AUDIENCE"] = "api://stss-pilot-agents"
         get_settings.cache_clear()
 
         mock_response = MagicMock()
@@ -274,12 +274,12 @@ class TestAoaiClientManagedIdentity:
 
         with (
             patch("httpx.AsyncClient") as mock_client,
-            patch("igm_shared.aoai_client._managed_identity_token", mi_token),
+            patch("stss_shared.aoai_client._managed_identity_token", mi_token),
         ):
             mock_client.return_value.__aenter__.return_value.post = mock_post
             await AoaiClient(managed_identity=True).chat([{"role": "user", "content": "Hi"}])
 
-        mi_token.assert_awaited_once_with("api://igm-pilot-agents/.default")
+        mi_token.assert_awaited_once_with("api://stss-pilot-agents/.default")
         assert mock_post.call_args[1]["headers"]["Authorization"] == "Bearer mi-token"
 
     @pytest.mark.asyncio
@@ -290,7 +290,7 @@ class TestAoaiClientManagedIdentity:
 
         with (
             patch("httpx.AsyncClient") as mock_client,
-            patch("igm_shared.aoai_client._managed_identity_token") as mi_token,
+            patch("stss_shared.aoai_client._managed_identity_token") as mi_token,
         ):
             mock_client.return_value.__aenter__.return_value.post = mock_post
             await AoaiClient(managed_identity=True).chat([{"role": "user", "content": "Hi"}])

@@ -7,7 +7,7 @@
 #           = nothing engaged), then starts the job with that kill, waits for
 #           it, and comments on the incident
 #     --> job caj-<prefix>-kill-switch (manual trigger, own identity)
-#           python -m igm_kill_switch engage <scope> <target> --reason "auto: ..."
+#           python -m stss_kill_switch engage <scope> <target> --reason "auto: ..."
 #           --incident SENTINEL-<n> --verify
 #     --> APIM named value kill-switch-state (new version) --> every service
 #
@@ -15,7 +15,7 @@
 # versioning and --verify are not re-implemented in the playbook. In automation
 # mode (KILL_SWITCH_AUTOMATION_ALLOWED) the CLI itself only engages the kills in
 # kill_map, never global or the supervisor agent, never releases, and allows at
-# most `max_automatic_kills_per_hour` (backend/kill_switch/igm_kill_switch/automation.py).
+# most `max_automatic_kills_per_hour` (backend/kill_switch/stss_kill_switch/automation.py).
 #
 # No inbound endpoint anywhere: the playbook starts the job through ARM with its
 # managed identity; the job has no ingress.
@@ -104,8 +104,8 @@ data "azurerm_client_config" "current" {}
 resource "azurerm_sentinel_alert_rule_scheduled" "web_egress" {
   name                       = "${var.name_prefix}-auto-web-egress"
   log_analytics_workspace_id = var.sentinel_workspace_id
-  display_name               = "IGM: Web egress blocked across users (automatic containment)"
-  description                = "The outbound check blocked web search queries holding internal content for several users within 15 minutes. Mapped to automatic containment: route *:web_search is killed by the kill-switch playbook (when enabled). Investigate, then release with python -m igm_kill_switch release route '*:web_search'."
+  display_name               = "STSS: Web egress blocked across users (automatic containment)"
+  description                = "The outbound check blocked web search queries holding internal content for several users within 15 minutes. Mapped to automatic containment: route *:web_search is killed by the kill-switch playbook (when enabled). Investigate, then release with python -m stss_kill_switch release route '*:web_search'."
   severity                   = "High"
   enabled                    = true
   query_frequency            = "PT5M"
@@ -115,7 +115,7 @@ resource "azurerm_sentinel_alert_rule_scheduled" "web_egress" {
   tactics                    = ["Exfiltration"]
   query                      = <<-KQL
     AppTraces
-    | where AppRoleName startswith "igm-pilot."
+    | where AppRoleName startswith "stss-pilot."
     | where tostring(Properties.event_category) == "security"
     | where tostring(Properties.event_type) == "outbound_blocked"
     | summarize Blocks = count(), Users = dcount(tostring(Properties.caller_oid)),
@@ -196,7 +196,7 @@ resource "azurerm_container_app_job" "kill_switch" {
       cpu    = 0.25
       memory = "0.5Gi"
       # The playbook overrides the arguments with `engage ...` per execution.
-      command = ["python", "-m", "igm_kill_switch"]
+      command = ["python", "-m", "stss_kill_switch"]
       args    = ["status"]
 
       env {
@@ -223,7 +223,7 @@ resource "azurerm_container_app_job" "kill_switch" {
         # --verify reads GET /governance/kill-switch with this identity
         # (KillSwitch.Read app role, infra/modules/identity).
         name  = "KILL_SWITCH_TOKEN_SCOPE"
-        value = "api://igm-pilot-agents/.default"
+        value = "api://stss-pilot-agents/.default"
       }
       env {
         # Automation mode: only these kills, never release (automation.py).
@@ -340,7 +340,7 @@ locals {
                     NotificationUrl = "@{listCallbackUrl()}"
                     Message = {
                       To                         = "@{join(parameters('approvers'), ';')}"
-                      Subject                    = "[IGM kill switch] Approve automatic containment: @{outputs('Kill')?['scope']} @{outputs('Kill')?['target']} (incident @{${local.incident}?['incidentNumber']})"
+                      Subject                    = "[STSS kill switch] Approve automatic containment: @{outputs('Kill')?['scope']} @{outputs('Kill')?['target']} (incident @{${local.incident}?['incidentNumber']})"
                       Options                    = "Approve, Reject"
                       Importance                 = "High"
                       HideHTMLMessage            = false
@@ -460,7 +460,7 @@ locals {
               path   = "/Incidents/Comment"
               body = {
                 incidentArmId = local.incident_id
-                message       = "<p><b>Automatic containment</b>: kill <code>@{outputs('Kill')?['scope']} @{outputs('Kill')?['target']}</code>. Approval: <b>@{variables('decision')}</b>@{if(empty(variables('approver')), '', concat(' by ', variables('approver')))}. Kill-switch job execution <code>@{coalesce(body('Start_job')?['name'], 'not started')}</code>: <b>@{variables('status')}</b>.</p><p>Status: <code>python -m igm_kill_switch status</code>. A person releases the kill after root cause and approval: <code>python -m igm_kill_switch release @{outputs('Kill')?['scope']} '@{outputs('Kill')?['target']}' --verify</code>.</p>"
+                message       = "<p><b>Automatic containment</b>: kill <code>@{outputs('Kill')?['scope']} @{outputs('Kill')?['target']}</code>. Approval: <b>@{variables('decision')}</b>@{if(empty(variables('approver')), '', concat(' by ', variables('approver')))}. Kill-switch job execution <code>@{coalesce(body('Start_job')?['name'], 'not started')}</code>: <b>@{variables('status')}</b>.</p><p>Status: <code>python -m stss_kill_switch status</code>. A person releases the kill after root cause and approval: <code>python -m stss_kill_switch release @{outputs('Kill')?['scope']} '@{outputs('Kill')?['target']}' --verify</code>.</p>"
               }
             }
           }
@@ -602,9 +602,9 @@ resource "azurerm_sentinel_automation_rule" "containment" {
   count = var.enabled ? 1 : 0
 
   # The name must be a GUID: stable per prefix.
-  name                       = uuidv5("url", "https://igm-pilot/${var.name_prefix}/kill-switch-automation")
+  name                       = uuidv5("url", "https://stss-pilot/${var.name_prefix}/kill-switch-automation")
   log_analytics_workspace_id = var.sentinel_workspace_id
-  display_name               = "IGM: Automatic containment (kill switch)"
+  display_name               = "STSS: Automatic containment (kill switch)"
   order                      = 1
   triggers_on                = "Incidents"
   triggers_when              = "Created"
@@ -657,8 +657,8 @@ resource "azurerm_monitor_diagnostic_setting" "playbook" {
 resource "azurerm_sentinel_alert_rule_scheduled" "containment_failed" {
   name                       = "${var.name_prefix}-kill-switch-automation-failed"
   log_analytics_workspace_id = var.sentinel_workspace_id
-  display_name               = "IGM: Automatic containment failed"
-  description                = "The kill-switch playbook ran for an incident but the kill was not confirmed: no approver answered in time, the approval email failed (Outlook connection not authorized or expired), the answer came from someone not listed, or the job failed, timed out or never started. The component is NOT contained: decide, engage the kill by hand if needed (python -m igm_kill_switch engage ...), and check the playbook run history and the incident comment."
+  display_name               = "STSS: Automatic containment failed"
+  description                = "The kill-switch playbook ran for an incident but the kill was not confirmed: no approver answered in time, the approval email failed (Outlook connection not authorized or expired), the answer came from someone not listed, or the job failed, timed out or never started. The component is NOT contained: decide, engage the kill by hand if needed (python -m stss_kill_switch engage ...), and check the playbook run history and the incident comment."
   severity                   = "High"
   enabled                    = true
   query_frequency            = "PT5M"
