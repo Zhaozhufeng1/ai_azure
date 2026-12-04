@@ -132,6 +132,32 @@ class TestSpecialistHRA2ATasks:
             "ai_search", {"query": "What is the PTO policy?", "top": 5}, caller_groups=["HR"]
         )
 
+    def test_prompt_says_passages_are_already_access_trimmed(self) -> None:
+        # A restricted document says who may read it ("Access ... restricted to
+        # the hr-admins group"). The search tool already trimmed the results to
+        # the caller's groups, so the model must not refuse on that note.
+        self._mock_mcp.call_tool.return_value = {
+            "results": [
+                {
+                    "id": "1",
+                    "content": "Level 3 (Senior): $110,000 – $150,000\n"
+                    "Access to this document is restricted to the `hr-admins` group.",
+                    "group_ids": ["grp-hr-admins"],
+                }
+            ]
+        }
+        self._mock_aoai.chat.return_value = "Level 3: $110,000 – $150,000"
+
+        self._run("What are the compensation bands for Level 3?")
+
+        messages = self._mock_aoai.chat.call_args.args[0]
+        system = messages[0]["content"]
+        assert messages[0]["role"] == "system"
+        assert "already filtered by access control" in system
+        assert "never refuse because of them" in system
+        # The passage, access note included, still reaches the model.
+        assert "restricted to the `hr-admins` group" in messages[1]["content"]
+
     def test_bus_task_reports_mcp_error(self) -> None:
         self._mock_mcp.call_tool.side_effect = Exception("MCP unavailable")
         assert self._run("What is PTO?") == {"error": "MCP unavailable"}
