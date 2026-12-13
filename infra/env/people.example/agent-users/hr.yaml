@@ -1,3 +1,0 @@
-# Who may use the hr specialist (group <prefix>hr-agent-users).
-# Members: a user {id, name} or a team {team: <key of teams.yaml>}.
-members: []

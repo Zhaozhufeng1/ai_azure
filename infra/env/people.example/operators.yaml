@@ -1,9 +1,0 @@
-# Operators of the stage: owners of the Entra objects (apps, CI identities,
-# team groups), Key Vault Crypto Officer, and the data-plane roles for
-# `make ingest_local` and `make deploy-frontend` (with the eval platform also
-# Key Vault Secrets Officer and Monitoring Metrics Publisher). At least one.
-# Users only: {id: <object ID>, name: <display name>}.
-#   az ad user show --id <upn> --query "{id: id, name: displayName}"
-operators:
-  - id: 00000000-0000-0000-0000-000000000000
-    name: First operator
